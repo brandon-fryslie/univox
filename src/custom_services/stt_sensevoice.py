@@ -1,33 +1,29 @@
 import os
 import re
 import asyncio
+import threading
+import sys
+import termios
+import tty
+import select
 import numpy as np
+from dotenv import load_dotenv
 from funasr import AutoModel
 from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.frames.frames import (
-    TextFrame, 
-    TranscriptionFrame, # <--- NEW IMPORT
-    ErrorFrame, 
-    AudioRawFrame, 
-    StartFrame, 
-    Frame,
-    UserStartedSpeakingFrame, 
-    UserStoppedSpeakingFrame
+    TextFrame, TranscriptionFrame, ErrorFrame, AudioRawFrame, StartFrame, Frame,
+    UserStartedSpeakingFrame, UserStoppedSpeakingFrame
 )
+
+load_dotenv(override=True)
 
 class SenseVoiceSTTService(FrameProcessor):
     def __init__(self, model_id: str, device: str = "cpu", **kwargs):
         super().__init__(**kwargs)
         
         hf_home = os.getenv("HF_HOME")
-        if not hf_home: raise ValueError("HF_HOME is not set")
-        
         repo_name = model_id.split("/")[-1]
         model_dir = os.path.join(hf_home, repo_name)
-        
-        if not os.path.exists(model_dir):
-            raise FileNotFoundError(f"Model not found at {model_dir}")
-
         print(f"✅ SenseVoice Loading from: {model_dir}")
 
         self.model = AutoModel(
@@ -42,26 +38,43 @@ class SenseVoiceSTTService(FrameProcessor):
         self.silence_frames = 0
         self.SPEECH_THRESHOLD = 2000.0 
         self.SILENCE_LIMIT = 30
-        self.can_speak = False 
+        
+        # --- NEW: PUSH-TO-TALK LOGIC ---
+        self.ptt_enabled = os.getenv("PUSH_TO_TALK", "false").lower() == "true"
+        self.is_recording = not self.ptt_enabled # Default to open if PTT is off
+        
+        if self.ptt_enabled:
+            print("\n🎤 PUSH-TO-TALK ENABLED: Press ENTER to Start/Stop speaking.\n")
+            # Start keyboard listener in background thread
+            self.stop_event = threading.Event()
+            self.kb_thread = threading.Thread(target=self._keyboard_listener, daemon=True)
+            self.kb_thread.start()
+        else:
+            print("🎤 Standard VAD Mode Active.")
 
-    async def _unlock_after_delay(self):
-        await asyncio.sleep(2.0)
-        print("🔓 STT: Audio Unlocked! You can speak now.")
-        self.can_speak = True
+    def _keyboard_listener(self):
+        """Listens for ENTER key to toggle recording state."""
+        print("   ⌨️ Keyboard Listener Active. Press ENTER to toggle Mic.")
+        while not self.stop_event.is_set():
+            if select.select([sys.stdin], [], [], 0.1)[0]:
+                sys.stdin.read(1) # Consume the keypress
+                self.is_recording = not self.is_recording
+                status = "🔴 REC (Speak Now)" if self.is_recording else "🔇 MUTED"
+                print(f"\n   [{status}]")
 
     async def process_frame(self, frame: Frame, direction):
-        # 1. StartFrame
         if isinstance(frame, StartFrame):
             print("🚀 STT: StartFrame received. Initializing...")
             await super().process_frame(frame, direction)
             await self.push_frame(frame, direction)
-            asyncio.create_task(self._unlock_after_delay())
             return
 
-        # 2. Audio
         if isinstance(frame, AudioRawFrame):
-            if not self.can_speak:
+            # --- PTT GATEKEEPER ---
+            if not self.is_recording:
+                # If muted, we discard audio and do absolutely nothing
                 return 
+            # ----------------------
 
             data_s16 = np.frombuffer(frame.audio, dtype=np.int16)
             rms = np.sqrt(np.mean(data_s16.astype(np.float32)**2))
@@ -83,7 +96,6 @@ class SenseVoiceSTTService(FrameProcessor):
                     print(f"🔴 Energy VAD: Stop ({len(self.audio_buffer)} bytes)")
                     self.is_speaking = False
                     
-                    # Transcribe and push BEFORE Stop signal
                     await self._transcribe_and_push(direction)
                     await asyncio.sleep(0.02) 
                     
@@ -112,12 +124,7 @@ class SenseVoiceSTTService(FrameProcessor):
             
             if clean_text and re.search(r'[a-zA-Z0-9]', clean_text):
                 print(f"🎤 STT Final: {clean_text}")
-                
-                # --- FIX: Use TranscriptionFrame (Not TextFrame) ---
-                # This tells the Aggregator "This is user input"
-                # And tells TTS "Ignore this, it's not for you"
                 await self.push_frame(TranscriptionFrame(clean_text, "", ""), direction)
-                
             else:
                 print(f"🗑️ Garbage/Silence")
 
