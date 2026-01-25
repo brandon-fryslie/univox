@@ -2,6 +2,7 @@ import os
 import sys
 from dotenv import load_dotenv
 
+# Force CPU mode
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
 load_dotenv(override=True)
 
@@ -13,14 +14,15 @@ from pipecat.transports.local.audio import LocalAudioTransport, LocalAudioTransp
 
 from pipecat.services.openai.llm import OpenAILLMService, OpenAILLMContext
 from pipecat.processors.aggregators.llm_response import LLMUserContextAggregator
-from pipecat.processors.logger import FrameLogger # <--- Logger Restored
+from pipecat.processors.logger import FrameLogger
 
 from src.custom_services.stt_sensevoice import SenseVoiceSTTService
 from src.custom_services.tts_cosyvoice import CosyVoiceTTSService
 
 async def main():
-    print(f"--- Starting Univox (Pass-Through Fix) ---")
+    print(f"--- Starting Univox (Debug Mode) ---")
     
+    # 1. Transport
     transport = LocalAudioTransport(
         params=LocalAudioTransportParams(
             audio_out_sample_rate=22050, 
@@ -32,28 +34,36 @@ async def main():
         )
     )
 
+    # 2. Services
     stt = SenseVoiceSTTService(model_id="FunAudioLLM/SenseVoiceSmall", device="cpu")
     tts = CosyVoiceTTSService(model_id="FunAudioLLM/CosyVoice-300M-SFT", device="cpu")
 
+    # 3. LLM Configuration (FIXED URL)
+    # We use 127.0.0.1 to ensure we hit the local llama-server correctly.
     llm = OpenAILLMService(
         api_key="mock-key",
-        base_url="http://127.0.0.1:8888/v1",
-        model="gpt-3.5-turbo",
+        base_url="http://127.0.0.1:8888/v1", 
+        model="qwen", # Name doesn't matter much for llama-server, but 'qwen' is safe
     )
 
+    # 4. Context & Aggregator
     context = OpenAILLMContext(
         messages=[
-            {"role": "system", "content": "You are Univox, a concise voice assistant."}
+            {"role": "system", "content": "You are Univox, a helpful voice assistant. Answer in one short sentence."}
         ]
     )
     context_aggregator = LLMUserContextAggregator(context)
 
+    # 5. Pipeline
+    # We add loggers BEFORE and AFTER the LLM to trace the data flow.
     pipeline = Pipeline([
         transport.input(),              
         stt,                            
-        FrameLogger("Text_Log"),    # <--- Now safely restored
+        FrameLogger("1_STT_Output"),    # Log what STT produces
         context_aggregator,             
+        FrameLogger("2_Aggregator_Output"), # Log what goes INTO the LLM
         llm,                            
+        FrameLogger("3_LLM_Output"),    # Log what comes OUT of the LLM
         tts,                            
         transport.output()              
     ])

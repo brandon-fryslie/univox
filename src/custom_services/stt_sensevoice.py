@@ -5,8 +5,14 @@ import numpy as np
 from funasr import AutoModel
 from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.frames.frames import (
-    TextFrame, ErrorFrame, AudioRawFrame, StartFrame, Frame,
-    UserStartedSpeakingFrame, UserStoppedSpeakingFrame
+    TextFrame, 
+    TranscriptionFrame, # <--- NEW IMPORT
+    ErrorFrame, 
+    AudioRawFrame, 
+    StartFrame, 
+    Frame,
+    UserStartedSpeakingFrame, 
+    UserStoppedSpeakingFrame
 )
 
 class SenseVoiceSTTService(FrameProcessor):
@@ -39,33 +45,24 @@ class SenseVoiceSTTService(FrameProcessor):
         self.can_speak = False 
 
     async def _unlock_after_delay(self):
-        """Unlock audio 2 seconds after start."""
         await asyncio.sleep(2.0)
         print("🔓 STT: Audio Unlocked! You can speak now.")
         self.can_speak = True
 
     async def process_frame(self, frame: Frame, direction):
-        # 1. Handle StartFrame (THE DOUBLE TAP FIX)
+        # 1. StartFrame
         if isinstance(frame, StartFrame):
             print("🚀 STT: StartFrame received. Initializing...")
-            
-            # Step A: Initialize 'self' (Satisfy internal check)
             await super().process_frame(frame, direction)
-            
-            # Step B: Force Push downstream (Ensure next service gets it)
-            # We do this because super() seems to not be forwarding it in your setup.
             await self.push_frame(frame, direction)
-            
-            # Step C: Start Timer
             asyncio.create_task(self._unlock_after_delay())
             return
 
-        # 2. Handle Audio (Strict Gatekeeper)
+        # 2. Audio
         if isinstance(frame, AudioRawFrame):
             if not self.can_speak:
                 return 
 
-            # --- Energy VAD Logic ---
             data_s16 = np.frombuffer(frame.audio, dtype=np.int16)
             rms = np.sqrt(np.mean(data_s16.astype(np.float32)**2))
             
@@ -85,15 +82,18 @@ class SenseVoiceSTTService(FrameProcessor):
                 if self.silence_frames > self.SILENCE_LIMIT:
                     print(f"🔴 Energy VAD: Stop ({len(self.audio_buffer)} bytes)")
                     self.is_speaking = False
-                    await self._transcribe_buffer()
+                    
+                    # Transcribe and push BEFORE Stop signal
+                    await self._transcribe_and_push(direction)
+                    await asyncio.sleep(0.02) 
+                    
                     await self.push_frame(UserStoppedSpeakingFrame(), direction)
                     self.audio_buffer = bytearray()
             
-        # 3. Pass everything else
         else:
             await super().process_frame(frame, direction)
 
-    async def _transcribe_buffer(self):
+    async def _transcribe_and_push(self, direction):
         try:
             if len(self.audio_buffer) < 16000:
                 print("⚠️ Speech too short.")
@@ -112,10 +112,15 @@ class SenseVoiceSTTService(FrameProcessor):
             
             if clean_text and re.search(r'[a-zA-Z0-9]', clean_text):
                 print(f"🎤 STT Final: {clean_text}")
-                await self.push_frame(TextFrame(clean_text))
+                
+                # --- FIX: Use TranscriptionFrame (Not TextFrame) ---
+                # This tells the Aggregator "This is user input"
+                # And tells TTS "Ignore this, it's not for you"
+                await self.push_frame(TranscriptionFrame(clean_text, "", ""), direction)
+                
             else:
                 print(f"🗑️ Garbage/Silence")
 
         except Exception as e:
             print(f"STT Error: {e}")
-            await self.push_frame(ErrorFrame(f"STT Error: {e}"))
+            await self.push_frame(ErrorFrame(f"STT Error: {e}"), direction)
