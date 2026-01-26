@@ -1,85 +1,116 @@
-import os
 import sys
-import torch
-import numpy as np
+import os
 import uvicorn
+import io
+import torch
+import torchaudio
+import numpy as np
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-# Ensure imports work inside the container
-sys.path.append("/app/CosyVoice")
-sys.path.append("/app/CosyVoice/third_party/Matcha-TTS")
-
+# --- MONKEY PATCH (Fixes 'TorchCodec' crash) ---
 try:
-    from cosyvoice.cli.cosyvoice import CosyVoice
-    from cosyvoice.utils.file_utils import load_wav
-except ImportError as e:
-    print(f"❌ IMPORT ERROR: {e}")
-    sys.exit(1)
+    import cosyvoice.utils.file_utils
+    def _safe_load_wav(path, sample_rate):
+        wav, sr = torchaudio.load(path)
+        if sr != sample_rate:
+            resampler = torchaudio.transforms.Resample(sr, sample_rate)
+            wav = resampler(wav)
+        return wav
+    cosyvoice.utils.file_utils.load_wav = _safe_load_wav
+except ImportError:
+    pass
+# -----------------------------------------------
 
-app = FastAPI(title="Univox TTS Service")
+from cosyvoice.cli.cosyvoice import CosyVoice
 
-MODEL_DIR = os.getenv("MODEL_DIR", "/models/CosyVoice-300M-SFT")
-print(f"🚀 Loading CosyVoice from: {MODEL_DIR}")
+# 1. Setup Device
+DEVICE = os.getenv("DEVICE", "cuda")
+print(f"🔹 Server Script Started. Target Device: {DEVICE}", flush=True)
 
-try:
-    tts_model = CosyVoice(MODEL_DIR)
-    print("✅ CosyVoice Model Loaded Successfully.")
-except Exception as e:
-    print(f"❌ CRITICAL LOAD ERROR: {e}")
-    sys.exit(1)
+cosy = None
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global cosy
+    try:
+        model_dir = os.getenv("MODEL_DIR", "/models/CosyVoice-300M-SFT")
+        print(f"🔹 Initializing CosyVoice from {model_dir}...", flush=True)
+        
+        # Load Model
+        cosy = CosyVoice(model_dir)
+        
+        # GPU Check
+        if DEVICE == "cuda" and torch.cuda.is_available():
+            print("   ✅ CUDA Detected. Model using GPU.")
+        else:
+            print("   ⚠️ Running on CPU (Torch cannot see GPU).")
+
+        print("✅ CosyVoice Ready.", flush=True)
+    except Exception as e:
+        print(f"❌ CRITICAL LOAD ERROR: {e}", flush=True)
+        sys.exit(1)
+    yield
+    print("🛑 Shutting down...")
+
+app = FastAPI(title="Univox CosyVoice", lifespan=lifespan)
 
 class TTSRequest(BaseModel):
     text: str
-    speaker_id: str = "auto" # Default is now 'auto'
+    speaker_id: str = "default" 
 
 @app.post("/v1/audio/speech")
-async def generate_speech(request: TTSRequest):
-    print(f"🗣️  Generating: {request.text[:50]}...")
+def generate_speech(request: TTSRequest):
+    if not cosy:
+        raise HTTPException(status_code=503, detail="Model still loading")
+
+    print(f"🗣️  Cosy Generating: {request.text[:50]}...", flush=True)
     
-    target_spk = request.speaker_id
-    
-    # --- FIX: Robust Speaker Selection ---
-    if target_spk == "auto":
-        try:
-            # 1. Get list of actual speakers in the model
-            available_spks = tts_model.list_avaliable_spks()
-            
-            # 2. Try to find an English one
-            found_english = False
-            for spk in available_spks:
-                if "En" in spk or "en" in spk:
-                    target_spk = spk
-                    found_english = True
-                    break
-            
-            # 3. Fallback: If no English, use the FIRST one found
-            if not found_english and len(available_spks) > 0:
-                target_spk = available_spks[0]
-                print(f"⚠️ No English voice found. Fallback to: {target_spk}")
-                
-        except Exception as e:
-            print(f"⚠️ Speaker detection failed: {e}")
-            target_spk = "中文女" # Absolute hard fallback
+    try:
+        # --- FIX: Handle "univox" speaker ID ---
+        # The client sends "univox" for F5, but CosyVoice SFT crashes on unknown names.
+        # We map it to a valid default speaker.
+        spk_id = request.speaker_id
+        valid_speakers = cosy.list_available_spks()
+        
+        if spk_id == "univox" or spk_id not in valid_speakers:
+            # Fallback to English-Man if available, otherwise take the first valid one
+            if "English-Man" in valid_speakers:
+                spk_id = "English-Man"
+            else:
+                spk_id = valid_speakers[0]
+            # print(f"   ⚠️ Mapped '{request.speaker_id}' -> '{spk_id}'")
 
-    print(f"🎤 Using Speaker ID: {target_spk}")
+        # 2. Generate
+        output = cosy.inference_sft(
+            request.text, 
+            spk_id, # Use the valid ID
+            stream=False 
+        )
+        
+        # 3. Extract Audio
+        generated_audio = None
+        for item in output:
+             generated_audio = item['tts_speech']
+             break 
+        
+        if generated_audio is None:
+             raise Exception("No audio generated")
 
-    def audio_stream_generator():
-        try:
-            for result in tts_model.inference_sft(request.text, target_spk):
-                if 'tts_speech' in result:
-                    audio_tensor = result['tts_speech']
-                    audio_data = audio_tensor.numpy().flatten()
-                    audio_int16 = (audio_data * 32767).astype(np.int16)
-                    yield audio_int16.tobytes()
-        except Exception as e:
-            print(f"❌ Generation Error: {e}")
-
-    return StreamingResponse(
-        audio_stream_generator(), 
-        media_type="application/octet-stream"
-    )
+        # 4. Convert to Int16
+        audio_float = generated_audio.cpu().numpy()
+        audio_int16 = (audio_float * 32767).astype(np.int16)
+        
+        return StreamingResponse(
+            io.BytesIO(audio_int16.tobytes()), 
+            media_type="application/octet-stream"
+        )
+        
+    except Exception as e:
+        print(f"❌ Inference Error: {e}", flush=True)
+        raise HTTPException(status_code=500, detail=str(e))
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=9001)
+    uvicorn.run(app, host="0.0.0.0", port=9090)

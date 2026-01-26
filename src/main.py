@@ -3,7 +3,6 @@ import sys
 import signal
 import asyncio
 import termios
-import tty
 from dotenv import load_dotenv
 
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
@@ -13,48 +12,34 @@ from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.task import PipelineTask
 from pipecat.pipeline.runner import PipelineRunner
 from pipecat.transports.local.audio import LocalAudioTransport, LocalAudioTransportParams
-
 from pipecat.services.openai.llm import OpenAILLMService, OpenAILLMContext
 from pipecat.processors.aggregators.llm_response import LLMUserContextAggregator, LLMUserResponseAggregator
 
 from src.custom_services.stt_sensevoice import SenseVoiceSTTService
 from src.custom_services.tts_cosyvoice import CosyVoiceTTSService
 
-# --- GLOBAL TERMINAL PROTECTION ---
-# Save the original terminal settings immediately.
 try:
     ORIGINAL_TERM_SETTINGS = termios.tcgetattr(sys.stdin.fileno())
 except:
     ORIGINAL_TERM_SETTINGS = None
 
 def force_exit_handler(sig, frame):
-    """
-    Called when Ctrl+C is pressed. 
-    1. Restores terminal (fixes Up Arrow/History).
-    2. Kills process immediately (fixes hanging).
-    """
     print("\n\n🛑 Force Exit Detected.")
-    
-    # 1. Restore Terminal
     if ORIGINAL_TERM_SETTINGS:
         try:
             termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, ORIGINAL_TERM_SETTINGS)
             print("✅ Terminal Settings Restored.")
         except Exception as e:
             print(f"⚠️ Terminal Restore Failed: {e}")
-
-    # 2. Hard Kill
     print("👋 Goodbye.")
     os._exit(0)
 
-# Register the handler immediately
 signal.signal(signal.SIGINT, force_exit_handler)
 
 async def main():
-    print(f"--- Starting Univox (System Playback Mode) ---")
+    print(f"--- Starting Univox (Docker Mode) ---")
     print(f"--- Press SPACE to Talk. Press Ctrl+C to Quit. ---")
     
-    # 1. Transport (INPUT ONLY)
     transport = LocalAudioTransport(
         params=LocalAudioTransportParams(
             audio_out_enabled=False, 
@@ -65,26 +50,43 @@ async def main():
         )
     )
 
-    # 2. Services
-    stt = SenseVoiceSTTService(model_id="FunAudioLLM/SenseVoiceSmall", device="cpu")
-    tts = CosyVoiceTTSService(model_id="FunAudioLLM/CosyVoice-300M-SFT", device="cpu")
+    # --- DYNAMIC TTS SELECTOR ---
+    engine_name = os.getenv("TTS_ENGINE", "cosyvoice").lower()
+    
+    port_map = {
+        "cosyvoice": 9001,
+        "f5tts":     9002,
+        "chattts":   9003
+    }
+    
+    tts_port = port_map.get(engine_name, 9001)
+    tts_url = f"http://localhost:{tts_port}/v1/audio/speech"
 
-    # 3. LLM
+    print(f"🎛️  Selected Engine: {engine_name.upper()}")
+    print(f"🔌 Connecting to Port: {tts_port} ({tts_url})")
+
+    stt = SenseVoiceSTTService()
+    
+    # CHANGED: Pass the dynamic URL here
+    tts = CosyVoiceTTSService(api_url=tts_url)
+
+    llm_url = os.getenv("LLM_SERVER_URL", "http://127.0.0.1:8888/v1")
+    llm_model = os.getenv("LLM_MODEL_NAME", "qwen")
+    
     llm = OpenAILLMService(
         api_key="mock-key",
-        base_url="http://127.0.0.1:8888/v1", 
-        model="qwen", 
+        base_url=llm_url, 
+        model=llm_model, 
     )
 
     context = OpenAILLMContext(
         messages=[
-            {"role": "system", "content": "You are Univox. Answer in one short sentence."}
+            {"role": "system", "content": "You are Univox, a helpful AI assistant. Answer in one short sentence."}
         ]
     )
     context_aggregator = LLMUserContextAggregator(context)
     response_aggregator = LLMUserResponseAggregator()
 
-    # 4. Pipeline
     pipeline = Pipeline([
         transport.input(),              
         stt,                            
@@ -97,7 +99,6 @@ async def main():
     task = PipelineTask(pipeline)
     runner = PipelineRunner()
     
-    # Re-register signal handler here just in case Runner overwrote it
     signal.signal(signal.SIGINT, force_exit_handler)
 
     try:

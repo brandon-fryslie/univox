@@ -5,6 +5,9 @@ import numpy as np
 import uvicorn
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from funasr import AutoModel
+# Reads 'DEVICE' passed by docker-compose
+DEVICE = os.getenv("DEVICE", "cuda") 
+print(f"🚀 Loading SenseVoice on {DEVICE}...", flush=True)
 
 app = FastAPI()
 

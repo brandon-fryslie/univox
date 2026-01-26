@@ -42,10 +42,17 @@ class SenseVoiceSTTService(FrameProcessor):
         """Listens for SPACE key."""
         print("\n   ⌨️  PTT READY: Press SPACE to Toggle Mic (Ctrl+C to Quit).\n")
         fd = sys.stdin.fileno()
-        if not os.isatty(fd): return
+        
+        # Check if we are in a real terminal
+        if not os.isatty(fd): 
+            print("⚠️  WARNING: Not a TTY. Keyboard input disabled.")
+            return
 
         try:
+            # Save original terminal settings
+            old_settings = termios.tcgetattr(fd)
             tty.setcbreak(fd)
+            
             while not self.stop_event.is_set():
                 if select.select([sys.stdin], [], [], 0.1)[0]:
                     key = sys.stdin.read(1)
@@ -56,11 +63,13 @@ class SenseVoiceSTTService(FrameProcessor):
                         else:
                             print("\n   [🔇 MIC MUTED - FLUSHING]")
                             self.flush_requested = True
-                    elif key == '\x03': 
-                        os.kill(os.getpid(), 2) 
+                    elif key == '\x03': # Ctrl+C
                         break
         except Exception as e:
             print(f"Keyboard Error: {e}")
+        finally:
+            # Restore terminal settings so your cursor comes back
+            termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
 
     async def process_frame(self, frame: Frame, direction):
         if isinstance(frame, StartFrame):

@@ -33,6 +33,5 @@ ENV PYTHONPATH="/app/CosyVoice:/app/CosyVoice/third_party/Matcha-TTS"
 # We place it inside the repo folder so it can see local files if needed
 COPY server.py /app/CosyVoice/server.py
 
-EXPOSE 9001
-
+EXPOSE 9090
 CMD ["python", "server.py"]

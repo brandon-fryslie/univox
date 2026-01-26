@@ -1,0 +1,8 @@
+ChatTTS
+torch
+torchaudio
+fastapi
+uvicorn[standard]
+numpy
+# Optional: vector_quantize_pytorch if needed by specific versions
+num2words
