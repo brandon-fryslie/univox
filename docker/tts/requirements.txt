@@ -1,0 +1,3 @@
+fastapi
+uvicorn[standard]
+# The rest are handled by the repo's requirements.txt in the Dockerfile
