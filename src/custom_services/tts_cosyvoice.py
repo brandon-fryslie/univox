@@ -23,7 +23,6 @@ class CosyVoiceTTSService(FrameProcessor):
         self.text_buffer = "" 
         self.spk_id = "中文女" 
         
-        # Try to detect English speaker
         try:
             if hasattr(self.model, 'frontend') and hasattr(self.model.frontend, 'spk2id'):
                 available = list(self.model.frontend.spk2id.keys())
@@ -33,11 +32,9 @@ class CosyVoiceTTSService(FrameProcessor):
                         break
         except: pass
 
-# ... inside _play_via_system method ...
-
     def _play_via_system(self, audio_data, rate):
-        """Saves to disk and plays via 'aplay' (ALSA)"""
-        filename = f"tts_output_{uuid.uuid4().hex[:6]}.wav"
+        """Saves audio to disk and plays via 'aplay' (ALSA)"""
+        filename = f"tts_{uuid.uuid4().hex[:6]}.wav"
         
         try:
             # 1. Save WAV
@@ -48,14 +45,11 @@ class CosyVoiceTTSService(FrameProcessor):
 
             print(f"🔊 Playing {filename} via aplay...")
             
-            # 3. Play using APLAY (ALSA Standard Player)
-            # -D plughw:0,0 is sometimes needed, but default usually works for WAV
+            # 3. Play using APLAY
             subprocess.run(["aplay", filename], check=True)
             
         except Exception as e:
             print(f"❌ System Playback Error: {e}")
-            # Fallback: Try playing via 'sox' if installed (optional)
-            # subprocess.run(["play", filename]) 
             
         finally:
             # 4. Remove Lock
@@ -71,7 +65,7 @@ class CosyVoiceTTSService(FrameProcessor):
         await self.push_frame(TTSStartedFrame(), direction)
         
         try:
-            # Run inference in a separate thread so we don't block the main loop
+            # Run inference in thread
             output_generator = await asyncio.to_thread(self.model.inference_sft, text, self.spk_id)
 
             for i, result in enumerate(output_generator):
@@ -79,12 +73,10 @@ class CosyVoiceTTSService(FrameProcessor):
                     audio_tensor = result['tts_speech']
                     audio_data = audio_tensor.numpy().flatten()
                     
-                    # Convert Float32 to Int16
+                    # Convert to Int16
                     audio_int16 = (audio_data * 32767).astype(np.int16)
                     
-                    # Play via System Command (Blocking call in thread)
-                    # We send 22050Hz because that is what CosyVoice outputs. 
-                    # 'paplay' handles the resampling to 48kHz for your hardware automatically.
+                    # Play via System
                     await asyncio.to_thread(self._play_via_system, audio_int16, 22050)
 
         except Exception as e:
@@ -101,7 +93,6 @@ class CosyVoiceTTSService(FrameProcessor):
             text = frame.text.strip()
             if not text: return
             
-            # Simple buffering to ensure full sentences
             self.text_buffer += text + " "
             if any(p in text for p in [".", "?", "!", "\n"]) or len(self.text_buffer) > 100:
                 clean = self.text_buffer.strip()
