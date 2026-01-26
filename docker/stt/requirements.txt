@@ -1,0 +1,8 @@
+fastapi
+uvicorn[standard]
+websockets
+numpy
+torch
+torchaudio
+funasr
+# funasr depends on modelscope, etc. pip handles this.
