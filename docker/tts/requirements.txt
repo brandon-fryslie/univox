@@ -1,3 +1,55 @@
-fastapi
-uvicorn[standard]
-# The rest are handled by the repo's requirements.txt in the Dockerfile
+# Core ML/Audio (CUDA 12.1 wheels - compatible with 12.4 runtime)
+torch==2.3.1
+torchaudio==2.3.1
+numpy==1.26.4
+scipy==1.10.0
+librosa==0.10.2
+
+# CosyVoice REQUIRED (inference runtime)
+hyperpyyaml==1.2.2
+soundfile==0.12.1
+pydub==0.25.1
+kaldi-native-fbank>=1.1.0,<1.3.0
+tqdm==4.66.0
+
+# Text Normalization (multilingual TTS)
+inflect==7.3.1
+eng_to_ipa>=0.0.2
+pypinyin>=0.50.0
+jieba>=0.42.0
+
+# ONNX + Whisper (frontend dependencies)
+onnxruntime-gpu==1.18.0
+openai-whisper==20231117
+
+# Hugging Face Ecosystem (ModelScope replacement)
+huggingface-hub>=0.24.0
+transformers==4.51.3
+sentencepiece>=0.2.0
+diffusers==0.29.0          # ← REQUIRED: matcha.models imports diffusers components
+
+# Web/API (minimal inference stack)
+fastapi==0.115.6
+uvicorn==0.30.0
+
+# Flow-Matching Dependencies (REQUIRED for 300M-SFT)
+antlr4-python3-runtime==4.9.3
+omegaconf==2.3.0
+hydra-core==1.3.2          # ← Updated to match lightning compatibility
+pyyaml==6.0.3
+ruamel.yaml==0.17.28       # ← EXACT VERSION required by hyperpyyaml==1.2.2 (fixes max_depth error)
+x-transformers>=2.11.24
+einops>=0.7.0
+einops-exts>=0.0.4
+conformer==0.3.2           # ← REQUIRED: matcha.decoder imports ConformerBlock
+
+# Training Framework (REQUIRED at runtime by CosyVoice flow modules)
+lightning==2.2.4           # ← REQUIRED: matcha.models imports pytorch_lightning
+
+# Utilities (REQUIRED for model loading paths)
+rich==13.7.1               # ← REQUIRED: CosyVoice CLI hard-imports rich.console
+pyworld==0.3.4             # ← REQUIRED: vocoder fallback path
+pyarrow>=14.0.0,<19.0.0    # ← REQUIRED: transformers/datasets metadata parsing
+matplotlib==3.7.5          # ← REQUIRED: librosa.display indirect import path
+gdown==5.1.0               # ← REQUIRED: CosyVoice model loading paths (even with HF-native)
+wget==3.2                  # ← REQUIRED: fallback download utility in CosyVoice utils

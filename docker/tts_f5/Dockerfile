@@ -1,7 +1,8 @@
+# syntax=docker/dockerfile:1
 FROM python:3.10-slim
 
 # 1. Install System Deps
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
     git build-essential ffmpeg wget \
     && rm -rf /var/lib/apt/lists/*
 
@@ -12,13 +13,19 @@ RUN git clone https://github.com/SWivid/F5-TTS.git
 WORKDIR /app/F5-TTS
 
 # 3. Install Torch First (Prevents timeout)
-RUN pip install --no-cache-dir --default-timeout=1000 torch torchaudio
+# 4. Install uv
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /bin/uv
 
-# 4. Install Repo & Deps
-RUN pip install --no-cache-dir .
-RUN pip install --no-cache-dir fastapi uvicorn[standard] python-multipart
+# 5. Use uv to install (it's way faster)
+# Note: --system installs into the container's global python, which is fine for Docker
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --system --no-cache-dir torch torchaudio
 
-# 5. Copy Server
+# 6. Install Repo & Deps
+RUN uv pip install --system --no-cache-dir .
+RUN uv pip install  --system --no-cache-dir fastapi uvicorn[standard] python-multipart
+
+# 7. Copy Server
 COPY server.py .
 
 # --- FIX: Find ANY valid wav in the repo, or download fallback ---

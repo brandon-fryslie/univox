@@ -1,52 +1,83 @@
 import os
-import io
+import sys  # <--- THIS WAS MISSING
 import re
+import torch
 import numpy as np
 import uvicorn
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from funasr import AutoModel
-# Reads 'DEVICE' passed by docker-compose
-DEVICE = os.getenv("DEVICE", "cuda") 
-print(f"🚀 Loading SenseVoice on {DEVICE}...", flush=True)
 
-app = FastAPI()
+# --- GLOBAL VARIABLES ---
+model = None
 
-# This will be "/models/SenseVoiceSmall" from docker-compose
-MODEL_PATH = os.getenv("MODEL_DIR", "/models/SenseVoiceSmall")
-DEVICE = os.getenv("DEVICE", "cpu")
+# --- LIFESPAN (STARTUP & SHUTDOWN) ---
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global model
+    
+    # 1. READ CONFIG
+    host_path = os.getenv("HOST_MODEL_PATH", "Unknown")
+    guest_path = os.getenv("MODEL_DIR", "/models")
+    device = os.getenv("DEVICE", "cpu")
 
-print(f"🚀 Loading SenseVoice from Local Path: {MODEL_PATH}")
-
-try:
-    # FIX: Pass the PATH (MODEL_PATH), not the name ("iic/SenseVoiceSmall")
-    model = AutoModel(
-        model=MODEL_PATH,  # <--- Points directly to /models/SenseVoiceSmall
-        device=DEVICE,
-        trust_remote_code=True,
-        disable_update=True,
-        local_files_only=True # Extra safety to prevent downloads
-    )
-    print("✅ Model Loaded Successfully from local storage.")
-except Exception as e:
-    print(f"❌ CRITICAL LOAD ERROR: {e}")
-    if os.path.exists(MODEL_PATH):
-        print(f"   Files found in {MODEL_PATH}: {os.listdir(MODEL_PATH)}")
+    # 2. AUDIT LOG
+    print(f"\n{'═'*70}\n 🚀 UNIVOX STT (SENSEVOICE) AUDIT\n{'─'*70}")
+    print(f" 🏠 HOST SOURCE : {host_path}")
+    print(f" 📦 GUEST PATH   : {guest_path}")
+    print(f" ⚡ DEVICE       : {device}")
+    
+    if torch.cuda.is_available():
+        print(f" 🛠️  GPU HARDWARE : {torch.cuda.get_device_name(0)}")
     else:
-        print(f"   PATH NOT FOUND: {MODEL_PATH}")
-        print("   Check your HF_HOME path in .env and docker-compose volume mapping.")
-    raise e
+        print(f" 🐌 GPU HARDWARE : None (Using CPU)")
+    print(f"{'═'*70}\n")
 
+    # 3. PATH FIX FOR FUNASR (Crucial!)
+    # FunASR needs the model directory in sys.path to find 'model.py'
+    if guest_path not in sys.path:
+        sys.path.append(guest_path)
+
+    # 4. LOAD MODEL
+    try:
+        print(f"📥 Loading SenseVoice from {guest_path}...")
+        model = AutoModel(
+            model=guest_path,
+            device=device,
+            trust_remote_code=True,
+            disable_update=True,
+            local_files_only=True,
+        )
+        print("✅ SenseVoice Loaded Successfully.")
+    except Exception as e:
+        print(f"❌ CRITICAL LOAD ERROR: {e}")
+        # Keep server alive to show logs, but model remains None
+        
+    yield
+    print("🛑 Shutting down STT Service...")
+
+app = FastAPI(lifespan=lifespan)
+
+# --- WEBSOCKET ENDPOINT ---
 @app.websocket("/ws/transcribe")
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
     print("🔌 Client connected")
     
+    if model is None:
+        print("❌ Error: Model not ready.")
+        await websocket.close()
+        return
+
     try:
         while True:
             audio_bytes = await websocket.receive_bytes()
+            
+            # Convert Int16 -> Float32
             data_s16 = np.frombuffer(audio_bytes, dtype=np.int16)
             float32_data = data_s16.astype(np.float32) / 32768.0
             
+            # Inference
             res = model.generate(
                 input=float32_data, 
                 cache={}, 
@@ -54,16 +85,17 @@ async def websocket_endpoint(websocket: WebSocket):
                 use_itn=True
             )
             
-            raw_text = res[0]['text'] if isinstance(res, list) else str(res)
-            clean_text = re.sub(r'<\|.*?\|>', '', raw_text).strip()
+            # Clean Text
+            raw = res[0]['text'] if isinstance(res, list) and len(res) > 0 else ""
+            clean = re.sub(r'<\|.*?\|>', '', raw).strip()
             
-            await websocket.send_json({"text": clean_text})
+            if clean:
+                await websocket.send_json({"text": clean})
 
     except WebSocketDisconnect:
         print("🔌 Client disconnected")
     except Exception as e:
-        print(f"❌ Error: {e}")
-        await websocket.close()
+        print(f"❌ WebSocket Error: {e}")
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=9000)

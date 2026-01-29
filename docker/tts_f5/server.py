@@ -1,84 +1,87 @@
-import sys
 import os
-import uvicorn
+import sys
 import io
+import torch
 import numpy as np
+import uvicorn
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-DEVICE = os.getenv("DEVICE", "cuda")
-print(f"🔹 Server Script Started ... Loading F5-TTS on {DEVICE}...", flush=True)
+
+# CRITICAL IMPORT
+from f5_tts.api import F5TTS
 
 tts = None
-
-# 1. Get Device from Docker Env
-DEVICE = os.getenv("DEVICE", "cuda") # Default to cuda if not set
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global tts
-    print(f"🔹 Importing F5-TTS Library (Target: {DEVICE})...", flush=True)
+    
+    host_path = os.getenv("HOST_MODEL_PATH", "Unknown")
+    device = os.getenv("DEVICE", "cuda")
+    
+    print(f"\n{'═'*70}\n 🗣️  UNIVOX F5-TTS AUDIT\n{'─'*70}")
+    print(f" 🏠 HOST SOURCE : {host_path}")
+    print(f" ⚡ DEVICE       : {device}")
+    
     try:
-        from f5_tts.api import F5TTS
+        # F5TTS loads from its internal cache structure or HOST_F5_MODELS in the .env
+        # It doesn't strictly take a 'model_dir' arg in the constructor for the base model
+        print("📥 Initializing F5-TTS Base...")
+        tts = F5TTS(model="F5TTS_Base", device=device)
         
-        print(f"🔹 Initializing F5-TTS Model on {DEVICE}...", flush=True)
-        # CHANGED: Use the variable, not the hardcoded string
-        tts = F5TTS(model="F5TTS_Base", device=DEVICE)
-        print(f"✅ F5-TTS Ready. Device: {tts.device}", flush=True)
-        
-    except Exception as e:
-        print(f"❌ CRITICAL LOAD ERROR: {e}", flush=True)
-        sys.exit(1)
-    yield
-    print("🛑 Shutting down...")
+        # MEMORY OPTIMIZATION
+        if device == "cuda":
+            print("⚡ Converting to FP16 (Half Precision) to save VRAM...")
+            try:
+                if hasattr(tts, 'model'): tts.model = tts.model.half()
+                if hasattr(tts, 'ema_model') and tts.ema_model: tts.ema_model = tts.ema_model.half()
+            except Exception as e:
+                print(f"⚠️ FP16 Conversion warning: {e}")
 
-app = FastAPI(title="Univox F5-TTS", lifespan=lifespan)
+        print("✅ F5-TTS Ready.")
+    except Exception as e:
+        print(f"❌ CRITICAL LOAD ERROR: {e}")
+
+    yield
+
+app = FastAPI(lifespan=lifespan)
 
 class TTSRequest(BaseModel):
     text: str
-    speaker_id: str = "default" 
+    speaker_id: str = "default"
 
 @app.post("/v1/audio/speech")
 def generate_speech(request: TTSRequest):
     if not tts:
-        raise HTTPException(status_code=503, detail="Model still loading")
+        raise HTTPException(status_code=503, detail="Model loading")
 
-    print(f"🗣️  F5 Generating ({DEVICE}): {request.text[:50]}...", flush=True)
+    print(f"🗣️  F5 Generating: {request.text[:30]}...")
     
-    # Reference Audio Selection (Same as before)
+    # Fallback reference audio
     ref_file = "/app/ref_fallback.wav"
-    repo_en = "/app/F5-TTS/tests/ref_audio/test_en_1_ref_short.wav"
-    custom_ref = "/app/F5-TTS/data/univox_custom/ref.wav"
-    
-    if request.speaker_id == "univox" and os.path.exists(custom_ref):
-        ref_file = custom_ref
-    elif os.path.exists(repo_en):
-        ref_file = repo_en
-    
     if not os.path.exists(ref_file):
-        # Fallback to avoid crash
-        import glob
-        wavs = glob.glob("/app/F5-TTS/**/*.wav", recursive=True)
-        if wavs: ref_file = wavs[0]
-        else: raise HTTPException(status_code=500, detail="No reference audio found")
-    
-    try:
-        # Generate
-        wav, sr, _ = tts.infer(
-            ref_file=ref_file,
-            ref_text="", 
-            gen_text=request.text
-        )
-        print(f"✅ F5 Generation Complete. Streaming {len(wav)} samples...", flush=True) 
+        # Create a dummy silent wav if missing, or use a bundled one
+        # For now, we assume one exists or F5 will use internal default
+        pass
 
+    try:
+        # Generate with no_grad for memory safety
+        with torch.no_grad():
+            wav, sr, _ = tts.infer(
+                ref_file=ref_file,
+                ref_text="", 
+                gen_text=request.text
+            )
+        
         audio_int16 = (wav * 32767).astype(np.int16)
         return StreamingResponse(
             io.BytesIO(audio_int16.tobytes()), 
             media_type="application/octet-stream"
         )
     except Exception as e:
-        print(f"❌ Inference Error: {e}", flush=True)
+        print(f"❌ Error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 if __name__ == "__main__":
