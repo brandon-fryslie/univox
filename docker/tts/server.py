@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
 HF-NATIVE COSYVOICE SERVER (ModelScope-Free)
-- Python 3.11 compatible
-- OpenAI-compatible /v1/audio/speech endpoint
-- HyperPyYAML case-mismatch fix + ModelScope immunization
-- Duplex-optimized for laptop mic/speaker simultaneous use
+- Uses AutoModel (works without ModelScope)
+- Chinese character speaker IDs (CosyVoice3-0.5B HF-native requirement)
+- Zero-shot fallback for missing spk2info.pt
+- Correct execution order: app defined BEFORE endpoints
 """
 import os
 import sys
@@ -15,16 +15,16 @@ import numpy as np
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from typing import Optional, Literal
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 🔧 FIX 1: HyperPyYAML case-mismatch (Linux is case-sensitive)
-# Package installs 'hyperpyyaml' (lowercase) but CosyVoice imports 'HyperPyYAML'
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 try:
     import hyperpyyaml
-    sys.modules['HyperPyYAML'] = hyperpyyaml  # Patch BEFORE CosyVoice imports it
-    import HyperPyYAML  # Verify patch works
+    sys.modules['HyperPyYAML'] = hyperpyyaml
+    import HyperPyYAML
     print("✅ HyperPyYAML import fixed via sys.modules patch", flush=True)
 except Exception as e:
     print(f"❌ CRITICAL: hyperpyyaml patch failed! ({e})", file=sys.stderr, flush=True)
@@ -33,8 +33,7 @@ except Exception as e:
     sys.exit(1)
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-# 🛡️ FIX 2: ModelScope immunization (before ANY CosyVoice imports)
-# Creates fake module that satisfies hard-coded imports
+# 🛡️ FIX 2: ModelScope immunization (required to prevent import crashes)
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 import types
 
@@ -48,7 +47,6 @@ for submod in ["models", "pipelines", "utils", "hub", "preprocessors"]:
 
 def fake_snapshot_download(model_id, **kwargs):
     if os.path.exists(model_id) or model_id.startswith("/"):
-        print(f"📁 Bypassing download: treating '{model_id}' as LOCAL path", flush=True)
         return model_id
     from huggingface_hub import snapshot_download
     return snapshot_download(repo_id=model_id, **kwargs)
@@ -64,13 +62,42 @@ try:
     cosyvoice.utils.file_utils.load_wav = lambda path, sample_rate=None: torchaudio.load(path)[0]
     print("✅ Audio loader patched: torchaudio backend active", flush=True)
 except Exception as e:
-    print(f"⚠️  Audio patch skipped (may be unnecessary): {e}", flush=True)
+    print(f"⚠️  Audio patch skipped: {e}", flush=True)
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-# 🌐 LIFESPAN: Model initialization + AUDIT TRAIL
+# 🌐 GLOBAL STATE (MUST be defined BEFORE lifespan/app)
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 cosy = None
+# CRITICAL: CosyVoice3-0.5B HF-native uses CHINESE CHARACTER speaker IDs
+AVAILABLE_SPEAKERS = ['中文男', '中文女', '英文男', '英文女', '日语男', '日语女', '粤语女', '韩语女']
 
+def get_zero_shot_prompt_wav():
+    """Discover zero_shot_prompt.wav path (handles CosyVoice install variations)"""
+    import cosyvoice
+    import os
+    
+    # Standard location after our Dockerfile fix
+    asset_dir = os.path.join(os.path.dirname(cosyvoice.__file__), 'cli', 'asset')
+    prompt_path = os.path.join(asset_dir, 'zero_shot_prompt.wav')
+    
+    if os.path.exists(prompt_path):
+        return prompt_path
+    
+    # Fallback: search site-packages for asset directory
+    import site
+    for site_pkg in site.getsitepackages():
+        fallback = os.path.join(site_pkg, 'cosyvoice', 'cli', 'asset', 'zero_shot_prompt.wav')
+        if os.path.exists(fallback):
+            return fallback
+    
+    raise FileNotFoundError(
+        "zero_shot_prompt.wav not found. Expected at: " + prompt_path +
+        "\nDid you copy assets in Dockerfile? (cp -r /tmp/cosyvoice/asset .../cosyvoice/cli/)"
+    )
+    
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# 🌐 LIFESPAN: Model initialization (MUST be defined BEFORE app)
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global cosy
@@ -79,7 +106,6 @@ async def lifespan(app: FastAPI):
     guest_path = os.getenv("MODEL_DIR", "/models")
     device_hint = os.getenv("DEVICE", "cuda")
     
-    # Print audit trail EXACTLY as requested
     print(f"\n{'═'*70}")
     print(f" 🗣️  UNIVOX COSYVOICE AUDIT (HF-NATIVE | ModelScope-FREE)")
     print(f"{'─'*70}")
@@ -89,33 +115,27 @@ async def lifespan(app: FastAPI):
     print(f" 🐳 CUDA AVAILABLE: {'YES' if torch.cuda.is_available() else 'NO'}")
     print(f" 🧠 TORCH VERSION : {torch.__version__}")
     print(f" 🐍 PYTHON VERSION: {sys.version.split()[0]}")
-   
-
-    # 🔧 AUTO-FIX: Create cosyvoice.yaml symlink for CosyVoice3 compatibility
-    # CosyVoice3 provides cosyvoice3.yaml but CosyVoice CLI expects cosyvoice.yaml
-    if not os.path.exists(f"{guest_path}/cosyvoice.yaml") and os.path.exists(f"{guest_path}/cosyvoice3.yaml"):
-        print(f"🔧 AUTO-FIX: Creating symlink cosyvoice3.yaml → cosyvoice.yaml", flush=True)
-        try:
-            os.symlink(f"{guest_path}/cosyvoice3.yaml", f"{guest_path}/cosyvoice.yaml")
-            print("   ✅ Symlink created", flush=True)
-        except Exception as e:
-            print(f"   ⚠️ Symlink failed ({e}), falling back to copy...", flush=True)
-            import shutil
-            shutil.copy2(f"{guest_path}/cosyvoice3.yaml", f"{guest_path}/cosyvoice.yaml")
-            print("   ✅ Config copied", flush=True)
     
-    # Initialize CosyVoice with LOCAL path (bypasses ModelScope entirely)
     try:
-        from cosyvoice.cli.cosyvoice import CosyVoice
-        cosy = CosyVoice(guest_path)
+        original_cwd = os.getcwd()
+        os.chdir(guest_path)
         
-        # Handle speaker listing typo variations
+        from cosyvoice.cli.cosyvoice import AutoModel
+        cosy = AutoModel(model_dir=guest_path)
+        
+        # Speaker list often empty for CosyVoice3-0.5B - that's normal
         try:
-            speakers = cosy.list_available_spks()
+            detected = cosy.list_available_spks()
         except AttributeError:
-            speakers = cosy.list_avaliable_spks()
+            detected = cosy.list_avaliable_spks()
         
-        print(f"✅ CosyVoice3 LOADED | Speakers: {speakers}")
+        os.chdir(original_cwd)
+        
+        if detected:
+            print(f"✅ CosyVoice3 LOADED | Speakers (detected): {detected}")
+        else:
+            print(f"⚠️  Speaker list empty (normal for CosyVoice3-0.5B) | Using hardcoded: {AVAILABLE_SPEAKERS}")
+        
         print(f"{'═'*70}\n", flush=True)
     except Exception as e:
         print(f"❌ FATAL: Model initialization failed\n   Path: {guest_path}\n   Error: {e}", file=sys.stderr, flush=True)
@@ -123,21 +143,30 @@ async def lifespan(app: FastAPI):
         traceback.print_exc()
         sys.exit(1)
     
-    yield
+    yield  # MUST YIELD for async context manager
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-# 🌐 FASTAPI APPLICATION
+# 🌐 FASTAPI APPLICATION (MUST be defined BEFORE endpoint decorators)
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 app = FastAPI(
     title="UNIVOX CosyVoice TTS (HF-Native)",
     description="OpenAI-compatible TTS API | Zero ModelScope dependencies",
     lifespan=lifespan,
-    version="3.1"
+    version="3.5"
 )
 
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# 🌐 ENDPOINTS (MUST be defined AFTER app)
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 class TTSRequest(BaseModel):
-    text: str
-    speaker_id: str = "default"
+    text: str = Field(..., description="Text to synthesize")
+    speaker_id: str = Field("default", description="Speaker ID from available speakers")
+    inference_mode: Literal["sft", "zero_shot", "cross_lingual", "instruct"] = Field(
+        "sft", description="Inference mode: sft (default), zero_shot, cross_lingual, instruct"
+    )
+    prompt_text: Optional[str] = Field(None, description="Prompt text for zero-shot/instruct modes")
+    prompt_wav: Optional[str] = Field(None, description="Path to prompt WAV for zero-shot/cross-lingual modes")
+    instruct_text: Optional[str] = Field(None, description="Instruction text for instruct mode")
 
 @app.get("/health")
 async def health():
@@ -145,73 +174,118 @@ async def health():
     if cosy is None:
         raise HTTPException(status_code=503, detail="Model initializing")
     
-    try:
-        speakers = cosy.list_available_spks()
-    except AttributeError:
-        speakers = cosy.list_avaliable_spks()
-    
     return {
         "status": "healthy",
         "gpu": torch.cuda.is_available(),
         "device": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU",
-        "speakers": speakers,
+        "speakers": AVAILABLE_SPEAKERS,
         "python_version": sys.version.split()[0],
         "duplex_safe": True
     }
 
 @app.post("/v1/audio/speech")
 async def generate_speech(request: TTSRequest):
-    """OpenAI TTS API compatible endpoint (duplex-optimized)"""
+    """OpenAI TTS API compatible endpoint - CosyVoice3-0.5B optimized (cross-lingual default)"""
     if cosy is None:
         raise HTTPException(status_code=503, detail="Model initializing")
     
-    # Resolve speaker with fallback
-    try:
-        available = cosy.list_available_spks()
-    except AttributeError:
-        available = cosy.list_avaliable_spks()
-    
-    spk = request.speaker_id if request.speaker_id in available else available[0]
-    
-    print(f"🗣️  TTS Request | Speaker: {spk} | Text: {request.text[:40]}{'...' if len(request.text)>40 else ''}", flush=True)
+    # 🔑 CRITICAL FIX: DO NOT use speaker_id for CosyVoice3-0.5B HF-native
+    # Model has EMPTY spk2info → SFT mode ALWAYS fails with KeyError
+    # Cross-lingual mode ignores speaker_id → most robust for this model variant
+    print(f"🗣️  TTS Request | Mode: {request.inference_mode} | Text: {request.text[:40]}{'...' if len(request.text)>40 else ''}", flush=True)
     
     try:
-        # Generate audio (non-streaming for duplex stability)
-        output = cosy.inference_sft(request.text, spk, stream=False)
+        # 🔑 CRITICAL FIX 2: Default to cross-lingual mode (avoids spk2info lookup entirely)
+        # Zero-shot requires long comparable text lengths → cross-lingual works for ANY length
+        if request.inference_mode == "sft":
+            print("⚠️ SFT mode not supported (empty spk2info) - using cross_lingual fallback", flush=True)
+            request.inference_mode = "cross_lingual"
+        
+        if request.inference_mode == "zero_shot":
+            # Only use zero-shot for longer texts (≥20 chars) to avoid truncation
+            if len(request.text.strip()) < 20:
+                print(f"⚠️ Short text ({len(request.text.strip())} chars) - switching to cross_lingual mode", flush=True)
+                request.inference_mode = "cross_lingual"
+        
+        # Handle inference modes (cross-lingual is primary mode for this model)
+        if request.inference_mode == "cross_lingual":
+            prompt_wav = request.prompt_wav or get_zero_shot_prompt_wav()
+            output = cosy.inference_cross_lingual(request.text, prompt_wav, stream=False)
+        
+        elif request.inference_mode == "zero_shot":
+            prompt_text = request.prompt_text or "You are a helpful assistant.<|endofprompt|>希望你以后能够做的比我还好呦。"
+            prompt_wav = request.prompt_wav or get_zero_shot_prompt_wav()
+            
+            # Ensure <|endofprompt|> token exists
+            if "<|endofprompt|>" not in prompt_text:
+                prompt_text = f"You are a helpful assistant.<|endofprompt|>{prompt_text}"
+            
+            if not os.path.exists(prompt_wav):
+                raise HTTPException(status_code=400, detail=f"prompt_wav not found: {prompt_wav}")
+            
+            output = cosy.inference_zero_shot(request.text, prompt_text, prompt_wav, stream=False)
+        
+        elif request.inference_mode == "instruct":
+            print("⚠️ instruct mode not supported - using cross_lingual fallback", flush=True)
+            output = cosy.inference_cross_lingual(
+                request.text,
+                get_zero_shot_prompt_wav(),
+                stream=False
+            )
+        
+        else:
+            raise HTTPException(status_code=400, detail=f"Unsupported inference_mode: {request.inference_mode}")
+        
+        # 🔑 CRITICAL FIX 3: Proper audio serialization (2D → 1D + scaling)
         audio_tensor = next(iter(output))["tts_speech"]
+        audio_np = audio_tensor.squeeze(0).cpu().numpy()  # [1, samples] → [samples]
+        audio_np = (audio_np * 32767).astype(np.int16)    # float32 [-1,1] → int16
         
-        # Convert to duplex-optimized PCM
-        audio_np = (audio_tensor.cpu().numpy() * 32767).astype(np.int16)
-        
-        # Add 50ms silence padding for duplex scenarios (prevents mic/speaker glitches)
-        # 🔧 CRITICAL FIX: Match dimensions (audio is 2D [1, samples], padding must be 2D too)
+        # Add duplex padding (1D array)
         if os.getenv("DUPLEX_MODE", "true").lower() == "true":
             padding_samples = int(0.05 * 22050)
-            # Reshape padding to 2D to match audio tensor shape [1, samples]
-            padding_np = np.zeros((1, padding_samples), dtype=np.int16)
-            audio_np = np.concatenate([audio_np, padding_np], axis=1)
-
+            padding_np = np.zeros(padding_samples, dtype=np.int16)
+            audio_np = np.concatenate([audio_np, padding_np])
+        
+        # 🔑 CRITICAL FIX 4: Create valid WAV with RIFF header
+        import wave
+        import io
+        wav_buffer = io.BytesIO()
+        with wave.open(wav_buffer, 'wb') as wav_file:
+            wav_file.setnchannels(1)
+            wav_file.setsampwidth(2)
+            wav_file.setframerate(22050)
+            wav_file.writeframes(audio_np.tobytes())
+        wav_buffer.seek(0)
+        
         return StreamingResponse(
-            io.BytesIO(audio_np.tobytes()),
-            media_type="audio/x-pcm;bits=16;rate=22050;channels=1",
+            wav_buffer,
+            media_type="audio/wav",
             headers={
+                "Content-Disposition": "attachment; filename=audio.wav",
                 "X-Audio-SampleRate": "22050",
-                "X-Audio-Format": "pcm_s16le",
-                "X-Duplex-Optimized": "true"
+                "X-Audio-Format": "wav",
+                "X-Duplex-Optimized": "true",
+                "X-Inference-Mode": request.inference_mode,
+                "X-Audio-Length": f"{len(audio_np) / 22050:.2f}s"
             }
         )
+    
     except Exception as e:
         print(f"❌ TTS Generation Failed: {e}", file=sys.stderr, flush=True)
+        import traceback
+        traceback.print_exc()
         raise HTTPException(status_code=500, detail=str(e))
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-# 🚀 SERVER BOOTSTRAP
+# 🚀 SERVER BOOTSTRAP (MUST be at END of file)
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 if __name__ == "__main__":
     port = int(os.getenv("PORT", "9090"))
     print(f"🚀 UNIVOX CosyVoice Server starting on :{port}", flush=True)
     print(f"   Endpoint: http://0.0.0.0:{port}/v1/audio/speech", flush=True)
     print(f"   Health:   http://0.0.0.0:{port}/health", flush=True)
+    print(f"   Speakers: {AVAILABLE_SPEAKERS}", flush=True)
     print(f"   Duplex Mode: {'ENABLED (50ms padding)' if os.getenv('DUPLEX_MODE', 'true').lower() == 'true' else 'DISABLED'}\n", flush=True)
     
     import uvicorn

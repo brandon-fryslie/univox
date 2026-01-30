@@ -1,5 +1,11 @@
-# CosyVoice will be remote
+# CosyVoice will be used as a library
 CosyVoice/
+
+# Don't commit generated wav files
+*.wav
+
+# Don't commit vim cached files
+*~
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

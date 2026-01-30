@@ -393,46 +393,27 @@ wheels = [
 
 [[package]]
 name = "cosyvoice"
-version = "0.0.1"
-source = { directory = "CosyVoice" }
+version = "0.0.8"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
+    { name = "conformer" },
+    { name = "diffusers" },
     { name = "fastapi" },
-    { name = "huggingface-hub" },
+    { name = "gdown" },
+    { name = "hydra-core" },
     { name = "hyperpyyaml" },
     { name = "inflect" },
-    { name = "jieba" },
     { name = "librosa" },
+    { name = "lightning" },
+    { name = "loguru" },
     { name = "modelscope" },
-    { name = "numpy" },
     { name = "onnxruntime-gpu" },
     { name = "openai-whisper" },
-    { name = "pydantic" },
     { name = "pydub" },
-    { name = "torch" },
-    { name = "torchaudio" },
-    { name = "uvicorn" },
-    { name = "webrtcvad" },
+    { name = "uvicorn", extra = ["standard"] },
+    { name = "wget" },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "fastapi" },
-    { name = "huggingface-hub" },
-    { name = "hyperpyyaml" },
-    { name = "inflect" },
-    { name = "jieba" },
-    { name = "librosa" },
-    { name = "modelscope" },
-    { name = "numpy" },
-    { name = "onnxruntime-gpu" },
-    { name = "openai-whisper" },
-    { name = "pydantic" },
-    { name = "pydub" },
-    { name = "torch", specifier = ">=2.0.0" },
-    { name = "torchaudio", specifier = ">=2.0.0" },
-    { name = "uvicorn" },
-    { name = "webrtcvad" },
-]
+sdist = { url = "https://files.pythonhosted.org/packages/cc/cb/7ed03b5a2e941d70fbf165e5d2e5caeff88ea2bff2e822fc4e75437fc1d0/cosyvoice-0.0.8.tar.gz", hash = "sha256:c813467853dc5d25d011058dc6ee02fbfd079d6254e353c2fd57c71f9e826c5f", size = 25358, upload-time = "2024-11-17T07:41:52.692Z" }
 
 [[package]]
 name = "crcmod"
@@ -857,7 +838,6 @@ dependencies = [
 requires-dist = [
     { name = "conformer" },
     { name = "cosyvoice", specifier = ">=0.0.1" },
-    { name = "cosyvoice", directory = "CosyVoice" },
     { name = "diffusers", specifier = ">=0.30.0" },
     { name = "funasr", specifier = ">=1.0.0" },
     { name = "gdown" },
