@@ -10,6 +10,9 @@ from pipecat.frames.frames import (
     Frame, TextFrame, StartFrame, LLMFullResponseEndFrame, TTSStartedFrame, TTSStoppedFrame
 )
 
+# Load TTS timeout from environment (default: 30s, F5: 300s)
+TTS_TIMEOUT = int(os.getenv("TTS_TIMEOUT", "30"))
+
 class CosyVoiceTTSService(FrameProcessor):
     def __init__(self, api_url="http://localhost:9001/v1/audio/speech", **kwargs):
         super().__init__(**kwargs)
@@ -60,11 +63,12 @@ class CosyVoiceTTSService(FrameProcessor):
         print(f"🔊 Sending to {self.api_url}: '{text}'")
         await self.push_frame(TTSStartedFrame(), direction)
         
-        try:
-            # --- DYNAMIC TIMEOUT LOGIC ---
-            # F5 (CPU) needs 5 minutes. Others need only 10 seconds.
-            timeout_seconds = 300 if self.is_f5 else 10
-            timeout = aiohttp.ClientTimeout(total=timeout_seconds) 
+        # --- DYNAMIC TIMEOUT LOGIC ---
+        # F5 (CPU) needs 5 minutes. Others use TTS_TIMEOUT from env (default 30s).
+        timeout_seconds = 300 if self.is_f5 else TTS_TIMEOUT
+        timeout = aiohttp.ClientTimeout(total=timeout_seconds)
+        
+        try: 
             
             async with self.session.post(
                 self.api_url, 

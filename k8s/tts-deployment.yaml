@@ -1,0 +1,383 @@
+# ======================================================
+# UNIVOX TTS SERVICE - KUBERNETES DEPLOYMENT
+# ======================================================
+# Production-grade deployment with:
+# - Horizontal Pod Autoscaling
+# - Health checks (liveness/readiness/startup)
+# - Resource limits and requests
+# - Pod anti-affinity for high availability
+# - Persistent volume claims for models
+# - ConfigMap and Secret integration
+# ======================================================
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: univox
+  labels:
+    name: univox
+    app.kubernetes.io/name: univox
+    app.kubernetes.io/component: namespace
+
+---
+# ======================================================
+# CONFIGMAP - Non-sensitive configuration
+# ======================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tts-config
+  namespace: univox
+data:
+  LOG_LEVEL: "INFO"
+  LOG_FORMAT: "json"
+  TTS_SAMPLE_RATE: "24000"
+  TTS_STREAMING: "true"
+  TTS_CHUNK_DURATION_MS: "100"
+  TTS_USE_ONNX: "false"
+  TTS_QUANTIZATION: "fp16"
+  DUPLEX_MODE: "true"
+  METRICS_ENABLED: "true"
+  METRICS_PORT: "9090"
+  HEALTH_CHECK_INTERVAL: "10"
+  CB_FAILURE_THRESHOLD: "5"
+  CB_RECOVERY_TIMEOUT: "30"
+  BULKHEAD_MAX_CONCURRENT: "10"
+  BULKHEAD_MAX_QUEUE: "100"
+
+---
+# ======================================================
+# SECRET - Sensitive configuration
+# ======================================================
+apiVersion: v1
+kind: Secret
+metadata:
+  name: tts-secrets
+  namespace: univox
+type: Opaque
+stringData:
+  # Add your secrets here or use external secret management
+  # PIPECAT_API_KEY: ""
+  # LIVEKIT_API_KEY: ""
+  # LIVEKIT_API_SECRET: ""
+  REDIS_URL: "redis://redis:6379/0"
+
+---
+# ======================================================
+# PERSISTENT VOLUME CLAIM - Model Storage
+# ======================================================
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: model-cache-pvc
+  namespace: univox
+spec:
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 50Gi
+  storageClassName: fast-ssd  # Adjust based on your cluster
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: voice-clones-pvc
+  namespace: univox
+spec:
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 10Gi
+  storageClassName: standard
+
+---
+# ======================================================
+# DEPLOYMENT - TTS Service
+# ======================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tts-cosyvoice
+  namespace: univox
+  labels:
+    app: tts-cosyvoice
+    version: v1
+spec:
+  replicas: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: tts-cosyvoice
+  template:
+    metadata:
+      labels:
+        app: tts-cosyvoice
+        version: v1
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+        prometheus.io/path: "/metrics"
+    spec:
+      # Pod anti-affinity for high availability
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                    - key: app
+                      operator: In
+                      values:
+                        - tts-cosyvoice
+                topologyKey: kubernetes.io/hostname
+      # Init container for model pre-loading
+      initContainers:
+        - name: model-downloader
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - |
+              if [ ! -f /models/.downloaded ]; then
+                echo "Downloading models..."
+                # Add model download logic here
+                # wget -O /models/model.tar.gz $MODEL_URL
+                # tar -xzf /models/model.tar.gz -C /models
+                touch /models/.downloaded
+              fi
+              echo "Model check complete"
+          volumeMounts:
+            - name: model-cache
+              mountPath: /models
+          resources:
+            limits:
+              memory: "2Gi"
+              cpu: "500m"
+      containers:
+        - name: tts
+          image: ghcr.io/univox/univox/tts:latest
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 9090
+              protocol: TCP
+            - name: metrics
+              containerPort: 9090
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: tts-config
+          env:
+            - name: MODEL_DIR
+              value: "/models"
+            - name: TTS_VOICE_CLONE_DIR
+              value: "/voice-clones"
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: tts-secrets
+                  key: redis-url
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          resources:
+            limits:
+              nvidia.com/gpu: 1
+              memory: "8Gi"
+              cpu: "4000m"
+            requests:
+              memory: "4Gi"
+              cpu: "2000m"
+          volumeMounts:
+            - name: model-cache
+              mountPath: /models
+            - name: voice-clones
+              mountPath: /voice-clones
+            - name: tmp
+              mountPath: /tmp
+          # Security context
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+            capabilities:
+              drop:
+                - ALL
+          # Health checks
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            initialDelaySeconds: 60
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          startupProbe:
+            httpGet:
+              path: /health/startup
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 30
+          # Graceful shutdown
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 10"]
+      volumes:
+        - name: model-cache
+          persistentVolumeClaim:
+            claimName: model-cache-pvc
+        - name: voice-clones
+          persistentVolumeClaim:
+            claimName: voice-clones-pvc
+        - name: tmp
+          emptyDir: {}
+      # Termination grace period for graceful shutdown
+      terminationGracePeriodSeconds: 60
+
+---
+# ======================================================
+# SERVICE - TTS Service
+# ======================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: tts-cosyvoice
+  namespace: univox
+  labels:
+    app: tts-cosyvoice
+spec:
+  type: ClusterIP
+  selector:
+    app: tts-cosyvoice
+  ports:
+    - name: http
+      port: 9090
+      targetPort: 9090
+      protocol: TCP
+  # Session affinity for voice cloning consistency
+  sessionAffinity: ClientIP
+  sessionAffinityConfig:
+    clientIP:
+      timeoutSeconds: 3600
+
+---
+# ======================================================
+# HORIZONTAL POD AUTOSCALER
+# ======================================================
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: tts-cosyvoice-hpa
+  namespace: univox
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: tts-cosyvoice
+  minReplicas: 3
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 80
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Percent
+          value: 10
+          periodSeconds: 60
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 15
+        - type: Pods
+          value: 4
+          periodSeconds: 15
+      selectPolicy: Max
+
+---
+# ======================================================
+# POD DISRUPTION BUDGET
+# ======================================================
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: tts-cosyvoice-pdb
+  namespace: univox
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: tts-cosyvoice
+
+---
+# ======================================================
+# NETWORK POLICY
+# ======================================================
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tts-cosyvoice-network-policy
+  namespace: univox
+spec:
+  podSelector:
+    matchLabels:
+      app: tts-cosyvoice
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              name: univox
+      ports:
+        - protocol: TCP
+          port: 9090
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              name: univox
+      ports:
+        - protocol: TCP
+          port: 6379  # Redis
+        - protocol: TCP
+          port: 443   # HTTPS

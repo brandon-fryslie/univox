@@ -18,7 +18,7 @@ class SenseVoiceSTTService(FrameProcessor):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         
-        self.ws_url = "ws://localhost:9000/ws/transcribe"
+        self.ws_url = "ws://localhost:9000/v1/audio/transcriptions/ws"
         print(f"✅ STT Client Configured: {self.ws_url}")
         
         # Audio Buffers
