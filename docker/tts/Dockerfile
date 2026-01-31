@@ -10,16 +10,17 @@ ENV DEBIAN_FRONTEND=noninteractive \
     UV_HTTP_TIMEOUT=600 \
     PATH="/home/appuser/.local/bin:/home/appuser/venv/bin:$PATH"
 
-# Install Python 3.11 + system deps + CUDA libs for ONNX
+# Install Python 3.11 + system deps (CPU-only, no CUDA libs needed for ONNX)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates git curl wget vim \
     python3.11 python3.11-venv python3.11-dev \
     libsndfile1 libsndfile1-dev libopenblas-dev libgomp1 \
     ffmpeg libgl1 libglib2.0-0 \
-    cmake build-essential \
-    libcudnn8=8.9.7.29-1+cuda12.2 \
-    libcudnn8-dev=8.9.7.29-1+cuda12.2 && \
+    cmake build-essential && \
     rm -rf /var/lib/apt/lists/*
+
+# Note: Using CPU-only ONNX Runtime, no CUDA libraries needed.
+# PyTorch still uses GPU for model inference (CUDA 12.x compatible via nvidia/cuda base image).
 
 # Create non-root user with explicit UID/GID
 RUN groupadd -g 1000 appuser && \

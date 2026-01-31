@@ -13,7 +13,7 @@ import torch
 import torchaudio
 import numpy as np
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from typing import Optional, Literal
@@ -278,15 +278,70 @@ async def generate_speech(request: TTSRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# 🔌 WEBSOCKET STREAMING ENDPOINT
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+@app.websocket("/v1/audio/speech/stream")
+async def websocket_speech_stream(websocket: WebSocket):
+    """WebSocket endpoint for real-time TTS streaming"""
+    await websocket.accept()
+    
+    if cosy is None:
+        await websocket.close(code=1011, reason="Model not ready")
+        return
+    
+    try:
+        while True:
+            # Receive JSON message from client
+            data = await websocket.receive_json()
+            text = data.get("text", "")
+            
+            if not text:
+                await websocket.send_json({"error": "Empty text provided"})
+                continue
+            
+            print(f"🔌 WebSocket TTS | Text: {text[:40]}{'...' if len(text)>40 else ''}", flush=True)
+            
+            # Use cross_lingual mode for WebSocket (most robust)
+            prompt_wav = get_zero_shot_prompt_wav()
+            output = cosy.inference_cross_lingual(text, prompt_wav, stream=False)
+            
+            # Process audio
+            audio_tensor = next(iter(output))["tts_speech"]
+            audio_np = audio_tensor.squeeze(0).cpu().numpy()
+            audio_np = (audio_np * 32767).astype(np.int16)
+            
+            # Add duplex padding if enabled
+            if os.getenv("DUPLEX_MODE", "true").lower() == "true":
+                padding_samples = int(0.05 * 22050)
+                padding_np = np.zeros(padding_samples, dtype=np.int16)
+                audio_np = np.concatenate([audio_np, padding_np])
+            
+            # Stream audio in chunks
+            chunk_size = 4096
+            for i in range(0, len(audio_np), chunk_size):
+                chunk = audio_np[i:i+chunk_size]
+                await websocket.send_bytes(chunk.tobytes())
+            
+            # Send completion marker
+            await websocket.send_json({"done": True, "duration_sec": len(audio_np) / 22050})
+            
+    except WebSocketDisconnect:
+        print("🔌 WebSocket client disconnected", flush=True)
+    except Exception as e:
+        print(f"❌ WebSocket Error: {e}", file=sys.stderr, flush=True)
+        await websocket.close(code=1011, reason=str(e))
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 🚀 SERVER BOOTSTRAP (MUST be at END of file)
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 if __name__ == "__main__":
     port = int(os.getenv("PORT", "9090"))
     print(f"🚀 UNIVOX CosyVoice Server starting on :{port}", flush=True)
-    print(f"   Endpoint: http://0.0.0.0:{port}/v1/audio/speech", flush=True)
-    print(f"   Health:   http://0.0.0.0:{port}/health", flush=True)
-    print(f"   Speakers: {AVAILABLE_SPEAKERS}", flush=True)
-    print(f"   Duplex Mode: {'ENABLED (50ms padding)' if os.getenv('DUPLEX_MODE', 'true').lower() == 'true' else 'DISABLED'}\n", flush=True)
+    print(f"   HTTP Endpoint: http://0.0.0.0:{port}/v1/audio/speech", flush=True)
+    print(f"   WebSocket:     ws://0.0.0.0:{port}/v1/audio/speech/stream", flush=True)
+    print(f"   Health:        http://0.0.0.0:{port}/health", flush=True)
+    print(f"   Speakers:      {AVAILABLE_SPEAKERS}", flush=True)
+    print(f"   Duplex Mode:   {'ENABLED (50ms padding)' if os.getenv('DUPLEX_MODE', 'true').lower() == 'true' else 'DISABLED'}\n", flush=True)
     
     import uvicorn
     uvicorn.run(

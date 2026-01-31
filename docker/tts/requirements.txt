@@ -19,7 +19,9 @@ pypinyin>=0.50.0
 jieba>=0.42.0
 
 # ONNX + Whisper (frontend dependencies)
-onnxruntime-gpu==1.18.0
+# Using CPU-only ONNX Runtime to avoid CUDA 11/12 compatibility issues
+# PyTorch still uses GPU for model inference
+onnxruntime==1.18.0
 openai-whisper==20231117
 
 # Hugging Face Ecosystem (ModelScope replacement)
@@ -30,7 +32,9 @@ diffusers==0.29.0          # ← REQUIRED: matcha.models imports diffusers compo
 
 # Web/API (minimal inference stack)
 fastapi==0.115.6
-uvicorn==0.30.0
+uvicorn[standard]==0.30.0
+websockets>=12.0
+wsproto>=1.2.0
 
 # Flow-Matching Dependencies (REQUIRED for 300M-SFT)
 antlr4-python3-runtime==4.9.3
