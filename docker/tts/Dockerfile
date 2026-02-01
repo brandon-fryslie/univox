@@ -98,6 +98,7 @@ RUN git clone --branch main https://github.com/FunAudioLLM/CosyVoice.git /tmp/co
 
 # Copy application code
 COPY --chown=appuser:appuser server.py ./
+COPY --chown=appuser:appuser create_spk2info.py ./
 
 HEALTHCHECK --interval=30s --timeout=15s --start-period=60s --retries=3 \
     CMD . /home/appuser/venv/bin/activate && python -c "import torch; exit(0 if torch.cuda.is_available() else 1)"

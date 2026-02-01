@@ -68,8 +68,10 @@ except Exception as e:
 # 🌐 GLOBAL STATE (MUST be defined BEFORE lifespan/app)
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 cosy = None
-# CRITICAL: CosyVoice3-0.5B HF-native uses CHINESE CHARACTER speaker IDs
-AVAILABLE_SPEAKERS = ['中文男', '中文女', '英文男', '英文女', '日语男', '日语女', '粤语女', '韩语女']
+# CosyVoice speaker IDs - English Female is default
+# These match the speakers in spk2info.pt
+AVAILABLE_SPEAKERS = ['英文女', '英文男', '中文女', '中文男', '日语女', '日语男', '粤语女', '韩语女']
+DEFAULT_SPEAKER = '英文女'  # English Female as default
 
 def get_zero_shot_prompt_wav():
     """Discover zero_shot_prompt.wav path (handles CosyVoice install variations)"""
@@ -160,7 +162,7 @@ app = FastAPI(
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 class TTSRequest(BaseModel):
     text: str = Field(..., description="Text to synthesize")
-    speaker_id: str = Field("default", description="Speaker ID from available speakers")
+    speaker_id: str = Field(DEFAULT_SPEAKER, description="Speaker ID from available speakers (default: 英文女 - English Female)")
     inference_mode: Literal["sft", "zero_shot", "cross_lingual", "instruct"] = Field(
         "sft", description="Inference mode: sft (default), zero_shot, cross_lingual, instruct"
     )
@@ -189,49 +191,45 @@ async def generate_speech(request: TTSRequest):
     if cosy is None:
         raise HTTPException(status_code=503, detail="Model initializing")
     
-    # 🔑 CRITICAL FIX: DO NOT use speaker_id for CosyVoice3-0.5B HF-native
-    # Model has EMPTY spk2info → SFT mode ALWAYS fails with KeyError
-    # Cross-lingual mode ignores speaker_id → most robust for this model variant
-    print(f"🗣️  TTS Request | Mode: {request.inference_mode} | Text: {request.text[:40]}{'...' if len(request.text)>40 else ''}", flush=True)
+    print(f"🗣️  TTS Request | Mode: {request.inference_mode} | Speaker: {request.speaker_id} | Text: {request.text[:40]}{'...' if len(request.text)>40 else ''}", flush=True)
     
     try:
-        # 🔑 CRITICAL FIX 2: Default to cross-lingual mode (avoids spk2info lookup entirely)
-        # Zero-shot requires long comparable text lengths → cross-lingual works for ANY length
-        if request.inference_mode == "sft":
-            print("⚠️ SFT mode not supported (empty spk2info) - using cross_lingual fallback", flush=True)
-            request.inference_mode = "cross_lingual"
+        # Validate speaker_id
+        if request.speaker_id not in AVAILABLE_SPEAKERS:
+            print(f"⚠️ Unknown speaker '{request.speaker_id}', using default: {DEFAULT_SPEAKER}", flush=True)
+            request.speaker_id = DEFAULT_SPEAKER
         
-        if request.inference_mode == "zero_shot":
+        # Handle inference modes
+        if request.inference_mode == "sft":
+            # SFT mode uses speaker_id from spk2info.pt
+            output = cosy.inference_sft(request.text, request.speaker_id, stream=False)
+            print(f"✅ SFT mode with speaker: {request.speaker_id}", flush=True)
+        
+        elif request.inference_mode == "zero_shot":
             # Only use zero-shot for longer texts (≥20 chars) to avoid truncation
             if len(request.text.strip()) < 20:
-                print(f"⚠️ Short text ({len(request.text.strip())} chars) - switching to cross_lingual mode", flush=True)
-                request.inference_mode = "cross_lingual"
+                print(f"⚠️ Short text ({len(request.text.strip())} chars) - using sft mode instead", flush=True)
+                output = cosy.inference_sft(request.text, DEFAULT_SPEAKER, stream=False)
+            else:
+                prompt_text = request.prompt_text or "You are a helpful assistant.<|endofprompt|>希望你以后能够做的比我还好呦。"
+                prompt_wav = request.prompt_wav or get_zero_shot_prompt_wav()
+                
+                # Ensure <|endofprompt|> token exists
+                if "<|endofprompt|>" not in prompt_text:
+                    prompt_text = f"You are a helpful assistant.<|endofprompt|>{prompt_text}"
+                
+                if not os.path.exists(prompt_wav):
+                    raise HTTPException(status_code=400, detail=f"prompt_wav not found: {prompt_wav}")
+                
+                output = cosy.inference_zero_shot(request.text, prompt_text, prompt_wav, stream=False)
         
-        # Handle inference modes (cross-lingual is primary mode for this model)
-        if request.inference_mode == "cross_lingual":
+        elif request.inference_mode == "cross_lingual":
             prompt_wav = request.prompt_wav or get_zero_shot_prompt_wav()
             output = cosy.inference_cross_lingual(request.text, prompt_wav, stream=False)
         
-        elif request.inference_mode == "zero_shot":
-            prompt_text = request.prompt_text or "You are a helpful assistant.<|endofprompt|>希望你以后能够做的比我还好呦。"
-            prompt_wav = request.prompt_wav or get_zero_shot_prompt_wav()
-            
-            # Ensure <|endofprompt|> token exists
-            if "<|endofprompt|>" not in prompt_text:
-                prompt_text = f"You are a helpful assistant.<|endofprompt|>{prompt_text}"
-            
-            if not os.path.exists(prompt_wav):
-                raise HTTPException(status_code=400, detail=f"prompt_wav not found: {prompt_wav}")
-            
-            output = cosy.inference_zero_shot(request.text, prompt_text, prompt_wav, stream=False)
-        
         elif request.inference_mode == "instruct":
-            print("⚠️ instruct mode not supported - using cross_lingual fallback", flush=True)
-            output = cosy.inference_cross_lingual(
-                request.text,
-                get_zero_shot_prompt_wav(),
-                stream=False
-            )
+            print("⚠️ instruct mode not supported - using sft fallback with default speaker", flush=True)
+            output = cosy.inference_sft(request.text, DEFAULT_SPEAKER, stream=False)
         
         else:
             raise HTTPException(status_code=400, detail=f"Unsupported inference_mode: {request.inference_mode}")
