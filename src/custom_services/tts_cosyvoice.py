@@ -4,9 +4,15 @@ import asyncio
 import aiohttp
 import websockets
 import json
+import re
+import time
+import hashlib
 import numpy as np
 import scipy.io.wavfile as wav
 import subprocess
+from dataclasses import dataclass, field
+from typing import List, Optional, Tuple
+from enum import Enum
 from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.frames.frames import (
     Frame, TextFrame, StartFrame, LLMFullResponseEndFrame, TTSStartedFrame, TTSStoppedFrame
@@ -17,6 +23,284 @@ TTS_TIMEOUT = int(os.getenv("TTS_TIMEOUT", "30"))
 
 # Enable WebSocket streaming for TTS (set to false to use HTTP POST)
 TTS_USE_WEBSOCKET = os.getenv("TTS_USE_WEBSOCKET", "true").lower() == "true"
+
+# Maximum buffer size before forcing a TTS request (in characters)
+MAX_BUFFER_SIZE = int(os.getenv("TTS_MAX_BUFFER_SIZE", "150"))
+
+# Maximum time to wait for more text before sending (in seconds)
+BUFFER_TIMEOUT_SECONDS = float(os.getenv("TTS_BUFFER_TIMEOUT", "1.5"))
+
+# Minimum buffer size before considering a timeout send (in characters)
+MIN_BUFFER_SIZE_FOR_TIMEOUT = int(os.getenv("TTS_MIN_BUFFER_SIZE", "60"))
+
+
+class SentenceBoundary(Enum):
+    """Types of sentence/idea boundaries in natural language."""
+    STRONG = "strong"      # Full stop, question mark, exclamation (definite end)
+    MEDIUM = "medium"      # Colon, semicolon (likely break)
+    WEAK = "weak"          # Comma, dash (possible break in long sentences)
+
+
+@dataclass
+class BufferSegment:
+    """Represents a segment of buffered text with metadata."""
+    text: str
+    boundary_type: Optional[SentenceBoundary] = None
+    is_complete_sentence: bool = False
+    timestamp: float = field(default_factory=time.time)
+    char_count: int = field(default=0)
+    
+    def __post_init__(self):
+        if self.char_count == 0:
+            self.char_count = len(self.text)
+
+
+class TextBufferManager:
+    """
+    Intelligent text buffering manager that handles sentence boundaries,
+    prevents duplicates, and optimizes TTS request timing.
+    """
+    
+    # Patterns for sentence boundary detection
+    SENTENCE_END_PATTERN = re.compile(r'[.!?。！？…]+["\'\)\]]?\s*')
+    STRONG_BOUNDARY_PATTERN = re.compile(r'[.!?。！？]+["\'\)\]]?\s+')
+    MEDIUM_BOUNDARY_PATTERN = re.compile(r'[:;：；]\s+')
+    WEAK_BOUNDARY_PATTERN = re.compile(r'[,，、-]\s+')
+    
+    # Common abbreviations that end with periods but aren't sentence endings
+    ABBREVIATIONS = {
+        'mr.', 'mrs.', 'ms.', 'miss.', 'dr.', 'prof.', 
+        'sr.', 'jr.', 'st.', 'ave.', 'blvd.', 'rd.',
+        'etc.', 'e.g.', 'i.e.', 'viz.', 'vs.', 'cf.',
+        'vol.', 'vols.', 'inc.', 'ltd.', 'jr.', 'sr.',
+        'jan.', 'feb.', 'mar.', 'apr.', 'jun.', 'jul.',
+        'aug.', 'sep.', 'sept.', 'oct.', 'nov.', 'dec.',
+        'a.m.', 'p.m.', 'e.m.', 'no.', 'al.',
+    }
+    
+    def __init__(
+        self,
+        max_buffer_size: int = MAX_BUFFER_SIZE,
+        min_buffer_size: int = MIN_BUFFER_SIZE_FOR_TIMEOUT,
+        timeout_seconds: float = BUFFER_TIMEOUT_SECONDS
+    ):
+        self.max_buffer_size = max_buffer_size
+        self.min_buffer_size = min_buffer_size
+        self.timeout_seconds = timeout_seconds
+        
+        # Internal state
+        self._segments: List[BufferSegment] = []
+        self._sent_hashes: set = set()
+        self._last_send_time: float = 0
+        self._pending_text: str = ""
+        self._last_processed_index: int = 0
+        
+    def _normalize_text(self, text: str) -> str:
+        """Normalize text for deduplication."""
+        # Remove extra whitespace, lowercase, and strip punctuation
+        normalized = re.sub(r'\s+', ' ', text.lower().strip())
+        normalized = re.sub(r'[^\w\s]', '', normalized)
+        return normalized
+    
+    def _compute_hash(self, text: str) -> str:
+        """Compute a hash for deduplication."""
+        normalized = self._normalize_text(text)
+        return hashlib.md5(normalized.encode()).hexdigest()
+    
+    def _is_duplicate(self, text: str) -> bool:
+        """Check if text has already been sent."""
+        text_hash = self._compute_hash(text)
+        return text_hash in self._sent_hashes
+    
+    def _mark_sent(self, text: str) -> None:
+        """Mark text as sent to prevent duplicates."""
+        text_hash = self._compute_hash(text)
+        self._sent_hashes.add(text_hash)
+        # Keep only last 100 hashes to prevent unbounded growth
+        if len(self._sent_hashes) > 100:
+            self._sent_hashes = set(list(self._sent_hashes)[-50:])
+    
+    def _is_sentence_ending(self, text: str, position: int) -> bool:
+        """
+        Check if there's a sentence boundary at the given position.
+        Handles abbreviations and edge cases.
+        """
+        # Look back for potential abbreviation
+        lookback_start = max(0, position - 10)
+        lookback = text[lookback_start:position].lower()
+        
+        # Check if this looks like an abbreviation
+        words = lookback.replace(',', ' ').split()
+        if words:
+            last_word = words[-1].lower()
+            if last_word in self.ABBREVIATIONS and position < len(text):
+                next_char = text[position:position+1]
+                # Check if next char is lowercase (likely continued sentence)
+                if next_char.islower():
+                    return False
+        
+        # Check for decimal numbers (e.g., "3.14")
+        if position > 0:
+            char_before = text[position - 1]
+            if char_before.isdigit() and position < len(text):
+                char_after = text[position]
+                if char_after.isdigit():
+                    return False
+        
+        return True
+    
+    def _find_boundary_position(self, text: str) -> Tuple[Optional[int], Optional[SentenceBoundary]]:
+        """
+        Find the best position to split text based on sentence boundaries.
+        Returns (position, boundary_type) or (None, None) if no good boundary found.
+        """
+        # Look for strong boundaries first
+        for match in self.STRONG_BOUNDARY_PATTERN.finditer(text):
+            end_pos = match.end() - 1  # -1 because the pattern includes trailing space
+            if self._is_sentence_ending(text, end_pos):
+                return match.end(), SentenceBoundary.STRONG
+        
+        # Look for medium boundaries
+        for match in self.MEDIUM_BOUNDARY_PATTERN.finditer(text):
+            if len(text[:match.end()]) >= 30:  # Only use if we have enough context
+                return match.end(), SentenceBoundary.MEDIUM
+        
+        # For long buffers, accept weaker boundaries
+        if len(text) >= self.max_buffer_size:
+            for match in self.WEAK_BOUNDARY_PATTERN.finditer(text):
+                if len(text[:match.end()]) >= 40:  # Minimum context needed
+                    return match.end(), SentenceBoundary.WEAK
+        
+        return None, None
+    
+    def add_text(self, text: str) -> Optional[str]:
+        """
+        Add text to buffer and return text ready for TTS if available.
+        
+        Returns:
+            Text segment ready for TTS, or None if buffer should accumulate more.
+        """
+        if not text or not text.strip():
+            return None
+        
+        self._pending_text += text
+        
+        # Check for duplicates
+        if self._is_duplicate(self._pending_text.strip()):
+            # Clear pending if it's a duplicate
+            self._pending_text = ""
+            return None
+        
+        # Check if we have a good sentence boundary
+        boundary_pos, boundary_type = self._find_boundary_position(self._pending_text)
+        
+        if boundary_pos:
+            # We found a boundary - extract the text up to this point
+            text_to_send = self._pending_text[:boundary_pos].strip()
+            remaining = self._pending_text[boundary_pos:].strip()
+            
+            # Verify it's not a duplicate and has sufficient content
+            if text_to_send and not self._is_duplicate(text_to_send):
+                self._mark_sent(text_to_send)
+                self._pending_text = remaining
+                self._last_send_time = time.time()
+                
+                # Create segment for tracking
+                segment = BufferSegment(
+                    text=text_to_send,
+                    boundary_type=boundary_type,
+                    is_complete_sentence=(boundary_type == SentenceBoundary.STRONG)
+                )
+                self._segments.append(segment)
+                
+                return text_to_send
+        
+        # Check if buffer is getting too large - force a split
+        if len(self._pending_text) >= self.max_buffer_size:
+            # Find the last space to break at
+            last_space = self._pending_text.rfind(' ', self.min_buffer_size, self.max_buffer_size)
+            if last_space > self.min_buffer_size:
+                text_to_send = self._pending_text[:last_space].strip()
+                remaining = self._pending_text[last_space:].strip()
+            else:
+                # No good space found, break at max
+                text_to_send = self._pending_text[:self.max_buffer_size].strip()
+                remaining = self._pending_text[self.max_buffer_size:].strip()
+            
+            if text_to_send and not self._is_duplicate(text_to_send):
+                self._mark_sent(text_to_send)
+                self._pending_text = remaining
+                self._last_send_time = time.time()
+                
+                segment = BufferSegment(
+                    text=text_to_send,
+                    boundary_type=None,
+                    is_complete_sentence=False
+                )
+                self._segments.append(segment)
+                
+                return text_to_send
+        
+        return None
+    
+    def should_flush_on_timeout(self) -> Optional[str]:
+        """
+        Check if we should flush the buffer due to timeout.
+        Returns text to send or None.
+        """
+        if not self._pending_text or len(self._pending_text) < self.min_buffer_size:
+            return None
+        
+        time_since_last = time.time() - self._last_send_time if self._last_send_time else float('inf')
+        
+        # Only flush if timeout has passed AND we haven't sent recently
+        if time_since_last >= self.timeout_seconds:
+            text_to_send = self._pending_text.strip()
+            if text_to_send and not self._is_duplicate(text_to_send):
+                self._mark_sent(text_to_send)
+                self._pending_text = ""
+                self._last_send_time = time.time()
+                return text_to_send
+            else:
+                self._pending_text = ""
+        
+        return None
+    
+    def flush_remaining(self) -> Optional[str]:
+        """Get any remaining text in the buffer."""
+        if not self._pending_text:
+            return None
+        
+        text_to_send = self._pending_text.strip()
+        self._pending_text = ""
+        
+        if text_to_send and not self._is_duplicate(text_to_send):
+            self._mark_sent(text_to_send)
+            return text_to_send
+        
+        return None
+    
+    def reset(self) -> None:
+        """Reset the buffer state."""
+        self._segments = []
+        self._pending_text = ""
+        self._last_processed_index = 0
+        self._last_send_time = 0
+        # Don't clear _sent_hashes - we want to persist deduplication across sessions
+    
+    def get_pending_length(self) -> int:
+        """Get the length of pending text."""
+        return len(self._pending_text)
+    
+    def get_stats(self) -> dict:
+        """Get buffer statistics for debugging."""
+        return {
+            "pending_length": len(self._pending_text),
+            "segments_count": len(self._segments),
+            "last_send_time": self._last_send_time,
+            "dedup_cache_size": len(self._sent_hashes)
+        }
+
 
 class CosyVoiceTTSService(FrameProcessor):
     def __init__(self, api_url="http://localhost:9001/v1/audio/speech", **kwargs):
@@ -32,19 +316,69 @@ class CosyVoiceTTSService(FrameProcessor):
         if self.is_f5:
             print("⚠️  F5-TTS Mode Detected: Timeout extended to 300s.")
         
-        self.text_buffer = "" 
+        # Initialize intelligent buffer manager
+        self._buffer_manager = TextBufferManager()
+        self._current_task: Optional[asyncio.Task] = None
+        self._timeout_task: Optional[asyncio.Task] = None
+        self._timeout_event: asyncio.Event = asyncio.Event()
         self.session = None
 
     async def start(self, frame: StartFrame):
         self.session = aiohttp.ClientSession()
+        self._timeout_event = asyncio.Event()
+        
+        # Start the timeout monitor task
+        self._timeout_task = asyncio.create_task(self._timeout_monitor())
         
         # Perform health check to verify server connectivity
         await self._health_check()
 
     async def stop(self):
+        # Cancel timeout monitor
+        if self._timeout_task:
+            self._timeout_task.cancel()
+            try:
+                await self._timeout_task
+            except asyncio.CancelledError:
+                pass
+        
+        # Cancel any pending generation
+        if self._current_task:
+            self._current_task.cancel()
+            try:
+                await self._current_task
+            except asyncio.CancelledError:
+                pass
+        
         if self.session:
             await self.session.close()
-        await super().stop()
+        
+        # Flush any remaining text
+        final_text = self._buffer_manager.flush_remaining()
+        if final_text:
+            print(f"📝 Flushing final text: '{final_text[:50]}...' " if len(final_text) > 50 else f"📝 Flushing final text: '{final_text}'")
+
+    async def _timeout_monitor(self):
+        """Background task that periodically checks for buffer timeouts."""
+        try:
+            while True:
+                await asyncio.wait_for(
+                    self._timeout_event.wait(), 
+                    timeout=0.5  # Check every 500ms
+                )
+                self._timeout_event.clear()
+        except asyncio.TimeoutError:
+            # Check if we should flush on timeout
+            pass
+        except asyncio.CancelledError:
+            return
+    
+    async def _check_and_flush_timeout(self, direction):
+        """Check for timeout flush opportunity."""
+        text = self._buffer_manager.should_flush_on_timeout()
+        if text:
+            print(f"⏰ Timeout flush: sending buffered text ({len(text)} chars)")
+            await self._generate_audio(text, direction)
 
     async def _health_check(self):
         """Verify TTS server is reachable and healthy before first use."""
@@ -53,7 +387,7 @@ class CosyVoiceTTSService(FrameProcessor):
             base_url = self.api_url.replace('/v1/audio/speech', '')
             health_url = f"{base_url}/health"
             
-            async with self.session.get(health_url) as resp:
+            async with self.session.get(health_url) as resp:  # type: ignore
                 if resp.status == 200:
                     data = await resp.json()
                     status = data.get('status', 'unknown')
@@ -89,7 +423,7 @@ class CosyVoiceTTSService(FrameProcessor):
         if not self.session:
             self.session = aiohttp.ClientSession()
 
-        print(f"🔊 Sending to {self.api_url}: '{text}'")
+        print(f"🔊 Sending to {self.api_url}: '{text[:80]}...' " if len(text) > 80 else f"🔊 Sending to {self.api_url}: '{text}'")
         await self.push_frame(TTSStartedFrame(), direction)
         
         # Use WebSocket streaming if enabled, otherwise fall back to HTTP POST
@@ -108,7 +442,7 @@ class CosyVoiceTTSService(FrameProcessor):
         timeout = aiohttp.ClientTimeout(total=timeout_seconds)
         
         try: 
-            async with self.session.post(
+            async with self.session.post(  # type: ignore
                 self.api_url, 
                 json={"text": text, "speaker_id": "univox"},
                 timeout=timeout 
@@ -155,7 +489,7 @@ class CosyVoiceTTSService(FrameProcessor):
                 ping_timeout=timeout_seconds,
                 ping_interval=20
             ) as websocket:
-                print(f"📤 Sending text via WebSocket: '{text}'")
+                print(f"📤 Sending text via WebSocket: '{text[:60]}...'" if len(text) > 60 else f"📤 Sending text via WebSocket: '{text}'")
                 await websocket.send(json.dumps({"text": text}))
                 
                 # Receive audio chunks
@@ -205,20 +539,52 @@ class CosyVoiceTTSService(FrameProcessor):
             return
 
         if isinstance(frame, TextFrame):
-            text = frame.text.strip()
-            if not text: return
+            text = frame.text
+            if not text or not text.strip(): 
+                return
             
-            self.text_buffer += text + " "
-            if any(p in text for p in [".", "?", "!", "\n"]) or len(self.text_buffer) > 100:
-                clean = self.text_buffer.strip()
-                if clean: await self._generate_audio(clean, direction)
-                self.text_buffer = ""
+            # Add text to buffer and check if we should send
+            text_to_send = self._buffer_manager.add_text(text)
+            
+            if text_to_send:
+                # Create task for concurrent processing
+                if self._current_task:
+                    # Wait for previous task to complete to avoid overlap
+                    try:
+                        await asyncio.wait_for(self._current_task, timeout=0.1)
+                    except asyncio.TimeoutError:
+                        pass
+                
+                self._current_task = asyncio.create_task(
+                    self._generate_audio(text_to_send, direction)
+                )
+            
+            # Check for timeout-based flush
+            await self._check_and_flush_timeout(direction)
+            
             return
         
         if isinstance(frame, LLMFullResponseEndFrame):
-            if self.text_buffer.strip():
-                await self._generate_audio(self.text_buffer.strip(), direction)
-                self.text_buffer = ""
+            # Cancel timeout task first
+            if self._timeout_task:
+                self._timeout_task.cancel()
+                try:
+                    await self._timeout_task
+                except asyncio.CancelledError:
+                    pass
+            
+            # Flush any remaining text
+            final_text = self._buffer_manager.flush_remaining()
+            if final_text:
+                await self._generate_audio(final_text, direction)
+            
+            # Reset buffer for next conversation
+            self._buffer_manager.reset()
+            
+            # Restart timeout monitor
+            self._timeout_event = asyncio.Event()
+            self._timeout_task = asyncio.create_task(self._timeout_monitor())
+            
             await super().process_frame(frame, direction)
             return
 

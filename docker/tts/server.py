@@ -18,6 +18,14 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from typing import Optional, Literal
 
+# Configure logging to suppress internal library noise while keeping useful info
+import logging
+
+# Suppress verbose logs from dependencies
+logging.getLogger("tqdm").setLevel(logging.WARNING)
+logging.getLogger("urllib3").setLevel(logging.WARNING)
+logging.getLogger("websockets").setLevel(logging.WARNING)
+
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 🔧 FIX 1: HyperPyYAML case-mismatch (Linux is case-sensitive)
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -121,6 +129,13 @@ async def lifespan(app: FastAPI):
     try:
         original_cwd = os.getcwd()
         os.chdir(guest_path)
+        
+        # 🔑 CRITICAL: Generate spk2info.pt if missing (required for SFT mode)
+        spk2info_path = os.path.join(guest_path, 'spk2info.pt')
+        if not os.path.exists(spk2info_path):
+            print(f"⚠️  spk2info.pt not found, generating synthetic embeddings...")
+            from create_spk2info import create_spk2info_for_05b
+            create_spk2info_for_05b(guest_path)
         
         from cosyvoice.cli.cosyvoice import AutoModel
         cosy = AutoModel(model_dir=guest_path)
@@ -297,16 +312,24 @@ async def websocket_speech_stream(websocket: WebSocket):
                 await websocket.send_json({"error": "Empty text provided"})
                 continue
             
-            print(f"🔌 WebSocket TTS | Text: {text[:40]}{'...' if len(text)>40 else ''}", flush=True)
+            print(f"🎙️  [TTS REQUEST] Generating speech for: '{text[:50]}{'...' if len(text)>50 else ''}'", flush=True)
             
             # Use cross_lingual mode for WebSocket (most robust)
             prompt_wav = get_zero_shot_prompt_wav()
+            
+            import time
+            start_time = time.time()
             output = cosy.inference_cross_lingual(text, prompt_wav, stream=False)
+            inference_time = time.time() - start_time
             
             # Process audio
             audio_tensor = next(iter(output))["tts_speech"]
             audio_np = audio_tensor.squeeze(0).cpu().numpy()
             audio_np = (audio_np * 32767).astype(np.int16)
+            
+            # Calculate audio duration
+            audio_duration_sec = len(audio_np) / 22050
+            rtf = inference_time / audio_duration_sec if audio_duration_sec > 0 else 0
             
             # Add duplex padding if enabled
             if os.getenv("DUPLEX_MODE", "true").lower() == "true":
@@ -316,12 +339,20 @@ async def websocket_speech_stream(websocket: WebSocket):
             
             # Stream audio in chunks
             chunk_size = 4096
+            total_chunks = (len(audio_np) + chunk_size - 1) // chunk_size
             for i in range(0, len(audio_np), chunk_size):
                 chunk = audio_np[i:i+chunk_size]
                 await websocket.send_bytes(chunk.tobytes())
             
-            # Send completion marker
-            await websocket.send_json({"done": True, "duration_sec": len(audio_np) / 22050})
+            # Send completion marker with metrics
+            await websocket.send_json({
+                "done": True, 
+                "duration_sec": audio_duration_sec,
+                "inference_time_sec": round(inference_time, 2),
+                "rtf": round(rtf, 2)
+            })
+            
+            print(f"✅ [TTS COMPLETE] Audio: {audio_duration_sec:.1f}s | Inference: {inference_time:.1f}s | RTF: {rtf:.2f}", flush=True)
             
     except WebSocketDisconnect:
         print("🔌 WebSocket client disconnected", flush=True)

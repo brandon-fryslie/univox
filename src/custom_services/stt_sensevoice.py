@@ -88,7 +88,7 @@ class SenseVoiceSTTService(FrameProcessor):
             if self.flush_requested:
                 self.flush_requested = False
                 if len(self.audio_buffer) > 0:
-                    await self._send_to_docker(direction)
+                    await self._transcribe_audio_buffer(direction)
                     self.audio_buffer = bytearray()
                     self.is_speaking = False
                 return
@@ -113,28 +113,55 @@ class SenseVoiceSTTService(FrameProcessor):
                 if self.silence_frames > self.SILENCE_LIMIT:
                     print(f"🔴 Energy VAD: Stop ({len(self.audio_buffer)} bytes)")
                     self.is_speaking = False
-                    await self._send_to_docker(direction)
+                    await self._transcribe_audio_buffer(direction)
                     await self.push_frame(UserStoppedSpeakingFrame(), direction)
                     self.audio_buffer = bytearray()
         else:
             await super().process_frame(frame, direction)
 
-    async def _send_to_docker(self, direction):
-        if len(self.audio_buffer) < 4000: return
+    async def _transcribe_audio_buffer(self, direction):
+        """
+        Send buffered audio to SenseVoice STT service for transcription.
+        
+        Args:
+            direction: Frame processing direction for pushing transcription results
+        """
+        MIN_AUDIO_BYTES = 4000  # ~125ms of audio at 16kHz/16bit/mono
+        
+        if len(self.audio_buffer) < MIN_AUDIO_BYTES:
+            print(f"⏭️  Audio buffer too small ({len(self.audio_buffer)} bytes), skipping transcription")
+            return
 
+        audio_duration_ms = len(self.audio_buffer) / 32  # 16kHz * 2 bytes = 32 bytes/ms
+        
         try:
-            print(f"📤 Sending {len(self.audio_buffer)} bytes to Docker...")
+            print(f"📤 Sending {len(self.audio_buffer)} bytes ({audio_duration_ms:.0f}ms) to SenseVoice STT at {self.ws_url}...")
+            
             async with websockets.connect(self.ws_url) as websocket:
                 await websocket.send(self.audio_buffer)
                 response = await websocket.recv()
                 data = json.loads(response)
-                text = data.get("text", "")
+                text = data.get("text", "").strip()
+                confidence = data.get("confidence", 0.0)
                 
                 if text:
-                    print(f"🎤 Docker STT: {text}")
+                    print(f"🎤 SenseVoice STT Result: '{text}' (confidence: {confidence:.2f})")
                     await self.push_frame(TranscriptionFrame(text, "", ""), direction)
                 else:
-                    print("🗑️ Docker returned empty text")
+                    print(f"🗑️  SenseVoice STT returned empty text (buffer: {len(self.audio_buffer)} bytes)")
+                    
+        except websockets.exceptions.ConnectionRefusedError:
+            print(f"❌ SenseVoice STT Connection Refused: Cannot connect to {self.ws_url}")
+            print("   Troubleshooting:")
+            print("   1. Is the STT container running? → docker compose up stt-sensevoice")
+            print("   2. Check container logs → docker logs univox-sensevoice")
+            print("   3. Verify port mapping → docker compose ps")
+        except websockets.exceptions.InvalidStatusCode as e:
+            print(f"❌ SenseVoice STT HTTP Error: {e}")
+            print("   The server rejected the WebSocket upgrade request")
+        except json.JSONDecodeError as e:
+            print(f"❌ SenseVoice STT Invalid Response: {e}")
+            print(f"   Raw response: {response[:200] if 'response' in locals() else 'N/A'}")
         except Exception as e:
-            print(f"❌ Docker Connection Error: {e}")
-            print("   (Is the container running? 'docker compose up')")
+            print(f"❌ SenseVoice STT Error: {type(e).__name__}: {e}")
+            print("   Check docker compose logs for more details")
