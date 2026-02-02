@@ -12,7 +12,8 @@ from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.task import PipelineTask
 from pipecat.pipeline.runner import PipelineRunner
 from pipecat.transports.local.audio import LocalAudioTransport, LocalAudioTransportParams
-from pipecat.services.openai.llm import OpenAILLMService, OpenAILLMContext
+from pipecat.services.openai.llm import OpenAILLMService
+from pipecat.processors.aggregators.openai_llm_context import OpenAILLMContext
 from pipecat.processors.aggregators.llm_response import LLMUserContextAggregator, LLMUserResponseAggregator
 
 from src.custom_services.stt_sensevoice import SenseVoiceSTTService
@@ -36,6 +37,10 @@ def force_exit_handler(sig, frame):
 
 signal.signal(signal.SIGINT, force_exit_handler)
 
+
+
+
+
 async def main():
     print(f"--- Starting Univox (Docker Mode) ---")
     print(f"--- Press SPACE to Talk. Press Ctrl+C to Quit. ---")
@@ -44,7 +49,6 @@ async def main():
         params=LocalAudioTransportParams(
             audio_out_enabled=False, 
             audio_in_enabled=True, 
-            device_in=13, 
             audio_in_sample_rate=16000, 
             audio_in_channels=1,
         )
@@ -62,7 +66,7 @@ async def main():
     tts_port = port_map.get(engine_name, 9001)
     tts_url = f"http://localhost:{tts_port}/v1/audio/speech"
 
-    print(f"🎛️  Selected Engine: {engine_name.upper()}")
+    print(f"\n🎛️  Selected Engine: {engine_name.upper()}")
     print(f"🔌 Connecting to Port: {tts_port} ({tts_url})")
 
     stt = SenseVoiceSTTService()
@@ -79,18 +83,22 @@ async def main():
         model=llm_model, 
     )
 
+    system_message = "You are Univox, a helpful AI assistant. Answer in one short sentence."
+    
+    # Create context aggregator with initial messages
     context = OpenAILLMContext(
         messages=[
-            {"role": "system", "content": "You are Univox, a helpful AI assistant. Answer in one short sentence."}
+            {"role": "system", "content": system_message}
         ]
     )
     context_aggregator = LLMUserContextAggregator(context)
     response_aggregator = LLMUserResponseAggregator()
-
+    
+    # Simplified pipeline: STT -> LLM Context -> LLM -> Response Aggregator -> TTS
     pipeline = Pipeline([
         transport.input(),              
         stt,                            
-        context_aggregator,             
+        context_aggregator,             # Set up LLM context
         llm, 
         response_aggregator, 
         tts,                            

@@ -250,7 +250,16 @@ async def generate_speech(request: TTSRequest):
             raise HTTPException(status_code=400, detail=f"Unsupported inference_mode: {request.inference_mode}")
         
         # 🔑 CRITICAL FIX 3: Proper audio serialization (2D → 1D + scaling)
-        audio_tensor = next(iter(output))["tts_speech"]
+        # Handle empty output from model
+        try:
+            output_list = list(output)
+            if not output_list:
+                raise HTTPException(status_code=500, detail="Model returned empty output")
+            audio_tensor = output_list[0]["tts_speech"]
+        except (StopIteration, IndexError, KeyError) as e:
+            print(f"❌ Model output error: {e}", file=sys.stderr, flush=True)
+            raise HTTPException(status_code=500, detail=f"Failed to extract audio from model output: {e}")
+        
         audio_np = audio_tensor.squeeze(0).cpu().numpy()  # [1, samples] → [samples]
         audio_np = (audio_np * 32767).astype(np.int16)    # float32 [-1,1] → int16
         
@@ -337,12 +346,23 @@ async def websocket_speech_stream(websocket: WebSocket):
                 padding_np = np.zeros(padding_samples, dtype=np.int16)
                 audio_np = np.concatenate([audio_np, padding_np])
             
-            # Stream audio in chunks
+            # Create WAV buffer first
+            import wave
+            import io
+            wav_buffer = io.BytesIO()
+            with wave.open(wav_buffer, 'wb') as wav_file:
+                wav_file.setnchannels(1)
+                wav_file.setsampwidth(2)
+                wav_file.setframerate(22050)
+                wav_file.writeframes(audio_np.tobytes())
+            wav_buffer.seek(0)
+            wav_data = wav_buffer.read()
+            
+            # Stream WAV data in chunks
             chunk_size = 4096
-            total_chunks = (len(audio_np) + chunk_size - 1) // chunk_size
-            for i in range(0, len(audio_np), chunk_size):
-                chunk = audio_np[i:i+chunk_size]
-                await websocket.send_bytes(chunk.tobytes())
+            for i in range(0, len(wav_data), chunk_size):
+                chunk = wav_data[i:i+chunk_size]
+                await websocket.send_bytes(chunk)
             
             # Send completion marker with metrics
             await websocket.send_json({

@@ -14,6 +14,12 @@ from pipecat.frames.frames import (
     UserStartedSpeakingFrame, UserStoppedSpeakingFrame
 )
 
+# Custom frame for conversation reset
+class ConversationResetFrame(Frame):
+    """Frame to signal a conversation reset (e.g., when PTT button is pressed)."""
+    pass
+
+
 class SenseVoiceSTTService(FrameProcessor):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -37,6 +43,9 @@ class SenseVoiceSTTService(FrameProcessor):
         self.is_recording = not self.ptt_enabled 
         self.stop_event = threading.Event()
         self.flush_requested = False
+        
+        # Track PTT state for reset detection
+        self._was_recording = self.is_recording
 
     def _keyboard_listener(self):
         """Listens for SPACE key."""
@@ -72,12 +81,18 @@ class SenseVoiceSTTService(FrameProcessor):
             termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
 
     async def process_frame(self, frame: Frame, direction):
+        # Log frame for debugging
+        frame_type = type(frame).__name__
+        if not isinstance(frame, AudioRawFrame):  # Don't log every audio frame
+            print(f"[SenseVoiceSTT] Received frame: {frame_type}")
+        
         if isinstance(frame, StartFrame):
-            print("🚀 STT Client: Initialized.")
+            print("[SenseVoiceSTT] StartFrame received - initializing STT")
             if self.ptt_enabled:
                 self.kb_thread = threading.Thread(target=self._keyboard_listener, daemon=True)
                 self.kb_thread.start()
             await super().process_frame(frame, direction)
+            print("[SenseVoiceSTT] StartFrame processed, forwarding to next processor")
             await self.push_frame(frame, direction)
             return
 
@@ -92,6 +107,14 @@ class SenseVoiceSTTService(FrameProcessor):
                     self.audio_buffer = bytearray()
                     self.is_speaking = False
                 return
+
+            # Detect PTT state change (when button is pressed to start new conversation)
+            if self.ptt_enabled and self.is_recording != self._was_recording:
+                if self.is_recording:
+                    # PTT was just pressed to start recording - signal conversation reset
+                    print("🔄 PTT Pressed: Resetting conversation context")
+                    await self.push_frame(ConversationResetFrame(), direction)
+                self._was_recording = self.is_recording
 
             if not self.is_recording: return 
 

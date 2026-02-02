@@ -75,6 +75,32 @@ class LLMConfig:
 
 
 @dataclass
+class ConversationConfig:
+    """Multi-turn Conversation Configuration"""
+    # Context management
+    max_turns: int = 5
+    max_tokens: int = 2000
+    token_reserve: int = 500
+    enable_sliding_window: bool = True
+    
+    # Topic detection
+    enable_topic_detection: bool = True
+    topic_change_threshold: float = 0.7
+    
+    # Idle timeout
+    idle_timeout_seconds: float = 300.0  # 5 minutes
+    
+    # PTT behavior
+    ptt_clears_all: bool = False  # If True, PTT clears all context (legacy mode)
+    
+    # Summarization
+    enable_summarization: bool = True
+    
+    # System message
+    system_message: str = "You are Univox, a helpful AI assistant. Answer in one short sentence."
+
+
+@dataclass
 class BackendConfig:
     """Backend Framework Configuration"""
     framework: Literal["pipecat", "livekit"] = "pipecat"
@@ -156,6 +182,7 @@ class Settings:
     tts: TTSConfig = field(default_factory=TTSConfig)
     stt: STTConfig = field(default_factory=STTConfig)
     llm: LLMConfig = field(default_factory=LLMConfig)
+    conversation: ConversationConfig = field(default_factory=ConversationConfig)
     
     # Infrastructure
     backend: BackendConfig = field(default_factory=BackendConfig)
@@ -166,6 +193,15 @@ class Settings:
     # General
     env: Literal["development", "staging", "production"] = "development"
     debug: bool = False
+    
+    def __post_init__(self):
+        """Validate settings after initialization."""
+        # Ensure conversation max_tokens is reasonable
+        if self.conversation.max_tokens > 8000:
+            import logging
+            logging.getLogger(__name__).warning(
+                f"Conversation max_tokens ({self.conversation.max_tokens}) is very high"
+            )
     
     @classmethod
     def from_env(cls) -> "Settings":
@@ -189,6 +225,26 @@ class Settings:
         settings.llm.server_url = os.getenv("LLM_SERVER_URL", settings.llm.server_url)
         settings.llm.model_name = os.getenv("LLM_MODEL_NAME", settings.llm.model_name)
         settings.llm.api_key = os.getenv("LLM_API_KEY", settings.llm.api_key)
+        
+        # Conversation settings
+        settings.conversation.max_turns = int(
+            os.getenv("CONVERSATION_MAX_TURNS", settings.conversation.max_turns)
+        )
+        settings.conversation.max_tokens = int(
+            os.getenv("CONVERSATION_MAX_TOKENS", settings.conversation.max_tokens)
+        )
+        settings.conversation.enable_topic_detection = (
+            os.getenv("CONVERSATION_TOPIC_DETECTION", "true").lower() == "true"
+        )
+        settings.conversation.ptt_clears_all = (
+            os.getenv("PTT_RESETS_ALL", "false").lower() == "true"
+        )
+        settings.conversation.enable_summarization = (
+            os.getenv("CONVERSATION_SUMMARIZATION", "true").lower() == "true"
+        )
+        settings.conversation.idle_timeout_seconds = float(
+            os.getenv("CONVERSATION_IDLE_TIMEOUT", settings.conversation.idle_timeout_seconds)
+        )
         
         # Backend settings
         settings.backend.framework = os.getenv("BACKEND_FRAMEWORK", settings.backend.framework)

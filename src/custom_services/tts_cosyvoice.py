@@ -10,6 +10,7 @@ import hashlib
 import numpy as np
 import scipy.io.wavfile as wav
 import subprocess
+import shutil
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 from enum import Enum
@@ -17,6 +18,9 @@ from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.frames.frames import (
     Frame, TextFrame, StartFrame, LLMFullResponseEndFrame, TTSStartedFrame, TTSStoppedFrame
 )
+
+# Import the custom frame from STT service
+from .stt_sensevoice import ConversationResetFrame
 
 # Load TTS timeout from environment (default: 30s, F5: 300s)
 TTS_TIMEOUT = int(os.getenv("TTS_TIMEOUT", "30"))
@@ -322,6 +326,11 @@ class CosyVoiceTTSService(FrameProcessor):
         self._timeout_task: Optional[asyncio.Task] = None
         self._timeout_event: asyncio.Event = asyncio.Event()
         self.session = None
+        
+        # Track audio playback availability
+        self._aplay_available = None  # Will be checked on first use
+        self._paplay_available = None
+        self._ffplay_available = None
 
     async def start(self, frame: StartFrame):
         self.session = aiohttp.ClientSession()
@@ -332,6 +341,9 @@ class CosyVoiceTTSService(FrameProcessor):
         
         # Perform health check to verify server connectivity
         await self._health_check()
+        
+        # Check audio playback availability
+        await self._check_audio_playback_availability()
 
     async def stop(self):
         # Cancel timeout monitor
@@ -401,27 +413,151 @@ class CosyVoiceTTSService(FrameProcessor):
             print(f"⚠️  Could not connect to TTS server: {e}")
             print(f"   (Is the TTS container running? 'docker compose up tts-cosyvoice')")
 
+    async def _check_audio_playback_availability(self):
+        """Check which audio playback tools are available."""
+        # Check aplay (ALSA)
+        self._aplay_available = shutil.which("aplay") is not None
+        if not self._aplay_available:
+            print("⚠️  aplay not found - ALSA audio playback unavailable")
+        
+        # Check paplay (PulseAudio)
+        self._paplay_available = shutil.which("paplay") is not None
+        if not self._paplay_available:
+            print("⚠️  paplay not found - PulseAudio playback unavailable")
+        
+        # Check ffplay (FFmpeg)
+        self._ffplay_available = shutil.which("ffplay") is not None
+        if not self._ffplay_available:
+            print("⚠️  ffplay not found - FFmpeg playback unavailable")
+        
+        if not any([self._aplay_available, self._paplay_available, self._ffplay_available]):
+            print("❌ WARNING: No audio playback tools found! Audio will not play.")
+            print("   Install one of: alsa-utils (aplay), pulseaudio-utils (paplay), or ffmpeg (ffplay)")
+
+    def _is_valid_tts_text(self, text: str) -> bool:
+        """
+        Check if text is valid for TTS processing.
+        Filters out empty, very short, or meaningless text.
+        """
+        if not text:
+            return False
+        
+        stripped = text.strip()
+        
+        # Filter out empty or whitespace-only text
+        if not stripped:
+            return False
+        
+        # Filter out single punctuation marks (but allow words with punctuation)
+        if stripped in {'.', '!', '?', ',', ';', ':', '-', '...', '…'}:
+            return False
+        
+        # Count alphanumeric characters (excluding punctuation)
+        meaningful_chars = len([c for c in stripped if c.isalnum()])
+        
+        # Count alpha characters (letters only)
+        alpha_chars = len([c for c in stripped if c.isalpha()])
+        
+        # Must have at least one letter
+        if alpha_chars == 0:
+            return False
+        
+        # Must have at least 2 meaningful characters (to filter out single letters like "I", "A")
+        # but allow short words like "Hi", "OK", "No"
+        if meaningful_chars < 2:
+            return False
+        
+        return True
+
     def _play_via_system(self, audio_data, rate):
-        """Saves bytes to disk and plays via 'aplay'"""
+        """
+        Saves bytes to disk and plays via available audio player.
+        Tries multiple playback methods in order of preference.
+        """
         filename = f"tts_{uuid.uuid4().hex[:6]}.wav"
+        lock_file = "speaking.lock"
         
         try:
-            with open("speaking.lock", "w") as f: f.write("1")
-            wav.write(filename, rate, audio_data)
-            subprocess.run(["aplay", "-q", filename], check=True)
+            # Create lock file to prevent STT from processing during playback
+            with open(lock_file, "w") as f:
+                f.write("1")
             
+            # Write audio file
+            wav.write(filename, rate, audio_data)
+            
+            # Try available playback methods
+            played = False
+            
+            # Method 1: aplay (ALSA) - preferred
+            if self._aplay_available and not played:
+                try:
+                    subprocess.run(
+                        ["aplay", "-q", filename],
+                        check=True,
+                        capture_output=True,
+                        timeout=60
+                    )
+                    played = True
+                    print(f"🔊 Played via aplay")
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+                    print(f"⚠️  aplay failed: {e}")
+            
+            # Method 2: paplay (PulseAudio)
+            if self._paplay_available and not played:
+                try:
+                    subprocess.run(
+                        ["paplay", filename],
+                        check=True,
+                        capture_output=True,
+                        timeout=60
+                    )
+                    played = True
+                    print(f"🔊 Played via paplay")
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+                    print(f"⚠️  paplay failed: {e}")
+            
+            # Method 3: ffplay (FFmpeg)
+            if self._ffplay_available and not played:
+                try:
+                    subprocess.run(
+                        ["ffplay", "-nodisp", "-autoexit", "-loglevel", "error", filename],
+                        check=True,
+                        capture_output=True,
+                        timeout=60
+                    )
+                    played = True
+                    print(f"🔊 Played via ffplay")
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+                    print(f"⚠️  ffplay failed: {e}")
+            
+            if not played:
+                print(f"❌ No audio playback method succeeded")
+                
         except Exception as e:
             print(f"❌ Playback Error: {e}")
             
         finally:
-            if os.path.exists("speaking.lock"):
-                os.remove("speaking.lock")
-            if os.path.exists(filename):
-                os.remove(filename)
+            # Always clean up lock file and temp file
+            try:
+                if os.path.exists(lock_file):
+                    os.remove(lock_file)
+            except Exception as e:
+                print(f"⚠️  Failed to remove lock file: {e}")
+            
+            try:
+                if os.path.exists(filename):
+                    os.remove(filename)
+            except Exception as e:
+                print(f"⚠️  Failed to remove temp audio file: {e}")
 
     async def _generate_audio(self, text: str, direction):
         if not self.session:
             self.session = aiohttp.ClientSession()
+
+        # Validate text before processing
+        if not self._is_valid_tts_text(text):
+            print(f"⏭️  Skipping invalid/short text for TTS: '{text[:30]}...' " if len(text) > 30 else f"⏭️  Skipping invalid/short text for TTS: '{text}'")
+            return
 
         print(f"🔊 Sending to {self.api_url}: '{text[:80]}...' " if len(text) > 80 else f"🔊 Sending to {self.api_url}: '{text}'")
         await self.push_frame(TTSStartedFrame(), direction)
@@ -441,7 +577,7 @@ class CosyVoiceTTSService(FrameProcessor):
         timeout_seconds = 300 if self.is_f5 else TTS_TIMEOUT
         timeout = aiohttp.ClientTimeout(total=timeout_seconds)
         
-        try: 
+        try:
             async with self.session.post(  # type: ignore
                 self.api_url, 
                 json={"text": text, "speaker_id": "univox"},
@@ -517,9 +653,43 @@ class CosyVoiceTTSService(FrameProcessor):
                 # Play received audio
                 if audio_chunks:
                     combined = b''.join(audio_chunks)
-                    audio_data = np.frombuffer(combined, dtype=np.int16)
-                    print(f"✅ Received {len(combined)} bytes via WebSocket, playing...")
-                    await asyncio.to_thread(self._play_via_system, audio_data, 24000)
+                    
+                    print(f"📦 Received {len(combined)} bytes via WebSocket")
+                    
+                    # Check if it's a valid WAV file (starts with RIFF)
+                    if combined.startswith(b'RIFF'):
+                        # Valid WAV - parse and play
+                        print(f"✅ Valid WAV format detected")
+                        
+                        # Skip WAV header (44 bytes) for raw audio playback
+                        # Or use the full data if your player supports WAV
+                        audio_data = np.frombuffer(combined[44:], dtype=np.int16)
+                        
+                        # Validate audio content
+                        if len(audio_data) == 0:
+                            print(f"⚠️  Empty audio data after parsing")
+                            return
+                        
+                        # Check for silence (all zeros)
+                        non_silent_samples = np.count_nonzero(audio_data)
+                        if non_silent_samples < 100:
+                            print(f"⚠️  Audio is mostly silence ({non_silent_samples} non-zero samples), skipping")
+                            return
+                        
+                        print(f"✅ Playing {len(audio_data)} samples...")
+                        await asyncio.to_thread(self._play_via_system, audio_data, 22000)
+                    else:
+                        # Raw audio data - try to play it anyway
+                        print(f"⚠️  Not WAV format, trying raw audio...")
+                        try:
+                            audio_data = np.frombuffer(combined, dtype=np.int16)
+                            if len(audio_data) > 0:
+                                print(f"✅ Playing {len(audio_data)} samples as raw audio...")
+                                await asyncio.to_thread(self._play_via_system, audio_data, 22000)
+                            else:
+                                print(f"⚠️  Empty audio data")
+                        except Exception as e:
+                            print(f"❌ Failed to play raw audio: {e}")
                 else:
                     print("⚠️  No audio data received via WebSocket")
                     
@@ -532,21 +702,59 @@ class CosyVoiceTTSService(FrameProcessor):
             # Fall back to HTTP if WebSocket fails
             await self._generate_audio_http(text, direction)
 
+    async def _handle_conversation_reset(self, direction):
+        """Handle conversation reset by clearing buffers and cancelling pending tasks."""
+        print("🔄 TTS: Handling conversation reset")
+        
+        # Cancel any pending TTS generation
+        if self._current_task and not self._current_task.done():
+            self._current_task.cancel()
+            try:
+                await asyncio.wait_for(self._current_task, timeout=1.0)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                pass
+            print("🔄 TTS: Cancelled pending generation task")
+        
+        # Reset the buffer manager
+        self._buffer_manager.reset()
+        print("🔄 TTS: Buffer manager reset")
+        
+        # Ensure lock file is cleaned up
+        lock_file = "speaking.lock"
+        if os.path.exists(lock_file):
+            try:
+                os.remove(lock_file)
+                print("🔄 TTS: Cleaned up speaking.lock")
+            except Exception as e:
+                print(f"⚠️  TTS: Failed to cleanup speaking.lock: {e}")
+
     async def process_frame(self, frame: Frame, direction):
         if isinstance(frame, StartFrame):
             await self.start(frame)
             await super().process_frame(frame, direction)
             return
 
+        # Handle conversation reset frame
+        if isinstance(frame, ConversationResetFrame):
+            await self._handle_conversation_reset(direction)
+            await super().process_frame(frame, direction)
+            return
+
         if isinstance(frame, TextFrame):
             text = frame.text
-            if not text or not text.strip(): 
+            
+            # Validate text before adding to buffer
+            if not self._is_valid_tts_text(text):
                 return
             
             # Add text to buffer and check if we should send
             text_to_send = self._buffer_manager.add_text(text)
             
             if text_to_send:
+                # Validate the buffered text too
+                if not self._is_valid_tts_text(text_to_send):
+                    return
+                    
                 # Create task for concurrent processing
                 if self._current_task:
                     # Wait for previous task to complete to avoid overlap
@@ -575,7 +783,7 @@ class CosyVoiceTTSService(FrameProcessor):
             
             # Flush any remaining text
             final_text = self._buffer_manager.flush_remaining()
-            if final_text:
+            if final_text and self._is_valid_tts_text(final_text):
                 await self._generate_audio(final_text, direction)
             
             # Reset buffer for next conversation
