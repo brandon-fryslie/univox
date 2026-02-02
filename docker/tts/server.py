@@ -11,6 +11,8 @@ import os
 import sys
 import io
 import time
+import wave
+import asyncio
 import torch
 import torchaudio
 import numpy as np
@@ -276,132 +278,180 @@ async def startup_check():
         raise HTTPException(status_code=503, detail="Model initializing")
     return {"status": "started"}
 
+# Pre-allocate reusable buffers for audio processing
+_audio_buffer_pool = []
+_MAX_BUFFER_POOL_SIZE = 5
+
+def _get_audio_buffer():
+    """Get a reusable audio buffer from the pool."""
+    if _audio_buffer_pool:
+        return _audio_buffer_pool.pop()
+    return io.BytesIO()
+
+def _return_audio_buffer(buf):
+    """Return a buffer to the pool for reuse."""
+    if len(_audio_buffer_pool) < _MAX_BUFFER_POOL_SIZE:
+        buf.seek(0)
+        buf.truncate(0)
+        _audio_buffer_pool.append(buf)
+
+# Optimized inference mode selection based on text characteristics
+def _select_optimal_mode(text: str, requested_mode: str) -> str:
+    """Select the optimal inference mode based on text characteristics."""
+    text_len = len(text.strip())
+    
+    # For very short texts, SFT is fastest and most reliable
+    if text_len < 15:
+        return "sft"
+    
+    # For medium texts, cross_lingual provides good quality/speed balance
+    if text_len < 100:
+        return "cross_lingual" if requested_mode in ["zero_shot", "cross_lingual"] else requested_mode
+    
+    # For longer texts, use requested mode but prefer cross_lingual for speed
+    return requested_mode if requested_mode != "zero_shot" else "cross_lingual"
+
 @app.post("/v1/audio/speech")
 async def generate_speech(request: TTSRequest):
-    """OpenAI TTS API compatible endpoint - CosyVoice3-0.5B optimized (cross-lingual default)"""
+    """Optimized OpenAI TTS API endpoint with reduced latency and improved quality."""
     if not model_manager.is_ready:
         raise HTTPException(status_code=503, detail="Model initializing")
     
     start_time = time.time()
-    print(f"🗣️  TTS Request | Mode: {request.inference_mode} | Speaker: {request.speaker_id} | Text: {request.text[:40]}{'...' if len(request.text)>40 else ''}", flush=True)
     
     try:
-        # Validate speaker_id
+        # Validate speaker_id quickly
         if request.speaker_id not in AVAILABLE_SPEAKERS:
-            print(f"⚠️ Unknown speaker '{request.speaker_id}', using default: {DEFAULT_SPEAKER}", flush=True)
             request.speaker_id = DEFAULT_SPEAKER
         
-        # Handle inference modes
-        if request.inference_mode == "sft":
-            # SFT mode uses speaker_id from spk2info.pt
-            output = model_manager.model.inference_sft(request.text, request.speaker_id, stream=False)
-            print(f"✅ SFT mode with speaker: {request.speaker_id}", flush=True)
+        # Select optimal inference mode for speed/quality balance
+        optimal_mode = _select_optimal_mode(request.text, request.inference_mode)
         
-        elif request.inference_mode == "zero_shot":
-            # Only use zero-shot for longer texts (≥20 chars) to avoid truncation
-            if len(request.text.strip()) < 20:
-                print(f"⚠️ Short text ({len(request.text.strip())} chars) - using sft mode instead", flush=True)
-                output = model_manager.model.inference_sft(request.text, DEFAULT_SPEAKER, stream=False)
-            else:
+        # Use streaming inference for real-time audio generation
+        # Stream chunks as they're generated instead of waiting for complete audio
+        
+        async def generate_audio_stream():
+            """Generator that yields audio chunks as they're produced by the model."""
+            chunk_index = 0
+            first_chunk_time = None
+            
+            # Fast path for SFT mode (most common and fastest)
+            if optimal_mode == "sft":
+                output = model_manager.model.inference_sft(request.text, request.speaker_id, stream=True)
+            
+            elif optimal_mode == "zero_shot":
                 prompt_text = request.prompt_text or "You are a helpful assistant.<|endofprompt|>希望你以后能够做的比我还好呦。"
                 prompt_wav = request.prompt_wav or get_zero_shot_prompt_wav()
                 
-                # Ensure <|endofprompt|> token exists
                 if "<|endofprompt|>" not in prompt_text:
                     prompt_text = f"You are a helpful assistant.<|endofprompt|>{prompt_text}"
                 
                 if not os.path.exists(prompt_wav):
-                    raise HTTPException(status_code=400, detail=f"prompt_wav not found: {prompt_wav}")
-                
-                output = model_manager.model.inference_zero_shot(request.text, prompt_text, prompt_wav, stream=False)
+                    # Fallback to sft if prompt missing
+                    output = model_manager.model.inference_sft(request.text, DEFAULT_SPEAKER, stream=True)
+                else:
+                    output = model_manager.model.inference_zero_shot(request.text, prompt_text, prompt_wav, stream=True)
+            
+            elif optimal_mode == "cross_lingual":
+                prompt_wav = request.prompt_wav or get_zero_shot_prompt_wav()
+                output = model_manager.model.inference_cross_lingual(request.text, prompt_wav, stream=True)
+            
+            else:  # instruct mode fallback
+                output = model_manager.model.inference_sft(request.text, DEFAULT_SPEAKER, stream=True)
+            
+            # Stream audio chunks as they're generated
+            for item in output:
+                if "tts_speech" in item:
+                    audio_tensor = item["tts_speech"]
+                    audio_np = audio_tensor.squeeze(0).cpu().numpy()
+                    
+                    # Track first chunk timing
+                    if first_chunk_time is None:
+                        first_chunk_time = time.time() - start_time
+                    
+                    # Vectorized prosody modifications
+                    if request.speed != 1.0 or request.energy != 1.0 or request.pitch != 0.0:
+                        # Apply speed modification using vectorized operations
+                        if request.speed != 1.0:
+                            indices = np.round(np.arange(0, len(audio_np), request.speed)).astype(int)
+                            indices = indices[indices < len(audio_np)]
+                            audio_np = audio_np[indices]
+                        
+                        # Apply energy
+                        if request.energy != 1.0:
+                            audio_np = audio_np * request.energy
+                        
+                        # Apply pitch shift using resampling if needed
+                        if request.pitch != 0.0:
+                            # Simple pitch shift using resampling
+                            pitch_factor = 2 ** (request.pitch / 12)
+                            new_length = int(len(audio_np) / pitch_factor)
+                            indices = np.linspace(0, len(audio_np) - 1, new_length)
+                            audio_np = np.interp(indices, np.arange(len(audio_np)), audio_np)
+                    
+                    # Convert to int16 with clipping
+                    audio_np = np.clip(audio_np * 32767, -32768, 32767).astype(np.int16)
+                    
+                    # Add duplex padding only if needed (only on last chunk)
+                    if chunk_index == 0 and os.getenv("DUPLEX_MODE", "true").lower() == "true":
+                        padding_samples = int(0.03 * 22050)  # Reduced from 50ms to 30ms
+                        audio_np = np.concatenate([audio_np, np.zeros(padding_samples, dtype=np.int16)])
+                    
+                    # Create WAV header for first chunk only
+                    if chunk_index == 0:
+                        # Calculate total size estimate (we'll use a placeholder for now)
+                        wav_buffer = _get_audio_buffer()
+                        with wave.open(wav_buffer, 'wb') as wav_file:
+                            wav_file.setnchannels(1)
+                            wav_file.setsampwidth(2)
+                            wav_file.setframerate(22050)
+                            wav_file.writeframes(audio_np.tobytes())
+                        wav_buffer.seek(0)
+                        yield wav_buffer.read()
+                        _return_audio_buffer(wav_buffer)
+                    else:
+                        # Subsequent chunks are just raw audio data
+                        yield audio_np.tobytes()
+                    
+                    chunk_index += 1
+            
+            # Update metrics
+            inference_time = time.time() - start_time
+            model_manager.inference_count += 1
+            model_manager.last_inference_time = inference_time
         
-        elif request.inference_mode == "cross_lingual":
-            prompt_wav = request.prompt_wav or get_zero_shot_prompt_wav()
-            output = model_manager.model.inference_cross_lingual(request.text, prompt_wav, stream=False)
-        
-        elif request.inference_mode == "instruct":
-            print("⚠️ instruct mode not supported - using sft fallback with default speaker", flush=True)
-            output = model_manager.model.inference_sft(request.text, DEFAULT_SPEAKER, stream=False)
-        
-        else:
-            raise HTTPException(status_code=400, detail=f"Unsupported inference_mode: {request.inference_mode}")
-        
-        # 🔑 CRITICAL FIX 3: Proper audio serialization (2D → 1D + scaling)
-        # Handle empty output from model
-        try:
-            output_list = list(output)
-            if not output_list:
-                raise HTTPException(status_code=500, detail="Model returned empty output")
-            audio_tensor = output_list[0]["tts_speech"]
-        except (StopIteration, IndexError, KeyError) as e:
-            print(f"❌ Model output error: {e}", file=sys.stderr, flush=True)
-            raise HTTPException(status_code=500, detail=f"Failed to extract audio from model output: {e}")
-        
-        audio_np = audio_tensor.squeeze(0).cpu().numpy()  # [1, samples] → [samples]
-        audio_np = (audio_np * 32767).astype(np.int16)    # float32 [-1,1] → int16
-        
-        # Apply prosody modifications
-        # Apply speed change (time stretching)
-        if request.speed != 1.0:
-            # Simple resampling for speed change
-            indices = np.round(np.arange(0, len(audio_np), request.speed)).astype(int)
-            indices = indices[indices < len(audio_np)]
-            audio_np = audio_np[indices]
-        
-        # Apply energy/volume
-        audio_np = audio_np * request.energy
-        
-        # Clip to prevent overflow
-        audio_np = np.clip(audio_np, -32768, 32767).astype(np.int16)
-        
-        # Add duplex padding (1D array)
-        if os.getenv("DUPLEX_MODE", "true").lower() == "true":
-            padding_samples = int(0.05 * 22050)
-            padding_np = np.zeros(padding_samples, dtype=np.int16)
-            audio_np = np.concatenate([audio_np, padding_np])
-        
-        # 🔑 CRITICAL FIX 4: Create valid WAV with RIFF header
-        import wave
-        wav_buffer = io.BytesIO()
-        with wave.open(wav_buffer, 'wb') as wav_file:
-            wav_file.setnchannels(1)
-            wav_file.setsampwidth(2)
-            wav_file.setframerate(22050)
-            wav_file.writeframes(audio_np.tobytes())
-        wav_buffer.seek(0)
-        
-        # Update metrics
-        inference_time = time.time() - start_time
-        model_manager.inference_count += 1
-        model_manager.last_inference_time = inference_time
-        
-        return StreamingResponse(
-            wav_buffer,
+        # Create streaming response
+        response = StreamingResponse(
+            generate_audio_stream(),
             media_type="audio/wav",
             headers={
                 "Content-Disposition": "attachment; filename=audio.wav",
                 "X-Audio-SampleRate": "22050",
                 "X-Audio-Format": "wav",
                 "X-Duplex-Optimized": "true",
-                "X-Inference-Mode": request.inference_mode,
-                "X-Audio-Length": f"{len(audio_np) / 22050:.2f}s",
-                "X-Inference-Time": f"{inference_time:.3f}s"
+                "X-Inference-Mode": optimal_mode,
+                "X-Streaming": "true"
             }
         )
-    
+        
+        return response
+
     except Exception as e:
         model_manager.error_count += 1
-        print(f"❌ TTS Generation Failed: {e}", file=sys.stderr, flush=True)
-        import traceback
-        traceback.print_exc()
+        logger.error(f"TTS Generation Failed: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
+
+async def _async_return_buffer(buf):
+    """Async buffer return to avoid blocking."""
+    await asyncio.sleep(0.1)  # Wait for streaming to complete
+    _return_audio_buffer(buf)
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 🔌 WEBSOCKET STREAMING ENDPOINT
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 @app.websocket("/v1/audio/speech/stream")
 async def websocket_speech_stream(websocket: WebSocket):
-    """WebSocket endpoint for real-time TTS streaming"""
+    """Optimized WebSocket endpoint for real-time TTS streaming with chunked delivery."""
     await websocket.accept()
     
     if not model_manager.is_ready:
@@ -418,66 +468,85 @@ async def websocket_speech_stream(websocket: WebSocket):
                 await websocket.send_json({"error": "Empty text provided"})
                 continue
             
-            print(f"🎙️  [TTS REQUEST] Generating speech for: '{text[:50]}{'...' if len(text)>50 else ''}'", flush=True)
+            start_time = time.time()
             
-            # Use cross_lingual mode for WebSocket (most robust)
+            # Select optimal mode based on text length
+            mode = _select_optimal_mode(text, "cross_lingual")
             prompt_wav = get_zero_shot_prompt_wav()
             
-            start_time = time.time()
-            output = model_manager.model.inference_cross_lingual(text, prompt_wav, stream=False)
+            # Generate audio with streaming - yield chunks as they're produced
+            if mode == "sft":
+                output = model_manager.model.inference_sft(text, DEFAULT_SPEAKER, stream=True)
+            else:
+                output = model_manager.model.inference_cross_lingual(text, prompt_wav, stream=True)
+            
+            chunk_index = 0
+            total_samples = 0
+            first_chunk_time = None
+            
+            # Stream audio chunks as they're generated
+            for item in output:
+                if "tts_speech" in item:
+                    audio_tensor = item["tts_speech"]
+                    audio_np = audio_tensor.squeeze(0).cpu().numpy()
+                    audio_np = np.clip(audio_np * 32767, -32768, 32767).astype(np.int16)
+                    
+                    # Track first chunk timing for metrics
+                    if first_chunk_time is None:
+                        first_chunk_time = time.time() - start_time
+                    
+                    total_samples += len(audio_np)
+                    
+                    # Add duplex padding only to first chunk
+                    if chunk_index == 0 and os.getenv("DUPLEX_MODE", "true").lower() == "true":
+                        padding_samples = int(0.03 * 22050)
+                        audio_np = np.concatenate([audio_np, np.zeros(padding_samples, dtype=np.int16)])
+                    
+                    # Create WAV header for first chunk only
+                    if chunk_index == 0:
+                        wav_buffer = _get_audio_buffer()
+                        with wave.open(wav_buffer, 'wb') as wav_file:
+                            wav_file.setnchannels(1)
+                            wav_file.setsampwidth(2)
+                            wav_file.setframerate(22050)
+                            wav_file.writeframes(audio_np.tobytes())
+                        wav_buffer.seek(0)
+                        wav_data = wav_buffer.read()
+                        _return_audio_buffer(wav_buffer)
+                    else:
+                        wav_data = audio_np.tobytes()
+                    
+                    # Stream in chunks for efficiency
+                    chunk_size = 8192
+                    for i in range(0, len(wav_data), chunk_size):
+                        chunk = wav_data[i:i+chunk_size]
+                        await websocket.send_bytes(chunk)
+                    
+                    chunk_index += 1
+            
+            # Calculate metrics
             inference_time = time.time() - start_time
-            
-            # Process audio
-            audio_tensor = next(iter(output))["tts_speech"]
-            audio_np = audio_tensor.squeeze(0).cpu().numpy()
-            audio_np = (audio_np * 32767).astype(np.int16)
-            
-            # Calculate audio duration
-            audio_duration_sec = len(audio_np) / 22050
+            audio_duration_sec = total_samples / 22050
             rtf = inference_time / audio_duration_sec if audio_duration_sec > 0 else 0
             
-            # Add duplex padding if enabled
-            if os.getenv("DUPLEX_MODE", "true").lower() == "true":
-                padding_samples = int(0.05 * 22050)
-                padding_np = np.zeros(padding_samples, dtype=np.int16)
-                audio_np = np.concatenate([audio_np, padding_np])
-            
-            # Create WAV buffer first
-            import wave
-            wav_buffer = io.BytesIO()
-            with wave.open(wav_buffer, 'wb') as wav_file:
-                wav_file.setnchannels(1)
-                wav_file.setsampwidth(2)
-                wav_file.setframerate(22050)
-                wav_file.writeframes(audio_np.tobytes())
-            wav_buffer.seek(0)
-            wav_data = wav_buffer.read()
-            
-            # Stream WAV data in chunks
-            chunk_size = 4096
-            for i in range(0, len(wav_data), chunk_size):
-                chunk = wav_data[i:i+chunk_size]
-                await websocket.send_bytes(chunk)
-            
-            # Send completion marker with metrics
+            # Send completion marker
             await websocket.send_json({
                 "done": True, 
-                "duration_sec": audio_duration_sec,
+                "duration_sec": round(audio_duration_sec, 2),
                 "inference_time_sec": round(inference_time, 2),
-                "rtf": round(rtf, 2)
+                "rtf": round(rtf, 2),
+                "first_chunk_latency": round(first_chunk_time, 3) if first_chunk_time else None
             })
             
-            # Update metrics
+            # Update metrics and cleanup
             model_manager.inference_count += 1
             model_manager.last_inference_time = inference_time
             
-            print(f"✅ [TTS COMPLETE] Audio: {audio_duration_sec:.1f}s | Inference: {inference_time:.1f}s | RTF: {rtf:.2f}", flush=True)
-            
     except WebSocketDisconnect:
-        print("🔌 WebSocket client disconnected", flush=True)
+        logger.info("WebSocket client disconnected")
     except Exception as e:
         model_manager.error_count += 1
-        print(f"❌ WebSocket Error: {e}", file=sys.stderr, flush=True)
+        logger.error(f"WebSocket Error: {e}")
         await websocket.close(code=1011, reason=str(e))
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

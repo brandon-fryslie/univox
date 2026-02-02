@@ -13,7 +13,7 @@ from pipecat.frames.frames import (
     TranscriptionFrame, ErrorFrame, AudioRawFrame, StartFrame, Frame,
     UserStartedSpeakingFrame, UserStoppedSpeakingFrame
 )
-from ..utils import log_print, get_timestamp
+from ..utils import log_print, get_timestamp, INFO, DEBUG, WARNING, ERROR, SUCCESS
 
 # Custom frame for conversation reset
 class ConversationResetFrame(Frame):
@@ -26,7 +26,7 @@ class SenseVoiceSTTService(FrameProcessor):
         super().__init__(**kwargs)
         
         self.ws_url = "ws://localhost:9000/v1/audio/transcriptions/ws"
-        log_print(f"✅ STT Client Configured: {self.ws_url}")
+        log_print(f"✅ STT Client Configured: {self.ws_url}", SUCCESS)
         
         # Audio Buffers
         self.audio_buffer = bytearray()
@@ -50,12 +50,12 @@ class SenseVoiceSTTService(FrameProcessor):
 
     def _keyboard_listener(self):
         """Listens for SPACE key."""
-        log_print("\n   ⌨️  PTT READY: Press SPACE to Toggle Mic (Ctrl+C to Quit).\n")
+        log_print("\n   ⌨️  PTT READY: Press SPACE to Toggle Mic (Ctrl+C to Quit).\n", INFO)
         fd = sys.stdin.fileno()
         
         # Check if we are in a real terminal
         if not os.isatty(fd):
-            log_print("⚠️  WARNING: Not a TTY. Keyboard input disabled.")
+            log_print("⚠️  WARNING: Not a TTY. Keyboard input disabled.", WARNING)
             return
 
         try:
@@ -69,14 +69,14 @@ class SenseVoiceSTTService(FrameProcessor):
                     if key == ' ':
                         self.is_recording = not self.is_recording
                         if self.is_recording:
-                            log_print("\n   [🔴 MIC ACTIVE]")
+                            log_print("\n   [🔴 MIC ACTIVE]", INFO)
                         else:
-                            log_print("\n   [🔇 MIC MUTED - FLUSHING]")
+                            log_print("\n   [🔇 MIC MUTED - FLUSHING]", INFO)
                             self.flush_requested = True
                     elif key == '\x03': # Ctrl+C
                         break
         except Exception as e:
-            log_print(f"Keyboard Error: {e}")
+            log_print(f"Keyboard Error: {e}", ERROR)
         finally:
             # Restore terminal settings so your cursor comes back
             termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
@@ -85,15 +85,15 @@ class SenseVoiceSTTService(FrameProcessor):
         # Log frame for debugging
         frame_type = type(frame).__name__
         if not isinstance(frame, AudioRawFrame):  # Don't log every audio frame
-            log_print(f"[SenseVoiceSTT] Received frame: {frame_type}")
+            log_print(f"[SenseVoiceSTT] Received frame: {frame_type}", DEBUG)
         
         if isinstance(frame, StartFrame):
-            log_print("[SenseVoiceSTT] StartFrame received - initializing STT")
+            log_print("[SenseVoiceSTT] StartFrame received - initializing STT", INFO)
             if self.ptt_enabled:
                 self.kb_thread = threading.Thread(target=self._keyboard_listener, daemon=True)
                 self.kb_thread.start()
             await super().process_frame(frame, direction)
-            log_print("[SenseVoiceSTT] StartFrame processed, forwarding to next processor")
+            log_print("[SenseVoiceSTT] StartFrame processed, forwarding to next processor", INFO)
             await self.push_frame(frame, direction)
             return
 
@@ -113,7 +113,7 @@ class SenseVoiceSTTService(FrameProcessor):
             if self.ptt_enabled and self.is_recording != self._was_recording:
                 if self.is_recording:
                     # PTT was just pressed to start recording - signal conversation reset
-                    log_print("🔄 PTT Pressed: Resetting conversation context")
+                    log_print("🔄 PTT Pressed: Resetting conversation context", INFO)
                     await self.push_frame(ConversationResetFrame(), direction)
                 self._was_recording = self.is_recording
 
@@ -125,7 +125,7 @@ class SenseVoiceSTTService(FrameProcessor):
             
             if rms > self.SPEECH_THRESHOLD:
                 if not self.is_speaking:
-                    log_print("🟢 Energy VAD: Start")
+                    log_print("🟢 Energy VAD: Start", INFO)
                     self.is_speaking = True
                     await self.push_frame(UserStartedSpeakingFrame(), direction)
                 self.silence_frames = 0
@@ -135,7 +135,7 @@ class SenseVoiceSTTService(FrameProcessor):
                 self.silence_frames += 1
                 self.audio_buffer.extend(frame.audio) 
                 if self.silence_frames > self.SILENCE_LIMIT:
-                    log_print(f"🔴 Energy VAD: Stop ({len(self.audio_buffer)} bytes)")
+                    log_print(f"🔴 Energy VAD: Stop ({len(self.audio_buffer)} bytes)", INFO)
                     self.is_speaking = False
                     await self._transcribe_audio_buffer(direction)
                     await self.push_frame(UserStoppedSpeakingFrame(), direction)
@@ -153,13 +153,13 @@ class SenseVoiceSTTService(FrameProcessor):
         MIN_AUDIO_BYTES = 4000  # ~125ms of audio at 16kHz/16bit/mono
         
         if len(self.audio_buffer) < MIN_AUDIO_BYTES:
-            log_print(f"⏭️  Audio buffer too small ({len(self.audio_buffer)} bytes), skipping transcription")
+            log_print(f"⏭️  Audio buffer too small ({len(self.audio_buffer)} bytes), skipping transcription", INFO)
             return
 
         audio_duration_ms = len(self.audio_buffer) / 32  # 16kHz * 2 bytes = 32 bytes/ms
         
         try:
-            log_print(f"📤 Sending {len(self.audio_buffer)} bytes ({audio_duration_ms:.0f}ms) to SenseVoice STT at {self.ws_url}...")
+            log_print(f"📤 Sending {len(self.audio_buffer)} bytes ({audio_duration_ms:.0f}ms) to SenseVoice STT at {self.ws_url}...", INFO)
             
             async with websockets.connect(self.ws_url) as websocket:
                 await websocket.send(self.audio_buffer)
@@ -169,23 +169,23 @@ class SenseVoiceSTTService(FrameProcessor):
                 confidence = data.get("confidence", 0.0)
                 
                 if text:
-                    log_print(f"🎤 SenseVoice STT Result: '{text}' (confidence: {confidence:.2f})")
+                    log_print(f"🎤 SenseVoice STT Result: '{text}' (confidence: {confidence:.2f})", SUCCESS)
                     await self.push_frame(TranscriptionFrame(text, "", ""), direction)
                 else:
-                    log_print(f"🗑️  SenseVoice STT returned empty text (buffer: {len(self.audio_buffer)} bytes)")
+                    log_print(f"🗑️  SenseVoice STT returned empty text (buffer: {len(self.audio_buffer)} bytes)", WARNING)
                     
         except websockets.exceptions.ConnectionRefusedError:
-            log_print(f"❌ SenseVoice STT Connection Refused: Cannot connect to {self.ws_url}")
-            log_print("   Troubleshooting:")
-            log_print("   1. Is the STT container running? → docker compose up stt-sensevoice")
-            log_print("   2. Check container logs → docker logs univox-sensevoice")
-            log_print("   3. Verify port mapping → docker compose ps")
+            log_print(f"❌ SenseVoice STT Connection Refused: Cannot connect to {self.ws_url}", ERROR)
+            log_print("   Troubleshooting:", INFO)
+            log_print("   1. Is the STT container running? → docker compose up stt-sensevoice", INFO)
+            log_print("   2. Check container logs → docker logs univox-sensevoice", INFO)
+            log_print("   3. Verify port mapping → docker compose ps", INFO)
         except websockets.exceptions.InvalidStatusCode as e:
-            log_print(f"❌ SenseVoice STT HTTP Error: {e}")
-            log_print("   The server rejected the WebSocket upgrade request")
+            log_print(f"❌ SenseVoice STT HTTP Error: {e}", ERROR)
+            log_print("   The server rejected the WebSocket upgrade request", WARNING)
         except json.JSONDecodeError as e:
-            log_print(f"❌ SenseVoice STT Invalid Response: {e}")
-            log_print(f"   Raw response: {response[:200] if 'response' in locals() else 'N/A'}")
+            log_print(f"❌ SenseVoice STT Invalid Response: {e}", ERROR)
+            log_print(f"   Raw response: {response[:200] if 'response' in locals() else 'N/A'}", DEBUG)
         except Exception as e:
-            log_print(f"❌ SenseVoice STT Error: {type(e).__name__}: {e}")
-            log_print("   Check docker compose logs for more details")
+            log_print(f"❌ SenseVoice STT Error: {type(e).__name__}: {e}", ERROR)
+            log_print("   Check docker compose logs for more details", INFO)

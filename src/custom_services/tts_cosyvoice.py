@@ -1,5 +1,4 @@
 import os
-import uuid
 import asyncio
 import aiohttp
 import websockets
@@ -8,9 +7,6 @@ import re
 import time
 import hashlib
 import numpy as np
-import scipy.io.wavfile as wav
-import subprocess
-import shutil
 import threading
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple, AsyncIterator
@@ -24,7 +20,7 @@ from pipecat.frames.frames import (
 from .stt_sensevoice import ConversationResetFrame
 
 # Import utility functions for timestamped logging
-from ..utils import log_print, get_timestamp
+from ..utils import log_print, get_timestamp, INFO, DEBUG, WARNING, ERROR, SUCCESS
 
 # Load TTS timeout from environment (default: 30s, F5: 300s)
 TTS_TIMEOUT = int(os.getenv("TTS_TIMEOUT", "30"))
@@ -33,15 +29,18 @@ TTS_TIMEOUT = int(os.getenv("TTS_TIMEOUT", "30"))
 TTS_USE_WEBSOCKET = os.getenv("TTS_USE_WEBSOCKET", "true").lower() == "true"
 
 # Optimized buffer settings for better responsiveness
-MAX_BUFFER_SIZE = int(os.getenv("TTS_MAX_BUFFER_SIZE", "200"))  # Reduced from 500
-BUFFER_TIMEOUT_SECONDS = float(os.getenv("TTS_BUFFER_TIMEOUT", "1.0"))  # Reduced from 3.0
-MIN_BUFFER_SIZE_FOR_TIMEOUT = int(os.getenv("TTS_MIN_BUFFER_SIZE", "50"))  # Reduced from 100
+MAX_BUFFER_SIZE = int(os.getenv("TTS_MAX_BUFFER_SIZE", "150"))  # Further reduced for faster response
+BUFFER_TIMEOUT_SECONDS = float(os.getenv("TTS_BUFFER_TIMEOUT", "0.5"))  # Further reduced for lower latency
+MIN_BUFFER_SIZE_FOR_TIMEOUT = int(os.getenv("TTS_MIN_BUFFER_SIZE", "30"))  # Lower threshold for faster flushing
 
 # Streaming chunk size for real-time audio delivery
-STREAMING_CHUNK_SIZE = int(os.getenv("TTS_STREAMING_CHUNK_SIZE", "1024"))
+STREAMING_CHUNK_SIZE = int(os.getenv("TTS_STREAMING_CHUNK_SIZE", "2048"))
 
 # Enable direct audio streaming (bypass file I/O)
 ENABLE_DIRECT_STREAMING = os.getenv("TTS_DIRECT_STREAMING", "true").lower() == "true"
+
+# Pre-allocated audio buffer size to reduce memory allocations
+AUDIO_BUFFER_SIZE = int(os.getenv("TTS_AUDIO_BUFFER_SIZE", "65536"))  # 64KB pre-allocated buffer
 
 
 class SentenceBoundary(Enum):
@@ -186,76 +185,30 @@ class TextBufferManager:
         
         return None, None
     
-    def add_text(self, text: str) -> Optional[str]:
+    def add_text(self, text: str):
         """
-        Add text to buffer and return text ready for TTS if available.
+        Add text to buffer for later TTS synthesis.
         
-        Returns:
-            Text segment ready for TTS, or None if buffer should accumulate more.
+        TTS is only sent on LLMFullResponseEndFrame, so this method
+        accumulates all text without splitting or returning anything.
+        
+        Args:
+            text: Text to add to buffer
         """
         if not text:
-            return None
+            return
         
-        # Add text to buffer - don't strip, preserve spaces between words
+        # Add text to buffer - preserve spaces between words
         self._pending_text += text
         
         # Check for duplicates
         if self._is_duplicate(self._pending_text.strip()):
             # Clear pending if it's a duplicate
             self._pending_text = ""
-            return None
+            return
         
-        # Check if we have a good sentence boundary
-        boundary_pos, boundary_type = self._find_boundary_position(self._pending_text)
-        
-        if boundary_pos:
-            # We found a boundary - extract the text up to this point
-            text_to_send = self._pending_text[:boundary_pos].strip()
-            remaining = self._pending_text[boundary_pos:].strip()
-            
-            # Verify it's not a duplicate and has sufficient content
-            if text_to_send and not self._is_duplicate(text_to_send):
-                self._mark_sent(text_to_send)
-                self._pending_text = remaining
-                self._last_send_time = time.time()
-                
-                # Create segment for tracking
-                segment = BufferSegment(
-                    text=text_to_send,
-                    boundary_type=boundary_type,
-                    is_complete_sentence=(boundary_type == SentenceBoundary.STRONG)
-                )
-                self._segments.append(segment)
-                
-                return text_to_send
-        
-        # Check if buffer is getting too large - force a split
-        if len(self._pending_text) >= self.max_buffer_size:
-            # Find the last space to break at
-            last_space = self._pending_text.rfind(' ', self.min_buffer_size, self.max_buffer_size)
-            if last_space > self.min_buffer_size:
-                text_to_send = self._pending_text[:last_space].strip()
-                remaining = self._pending_text[last_space:].strip()
-            else:
-                # No good space found, break at max
-                text_to_send = self._pending_text[:self.max_buffer_size].strip()
-                remaining = self._pending_text[self.max_buffer_size:].strip()
-            
-            if text_to_send and not self._is_duplicate(text_to_send):
-                self._mark_sent(text_to_send)
-                self._pending_text = remaining
-                self._last_send_time = time.time()
-                
-                segment = BufferSegment(
-                    text=text_to_send,
-                    boundary_type=None,
-                    is_complete_sentence=False
-                )
-                self._segments.append(segment)
-                
-                return text_to_send
-        
-        return None
+        # Note: We no longer check for sentence boundaries or buffer size limits
+        # All text is accumulated until LLMFullResponseEndFrame is received
     
     def should_flush_on_timeout(self) -> Optional[str]:
         """
@@ -318,108 +271,103 @@ class TextBufferManager:
 
 
 class DirectAudioPlayer:
-    """Direct audio player that bypasses file I/O for better performance."""
+    """Optimized direct audio player with memory pooling and async playback.
+    
+    Uses sounddevice for direct audio streaming without file I/O or subprocess calls.
+    """
     
     def __init__(self):
         self._audio_thread = None
-        self._audio_queue = asyncio.Queue()
         self._playing = False
         self._lock = threading.Lock()
+        self._playback_executor = None
+        self._pre_allocated_buffer = None
+        self._sounddevice_available = None  # Will be checked on first use
+        
+    async def initialize(self):
+        """Initialize audio player with pre-allocated resources."""
+        # Pre-allocate buffer to reduce memory allocations during playback
+        self._pre_allocated_buffer = bytearray(AUDIO_BUFFER_SIZE)
+        
+        # Create thread pool for audio playback
+        from concurrent.futures import ThreadPoolExecutor
+        self._playback_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="audio_playback")
+        
+        # Check sounddevice availability (run in executor to avoid blocking)
+        await self._check_sounddevice()
+        
+    async def _check_sounddevice(self):
+        """Check if sounddevice is available (async with executor)."""
+        try:
+            import sounddevice as sd
+            # Use executor for non-blocking device query
+            loop = asyncio.get_event_loop()
+            await loop.run_in_executor(
+                self._playback_executor,
+                sd.query_devices
+            )
+            self._sounddevice_available = True
+            log_print("✅ sounddevice available - using direct audio streaming", SUCCESS)
+        except (ImportError, Exception) as e:
+            self._sounddevice_available = False
+            log_print(f"⚠️  sounddevice not available: {e}", WARNING)
+        
+    async def shutdown(self):
+        """Clean up resources."""
+        if self._playback_executor:
+            self._playback_executor.shutdown(wait=False)
+            self._playback_executor = None
+        self._pre_allocated_buffer = None
         
     async def play_audio(self, audio_data: np.ndarray, sample_rate: int):
-        """Play audio directly without file I/O."""
-        if ENABLE_DIRECT_STREAMING:
-            # Use pyaudio or sounddevice for direct streaming
+        """Play audio directly using sounddevice without file I/O.
+        
+        All I/O operations are run in a thread executor to avoid blocking the event loop.
+        
+        Args:
+            audio_data: numpy array of audio samples (int16)
+            sample_rate: sample rate of the audio
+        """
+        # Try sounddevice first
+        if self._sounddevice_available or (self._sounddevice_available is None and ENABLE_DIRECT_STREAMING):
             try:
                 import sounddevice as sd
-                # Play audio asynchronously
-                sd.play(audio_data, sample_rate, blocking=False)
-                log_print(f"🔊 Direct audio playback started ({len(audio_data)} samples)")
-            except ImportError:
-                log_print("⚠️  sounddevice not available, falling back to file-based playback")
-                # Fall back to file-based playback
-                await self._fallback_playback(audio_data, sample_rate)
-        else:
-            # Use existing file-based playback
-            await self._fallback_playback(audio_data, sample_rate)
-    
-    async def _fallback_playback(self, audio_data: np.ndarray, sample_rate: int):
-        """Fallback to file-based playback."""
-        filename = f"tts_{uuid.uuid4().hex[:6]}.wav"
-        lock_file = "speaking.lock"
+                # Always use executor for non-blocking playback (never block event loop)
+                if self._playback_executor:
+                    loop = asyncio.get_event_loop()
+                    await loop.run_in_executor(
+                        self._playback_executor,
+                        lambda: sd.play(audio_data, sample_rate, blocking=True)
+                    )
+                else:
+                    # Fallback: create executor if not available
+                    from concurrent.futures import ThreadPoolExecutor
+                    with ThreadPoolExecutor(max_workers=1) as executor:
+                        loop = asyncio.get_event_loop()
+                        await loop.run_in_executor(
+                            executor,
+                            lambda: sd.play(audio_data, sample_rate, blocking=True)
+                        )
+                return
+            except Exception as e:
+                log_print(f"⚠️  sounddevice playback error: {e}", WARNING)
         
-        try:
-            # Create lock file to prevent STT from processing during playback
-            with open(lock_file, "w") as f:
-                f.write("1")
-            
-            # Write audio file
-            wav.write(filename, sample_rate, audio_data)
-            
-            # Try available playback methods
-            played = False
-            
-            # Method 1: aplay (ALSA) - preferred
-            if shutil.which("aplay") and not played:
-                try:
-                    subprocess.run(
-                        ["aplay", "-q", filename],
-                        check=True,
-                        capture_output=True,
-                        timeout=60
-                    )
-                    played = True
-                    log_print(f"🔊 Played via aplay")
-                except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-                    log_print(f"⚠️  aplay failed: {e}")
-            
-            # Method 2: paplay (PulseAudio)
-            if shutil.which("paplay") and not played:
-                try:
-                    subprocess.run(
-                        ["paplay", filename],
-                        check=True,
-                        capture_output=True,
-                        timeout=60
-                    )
-                    played = True
-                    log_print(f"🔊 Played via paplay")
-                except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-                    log_print(f"⚠️  paplay failed: {e}")
-            
-            # Method 3: ffplay (FFmpeg)
-            if shutil.which("ffplay") and not played:
-                try:
-                    subprocess.run(
-                        ["ffplay", "-nodisp", "-autoexit", "-loglevel", "error", filename],
-                        check=True,
-                        capture_output=True,
-                        timeout=60
-                    )
-                    played = True
-                    log_print(f"🔊 Played via ffplay")
-                except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-                    log_print(f"⚠️  ffplay failed: {e}")
-            
-            if not played:
-                log_print(f"❌ No audio playback method succeeded")
-                
-        except Exception as e:
-            log_print(f"❌ Playback Error: {e}")
-            
-        finally:
-            # Always clean up lock file and temp file
-            try:
-                if os.path.exists(lock_file):
-                    os.remove(lock_file)
-            except Exception as e:
-                log_print(f"⚠️  Failed to remove lock file: {e}")
-            
-            try:
-                if os.path.exists(filename):
-                    os.remove(filename)
-            except Exception as e:
-                log_print(f"⚠️  Failed to remove temp audio file: {e}")
+        # If sounddevice is not available, log a warning
+        # We no longer fall back to file-based playback
+        log_print("❌ No direct audio playback method available. Install sounddevice or check audio permissions.", ERROR)
+        
+    async def stream_audio_chunk(self, audio_data: np.ndarray, sample_rate: int):
+        """Stream an audio chunk directly to the audio device.
+        
+        This method is designed for streaming audio playback where chunks
+        are played as they arrive, enabling true real-time audio streaming.
+        All I/O operations are run in a thread executor.
+        
+        Args:
+            audio_data: numpy array of audio samples (int16)
+            sample_rate: sample rate of the audio
+        """
+        await self.play_audio(audio_data, sample_rate)
 
 
 class CosyVoiceTTSService(FrameProcessor):
@@ -427,14 +375,14 @@ class CosyVoiceTTSService(FrameProcessor):
         super().__init__(**kwargs)
         
         self.api_url = api_url
-        log_print(f"✅ TTS Client Configured: {self.api_url}")
+        log_print(f"✅ TTS Client Configured: {self.api_url}", SUCCESS)
         
         # Detect if we are using the slow F5 engine (Port 9002)
         # We can just check the string, or pass an explicit flag.
         # Checking the URL is the simplest dynamic way.
         self.is_f5 = ":9002" in self.api_url
         if self.is_f5:
-            log_print("⚠️  F5-TTS Mode Detected: Timeout extended to 300s.")
+            log_print("⚠️  F5-TTS Mode Detected: Timeout extended to 300s.", WARNING)
         
         # Initialize intelligent buffer manager with optimized settings
         self._buffer_manager = TextBufferManager(
@@ -446,11 +394,6 @@ class CosyVoiceTTSService(FrameProcessor):
         self._timeout_task: Optional[asyncio.Task] = None
         self._timeout_event: asyncio.Event = asyncio.Event()
         self.session = None
-        
-        # Track audio playback availability
-        self._aplay_available = None  # Will be checked on first use
-        self._paplay_available = None
-        self._ffplay_available = None
         
         # Initialize direct audio player
         self._audio_player = DirectAudioPlayer()
@@ -470,17 +413,29 @@ class CosyVoiceTTSService(FrameProcessor):
         self._streaming_queue = asyncio.Queue()
         
     async def start(self, frame: StartFrame):
-        self.session = aiohttp.ClientSession()
+        # Create session with connection pooling for better performance
+        connector = aiohttp.TCPConnector(
+            limit=10,  # Connection pool size
+            limit_per_host=5,
+            enable_cleanup_closed=True,
+            force_close=False,
+        )
+        timeout = aiohttp.ClientTimeout(total=300, connect=10)
+        self.session = aiohttp.ClientSession(
+            connector=connector,
+            timeout=timeout,
+            headers={"Connection": "keep-alive"}
+        )
         self._timeout_event = asyncio.Event()
+        
+        # Initialize audio player
+        await self._audio_player.initialize()
         
         # Start the timeout monitor task
         self._timeout_task = asyncio.create_task(self._timeout_monitor())
         
         # Perform health check to verify server connectivity
         await self._health_check()
-        
-        # Check audio playback availability
-        await self._check_audio_playback_availability()
         
         # Start streaming task if enabled
         if self._streaming_enabled:
@@ -491,33 +446,37 @@ class CosyVoiceTTSService(FrameProcessor):
         if self._timeout_task:
             self._timeout_task.cancel()
             try:
-                await self._timeout_task
-            except asyncio.CancelledError:
+                await asyncio.wait_for(self._timeout_task, timeout=1.0)
+            except (asyncio.CancelledError, asyncio.TimeoutError):
                 pass
         
         # Cancel streaming task
         if hasattr(self, '_streaming_task') and self._streaming_task:
             self._streaming_task.cancel()
             try:
-                await self._streaming_task
-            except asyncio.CancelledError:
+                await asyncio.wait_for(self._streaming_task, timeout=1.0)
+            except (asyncio.CancelledError, asyncio.TimeoutError):
                 pass
         
         # Cancel any pending generation
         if self._current_task:
             self._current_task.cancel()
             try:
-                await self._current_task
-            except asyncio.CancelledError:
+                await asyncio.wait_for(self._current_task, timeout=1.0)
+            except (asyncio.CancelledError, asyncio.TimeoutError):
                 pass
         
+        # Shutdown audio player
+        await self._audio_player.shutdown()
+        
+        # Close session with timeout
         if self.session:
-            await self.session.close()
+            await asyncio.wait_for(self.session.close(), timeout=2.0)
         
         # Flush any remaining text
         final_text = self._buffer_manager.flush_remaining()
         if final_text:
-            log_print(f"📝 Flushing final text: '{final_text[:50]}...' " if len(final_text) > 50 else f"📝 Flushing final text: '{final_text}'")
+            log_print(f"📝 Flushing final text: '{final_text[:50]}...' " if len(final_text) > 50 else f"📝 Flushing final text: '{final_text}'", INFO)
 
     async def _timeout_monitor(self):
         """Background task that periodically checks for buffer timeouts."""
@@ -535,11 +494,13 @@ class CosyVoiceTTSService(FrameProcessor):
             return
     
     async def _check_and_flush_timeout(self, direction):
-        """Check for timeout flush opportunity."""
-        text = self._buffer_manager.should_flush_on_timeout()
-        if text:
-            log_print(f"⏰ Timeout flush: sending buffered text ({len(text)} chars): '{text[:60]}...'" if len(text) > 60 else f"⏰ Timeout flush: sending buffered text: '{text}'")
-            await self._generate_audio(text, direction)
+        """Check for timeout flush opportunity.
+        
+        DISABLED: TTS now only flushes on LLMFullResponseEndFrame to ensure
+        complete sentences are synthesized together. This prevents fragmented
+        audio output when LLM is still streaming tokens.
+        """
+        pass  # No-op: TTS only sends on LLM end frame
     
     async def _health_check(self):
         """Verify TTS server is reachable and healthy before first use."""
@@ -553,38 +514,17 @@ class CosyVoiceTTSService(FrameProcessor):
                     data = await resp.json()
                     status = data.get('status', 'unknown')
                     if status == 'healthy':
-                        log_print(f"✅ TTS Server healthy: {health_url}")
+                        log_print(f"✅ TTS Server healthy: {health_url}", SUCCESS)
                         # Reset circuit breaker on successful health check
                         self._circuit_open = False
                         self._failure_count = 0
                     else:
-                        log_print(f"⚠️  TTS Server status: {status}")
+                        log_print(f"⚠️  TTS Server status: {status}", WARNING)
                 else:
-                    log_print(f"⚠️  TTS Server health check failed: HTTP {resp.status}")
+                    log_print(f"⚠️  TTS Server health check failed: HTTP {resp.status}", WARNING)
         except Exception as e:
-            log_print(f"⚠️  Could not connect to TTS server: {e}")
-            log_print(f"   (Is the TTS container running? 'docker compose up tts-cosyvoice')")
-    
-    async def _check_audio_playback_availability(self):
-        """Check which audio playback tools are available."""
-        # Check aplay (ALSA)
-        self._aplay_available = shutil.which("aplay") is not None
-        if not self._aplay_available:
-            log_print("⚠️  aplay not found - ALSA audio playback unavailable")
-        
-        # Check paplay (PulseAudio)
-        self._paplay_available = shutil.which("paplay") is not None
-        if not self._paplay_available:
-            log_print("⚠️  paplay not found - PulseAudio playback unavailable")
-        
-        # Check ffplay (FFmpeg)
-        self._ffplay_available = shutil.which("ffplay") is not None
-        if not self._ffplay_available:
-            log_print("⚠️  ffplay not found - FFmpeg playback unavailable")
-        
-        if not any([self._aplay_available, self._paplay_available, self._ffplay_available]):
-            log_print("❌ WARNING: No audio playback tools found! Audio will not play.")
-            log_print("   Install one of: alsa-utils (aplay), pulseaudio-utils (paplay), or ffmpeg (ffplay)")
+            log_print(f"⚠️  Could not connect to TTS server: {e}", WARNING)
+            log_print(f"   (Is the TTS container running? 'docker compose up tts-cosyvoice')", INFO)
     
     def _is_valid_tts_text(self, text: str) -> bool:
         """
@@ -631,11 +571,11 @@ class CosyVoiceTTSService(FrameProcessor):
             current_time = time.time()
             if current_time - self._last_failure_time > self._circuit_timeout:
                 # Try to close circuit
-                log_print("🔄 Circuit breaker timeout, attempting to close circuit")
+                log_print("🔄 Circuit breaker timeout, attempting to close circuit", INFO)
                 self._circuit_open = False
                 self._failure_count = 0
             else:
-                log_print("⚠️  Circuit breaker is OPEN, skipping TTS request")
+                log_print("⚠️  Circuit breaker is OPEN, skipping TTS request", WARNING)
                 return
         
         # Use bulkhead to limit concurrent requests
@@ -645,10 +585,10 @@ class CosyVoiceTTSService(FrameProcessor):
             
             # Validate text before processing
             if not self._is_valid_tts_text(text):
-                log_print(f"⏭️  Skipping invalid/short text for TTS: '{text[:30]}...' " if len(text) > 30 else f"⏭️  Skipping invalid/short text for TTS: '{text}'")
+                log_print(f"⏭️  Skipping invalid/short text for TTS: '{text[:30]}...' " if len(text) > 30 else f"⏭️  Skipping invalid/short text for TTS: '{text}'", INFO)
                 return
             
-            log_print(f"🔊 Sending to {self.api_url}: '{text[:80]}...' " if len(text) > 80 else f"🔊 Sending to {self.api_url}: '{text}'")
+            log_print(f"🔊 Sending to {self.api_url}: '{text[:80]}...' " if len(text) > 200 else f"🔊 Sending to {self.api_url}: '{text}'", INFO)
             await self.push_frame(TTSStartedFrame(), direction)
             
             try:
@@ -663,22 +603,26 @@ class CosyVoiceTTSService(FrameProcessor):
             except Exception as e:
                 # Increment failure count
                 self._failure_count += 1
-                log_print(f"❌ TTS Error: {e}")
+                log_print(f"❌ TTS Error: {e}", ERROR)
                 
                 # Open circuit breaker if too many failures
                 if self._failure_count >= self._max_failures:
                     self._circuit_open = True
                     self._last_failure_time = time.time()
-                    log_print(f"⚠️  Circuit breaker OPENED after {self._failure_count} failures")
+                    log_print(f"⚠️  Circuit breaker OPENED after {self._failure_count} failures", WARNING)
             
             await self.push_frame(TTSStoppedFrame(), direction)
     
     async def _generate_audio_http(self, text: str, direction):
-        """Generate audio using HTTP POST (non-streaming)."""
+        """Generate audio using HTTP POST with streaming support."""
         # --- DYNAMIC TIMEOUT LOGIC ---
         # F5 (CPU) needs 5 minutes. Others use TTS_TIMEOUT from env (default 30s).
         timeout_seconds = 300 if self.is_f5 else TTS_TIMEOUT
         timeout = aiohttp.ClientTimeout(total=timeout_seconds)
+        
+        audio_buffer = bytearray()
+        header_parsed = False
+        wav_header_size = 44  # Standard WAV header size
         
         try:
             async with self.session.post(  # type: ignore
@@ -688,125 +632,150 @@ class CosyVoiceTTSService(FrameProcessor):
             ) as response:
                 
                 if response.status != 200:
-                    log_print(f"❌ TTS Server Error: {response.status}")
+                    log_print(f"❌ TTS Server Error: {response.status}", ERROR)
                     # Print body for debugging errors
                     try:
                         err_text = await response.text()
-                        log_print(f"   Details: {err_text}")
+                        log_print(f"   Details: {err_text}", DEBUG)
                     except: pass
                     return
                 
-                audio_bytes = await response.read()
+                # Stream audio chunks as they arrive for lower latency
+                async for chunk in response.content.iter_chunked(4096):
+                    if chunk:
+                        audio_buffer.extend(chunk)
+                        
+                        # Parse WAV header from first chunk
+                        if not header_parsed and len(audio_buffer) >= wav_header_size:
+                            if audio_buffer[:4] == b'RIFF':
+                                header_parsed = True
+                                # Extract audio data after header
+                                audio_data_bytes = audio_buffer[wav_header_size:]
+                                
+                                # Play first chunk immediately if we have enough data
+                                if len(audio_data_bytes) >= 4096:
+                                    audio_data = np.frombuffer(audio_data_bytes, dtype=np.int16)
+                                    if len(audio_data) > 0:
+                                        await self._audio_player.play_audio(audio_data, 22050)
+                                        audio_buffer = bytearray()  # Clear buffer after playing
+                            else:
+                                # Raw audio without WAV header
+                                if len(audio_buffer) >= 4096:
+                                    audio_data = np.frombuffer(audio_buffer, dtype=np.int16)
+                                    if len(audio_data) > 0:
+                                        await self._audio_player.play_audio(audio_data, 22050)
+                                        audio_buffer = bytearray()
+                        
+                        # For subsequent chunks, play when we have enough data
+                        elif header_parsed and len(audio_buffer) >= 4096:
+                            audio_data = np.frombuffer(audio_buffer, dtype=np.int16)
+                            if len(audio_data) > 0:
+                                await self._audio_player.play_audio(audio_data, 22050)
+                                audio_buffer = bytearray()  # Clear buffer after playing
                 
-                if len(audio_bytes) > 0:
-                    if self.is_f5:
-                        log_print(f"✅ F5 Audio Received ({len(audio_bytes)} bytes). Playing...")
+                # Play any remaining audio in buffer
+                if len(audio_buffer) > 0:
+                    if header_parsed and len(audio_buffer) > wav_header_size:
+                        audio_data = np.frombuffer(audio_buffer[wav_header_size:], dtype=np.int16)
+                    else:
+                        audio_data = np.frombuffer(audio_buffer, dtype=np.int16)
                     
-                    audio_data = np.frombuffer(audio_bytes, dtype=np.int16)
-                    # 24000 is generally safe for all 3 engines
-                    await self._audio_player.play_audio(audio_data, 24000)
+                    if len(audio_data) > 0:
+                        await self._audio_player.play_audio(audio_data, 22050)
+                
+                if self.is_f5:
+                    log_print(f"✅ F5 Audio streaming completed", SUCCESS)
         
         except asyncio.TimeoutError:
-            log_print(f"❌ TTS Timeout: Server took longer than {timeout_seconds}s.")
+            log_print(f"❌ TTS Timeout: Server took longer than {timeout_seconds}s.", ERROR)
         except Exception as e:
-            log_print(f"❌ TTS Client Error: {e}")
+            log_print(f"❌ TTS Client Error: {e}", ERROR)
     
     async def _generate_audio_websocket(self, text: str, direction):
-        """Generate audio using WebSocket streaming for lower latency."""
-        # Convert HTTP URL to WebSocket URL
+        """Optimized WebSocket streaming with true real-time chunked playback."""
         ws_url = self.api_url.replace('http://', 'ws://').replace('https://', 'wss://')
         ws_url = ws_url.replace('/v1/audio/speech', '/v1/audio/speech/stream')
         
         timeout_seconds = 300 if self.is_f5 else TTS_TIMEOUT
-        audio_chunks = []
+        audio_buffer = bytearray()
+        header_parsed = False
+        wav_header_size = 44  # Standard WAV header size
+        first_chunk_played = False
         
         try:
-            log_print(f"🔌 Establishing WebSocket connection to: {ws_url}")
-            # Use ping_timeout and ping_interval instead of timeout for websockets library
             async with websockets.connect(
                 ws_url, 
                 ping_timeout=timeout_seconds,
-                ping_interval=20
+                ping_interval=20,
+                compression=None  # Disable compression for speed
             ) as websocket:
-                log_print(f"📤 Sending text via WebSocket: '{text[:60]}...'" if len(text) > 60 else f"📤 Sending text via WebSocket: '{text}'")
                 await websocket.send(json.dumps({"text": text}))
                 
-                # Receive audio chunks
+                # Process chunks as they arrive for real-time playback
                 while True:
                     try:
-                        message = await asyncio.wait_for(websocket.recv(), timeout=30)
+                        message = await asyncio.wait_for(websocket.recv(), timeout=10)
                         
-                        # Check for completion marker
                         if isinstance(message, str):
                             data = json.loads(message)
                             if data.get("done"):
-                                log_print(f"✅ WebSocket streaming complete")
+                                # Play any remaining audio in buffer
+                                if len(audio_buffer) > wav_header_size:
+                                    remaining_audio = audio_buffer[wav_header_size:] if not header_parsed else audio_buffer
+                                    if len(remaining_audio) >= 2048:  # Minimum chunk size to play
+                                        audio_data = np.frombuffer(remaining_audio, dtype=np.int16)
+                                        if len(audio_data) > 0:
+                                            await self._audio_player.play_audio(audio_data, 22050)
                                 break
                             elif data.get("error"):
-                                log_print(f"❌ WebSocket Error: {data['error']}")
+                                log_print(f"❌ WebSocket Error: {data['error']}", ERROR)
                                 return
                         else:
-                            # Binary audio data
-                            audio_chunks.append(message)
+                            # Accumulate audio data
+                            audio_buffer.extend(message)
                             
-                            # If streaming is enabled, send chunks immediately
-                            if self._streaming_enabled:
-                                await self._streaming_queue.put(message)
+                            # Parse WAV header from first chunk
+                            if not header_parsed and len(audio_buffer) >= wav_header_size:
+                                if audio_buffer[:4] == b'RIFF':
+                                    header_parsed = True
+                                    # Extract audio data after header
+                                    audio_data_bytes = audio_buffer[wav_header_size:]
+                                    
+                                    # Play first chunk immediately if we have enough data
+                                    if len(audio_data_bytes) >= 4096:  # Playable chunk size
+                                        audio_data = np.frombuffer(audio_data_bytes, dtype=np.int16)
+                                        if len(audio_data) > 0:
+                                            await self._audio_player.play_audio(audio_data, 22050)
+                                            first_chunk_played = True
+                                            audio_buffer = bytearray()  # Clear buffer after playing
+                                else:
+                                    # Raw audio without WAV header
+                                    if len(audio_buffer) >= 4096:
+                                        audio_data = np.frombuffer(audio_buffer, dtype=np.int16)
+                                        if len(audio_data) > 0:
+                                            await self._audio_player.play_audio(audio_data, 22050)
+                                            first_chunk_played = True
+                                            audio_buffer = bytearray()
+                            
+                            # For subsequent chunks, play when we have enough data
+                            elif header_parsed and len(audio_buffer) >= 4096:
+                                audio_data = np.frombuffer(audio_buffer, dtype=np.int16)
+                                if len(audio_data) > 0:
+                                    await self._audio_player.play_audio(audio_data, 22050)
+                                    audio_buffer = bytearray()  # Clear buffer after playing
                             
                     except asyncio.TimeoutError:
-                        log_print(f"❌ WebSocket Timeout after {timeout_seconds}s")
                         break
                 
-                # Play received audio
-                if audio_chunks:
-                    combined = b''.join(audio_chunks)
+                # Play any remaining audio in buffer
+                if len(audio_buffer) > 0:
+                    audio_data = np.frombuffer(audio_buffer, dtype=np.int16)
+                    if len(audio_data) > 0:
+                        await self._audio_player.play_audio(audio_data, 22050)
                     
-                    log_print(f"📦 Received {len(combined)} bytes via WebSocket")
-                    
-                    # Check if it's a valid WAV file (starts with RIFF)
-                    if combined.startswith(b'RIFF'):
-                        # Valid WAV - parse and play
-                        log_print(f"✅ Valid WAV format detected")
-                        
-                        # Skip WAV header (44 bytes) for raw audio playback
-                        # Or use the full data if your player supports WAV
-                        audio_data = np.frombuffer(combined[44:], dtype=np.int16)
-                        
-                        # Validate audio content
-                        if len(audio_data) == 0:
-                            log_print(f"⚠️  Empty audio data after parsing")
-                            return
-                        
-                        # Check for silence (all zeros)
-                        non_silent_samples = np.count_nonzero(audio_data)
-                        if non_silent_samples < 100:
-                            log_print(f"⚠️  Audio is mostly silence ({non_silent_samples} non-zero samples), skipping")
-                            return
-                        
-                        log_print(f"✅ Playing {len(audio_data)} samples...")
-                        await self._audio_player.play_audio(audio_data, 22000)
-                    else:
-                        # Raw audio data - try to play it anyway
-                        log_print(f"⚠️  Not WAV format, trying raw audio...")
-                        try:
-                            audio_data = np.frombuffer(combined, dtype=np.int16)
-                            if len(audio_data) > 0:
-                                log_print(f"✅ Playing {len(audio_data)} samples as raw audio...")
-                                await self._audio_player.play_audio(audio_data, 22000)
-                            else:
-                                log_print(f"⚠️  Empty audio data")
-                        except Exception as e:
-                            log_print(f"❌ Failed to play raw audio: {e}")
-                else:
-                    log_print("⚠️  No audio data received via WebSocket")
-                    
-        except (ConnectionRefusedError, OSError) as conn_err:
-            log_print(f"❌ WebSocket connection refused: {conn_err}. Falling back to HTTP...")
-            # Fall back to HTTP if WebSocket fails
+        except (ConnectionRefusedError, OSError):
             await self._generate_audio_http(text, direction)
-        except Exception as e:
-            log_print(f"❌ WebSocket Error: {e}. Falling back to HTTP...")
-            # Fall back to HTTP if WebSocket fails
+        except Exception:
             await self._generate_audio_http(text, direction)
     
     async def _streaming_worker(self):
@@ -830,11 +799,11 @@ class CosyVoiceTTSService(FrameProcessor):
         except asyncio.CancelledError:
             return
         except Exception as e:
-            log_print(f"❌ Streaming worker error: {e}")
+            log_print(f"❌ Streaming worker error: {e}", ERROR)
     
     async def _handle_conversation_reset(self, direction):
         """Handle conversation reset by clearing buffers and cancelling pending tasks."""
-        log_print("🔄 TTS: Handling conversation reset")
+        log_print("🔄 TTS: Handling conversation reset", INFO)
         
         # Cancel any pending TTS generation
         if self._current_task and not self._current_task.done():
@@ -843,20 +812,20 @@ class CosyVoiceTTSService(FrameProcessor):
                 await asyncio.wait_for(self._current_task, timeout=1.0)
             except (asyncio.TimeoutError, asyncio.CancelledError):
                 pass
-            log_print("🔄 TTS: Cancelled pending generation task")
+            log_print("🔄 TTS: Cancelled pending generation task", INFO)
         
         # Reset the buffer manager
         self._buffer_manager.reset()
-        log_print("🔄 TTS: Buffer manager reset")
+        log_print("🔄 TTS: Buffer manager reset", INFO)
         
         # Ensure lock file is cleaned up
         lock_file = "speaking.lock"
         if os.path.exists(lock_file):
             try:
                 os.remove(lock_file)
-                log_print("🔄 TTS: Cleaned up speaking.lock")
+                log_print("🔄 TTS: Cleaned up speaking.lock", INFO)
             except Exception as e:
-                log_print(f"⚠️  TTS: Failed to cleanup speaking.lock: {e}")
+                log_print(f"⚠️  TTS: Failed to cleanup speaking.lock: {e}", WARNING)
         
         # Clear streaming queue
         while not self._streaming_queue.empty():
@@ -881,46 +850,25 @@ class CosyVoiceTTSService(FrameProcessor):
             text = frame.text
             
             # DEBUG: Log every TextFrame received by TTS
-            log_print(f"🔤 TTS Received TextFrame: '{text}'")
+            log_print(f"🔤 TTS Received TextFrame: '{text}'", DEBUG)
             
             # Accept ALL text from LLM - remove strict validation to preserve complete responses
             # The LLM should be trusted to provide valid text
             # Only filter out completely empty/None text
             if not text:
-                log_print(f"⚠️  TTS TextFrame REJECTED - empty text")
+                log_print(f"⚠️  TTS TextFrame REJECTED - empty text", WARNING)
                 return
             
-            # Add text to buffer and check if we should send
-            text_to_send = self._buffer_manager.add_text(text)
+            # Add text to buffer - DO NOT send TTS yet
+            # TTS will only be sent when LLM sends LLMFullResponseEndFrame
+            self._buffer_manager.add_text(text)
             
-            if text_to_send:
-                # Log what we're about to send to TTS
-                log_print(f"🗣️  TTS Buffer flush ({len(text_to_send)} chars): '{text_to_send[:60]}...'" if len(text_to_send) > 60 else f"🗣️  TTS Buffer flush: '{text_to_send}'")
-                
-                # Validate the buffered text too
-                if not self._is_valid_tts_text(text_to_send):
-                    return
-                    
-                # Create task for concurrent processing with better error handling
-                if self._current_task and not self._current_task.done():
-                    # Cancel previous task to avoid overlap
-                    self._current_task.cancel()
-                    try:
-                        await self._current_task
-                    except asyncio.CancelledError:
-                        pass
-                
-                self._current_task = asyncio.create_task(
-                    self._generate_audio(text_to_send, direction)
-                )
-            
-            # Check for timeout-based flush with more frequent checking
-            await self._check_and_flush_timeout(direction)
-            
+            # Note: We no longer check for timeout flush or send on sentence boundaries
+            # This ensures TTS only processes complete LLM responses
             return
         
         if isinstance(frame, LLMFullResponseEndFrame):
-            log_print("📋 LLM Response End Frame received - flushing remaining TTS buffer")
+            log_print("📋 LLM Response End Frame received - flushing remaining TTS buffer", INFO)
             # Cancel timeout task first
             if self._timeout_task:
                 self._timeout_task.cancel()
@@ -932,7 +880,7 @@ class CosyVoiceTTSService(FrameProcessor):
             # Flush any remaining text
             final_text = self._buffer_manager.flush_remaining()
             if final_text and self._is_valid_tts_text(final_text):
-                log_print(f"🗣️  TTS Final flush ({len(final_text)} chars): '{final_text[:60]}...'" if len(final_text) > 60 else f"🗣️  TTS Final flush: '{final_text}'")
+                log_print(f"🗣️  TTS Final flush ({len(final_text)} chars): '{final_text[:60]}...'" if len(final_text) > 60 else f"🗣️  TTS Final flush: '{final_text}'", INFO)
                 await self._generate_audio(final_text, direction)
             
             # Reset buffer for next conversation
