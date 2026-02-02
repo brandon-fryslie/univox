@@ -4,6 +4,9 @@ CosyVoice/
 # Don't commit generated wav files
 *.wav
 
+# Don't commit speaking.lock file
+src/custom_services/speaking.lock
+
 # Don't commit vim cached files
 *~
 
