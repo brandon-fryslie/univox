@@ -16,6 +16,7 @@ from pipecat.frames.frames import (
 from pipecat.frames.frames import LLMMessagesUpdateFrame
 
 from ..conversation.manager import ConversationManager, ConversationState
+from ..utils import log_print
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +104,7 @@ class MultiTurnConversationProcessor(FrameProcessor):
         
         # Handle transcription - new user input
         if isinstance(frame, TranscriptionFrame):
+            log_print(f"📤 Sending to LLM: '{frame.text[:60]}...'" if len(frame.text) > 60 else f"📤 Sending to LLM: '{frame.text}'")
             await self._handle_user_input(frame.text, direction)
             # Forward the transcription frame
             await self.push_frame(frame, direction)
@@ -120,6 +122,9 @@ class MultiTurnConversationProcessor(FrameProcessor):
             if not hasattr(self, '_current_response_parts'):
                 self._current_response_parts = []
             self._current_response_parts.append(frame.text)
+            # Log ALL chunks of LLM response with their content for debugging
+            chunk_num = len(self._current_response_parts)
+            log_print(f"📥 LLM Chunk #{chunk_num}: '{frame.text}'")
             await self.push_frame(frame, direction)
             return
         
@@ -161,6 +166,9 @@ class MultiTurnConversationProcessor(FrameProcessor):
         if hasattr(self, '_current_response_parts') and self._current_response_parts:
             response_text = "".join(self._current_response_parts)
             self._current_response_parts = []
+            
+            # Log the complete LLM response
+            log_print(f"✅ LLM Response Complete ({len(response_text)} chars): '{response_text[:80]}...'" if len(response_text) > 80 else f"✅ LLM Response Complete: '{response_text}'")
             
             # Add to conversation context
             info = self.manager.add_assistant_response(response_text)

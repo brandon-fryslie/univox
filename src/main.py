@@ -3,7 +3,12 @@ import sys
 import signal
 import asyncio
 import termios
+import warnings
 from dotenv import load_dotenv
+
+# Suppress deprecation warnings BEFORE any other imports
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+warnings.filterwarnings("ignore", category=PendingDeprecationWarning)
 
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
 load_dotenv(override=True)
