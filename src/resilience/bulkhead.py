@@ -132,12 +132,14 @@ class Bulkhead:
     
     async def _acquire_queue_slot(self) -> bool:
         """Try to acquire a queue slot without blocking"""
-        acquired = self._queue_slots.acquire(blocking=False)
-        if acquired:
-            async with self._lock:
-                self._queued_count += 1
-            return True
-        return False
+        # Use non-blocking semaphore acquire
+        if self._queue_slots.locked():
+            # All queue slots are in use
+            return False
+        await self._queue_slots.acquire()
+        async with self._lock:
+            self._queued_count += 1
+        return True
     
     async def _acquire_execution_slot(self) -> bool:
         """Wait for execution slot with timeout"""

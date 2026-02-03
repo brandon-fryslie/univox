@@ -16,6 +16,10 @@ from pipecat.frames.frames import (
 )
 from ..utils import log_print, get_timestamp, INFO, DEBUG, WARNING, ERROR, SUCCESS
 
+# Import resilience patterns
+from ..resilience.circuit_breaker import CircuitBreaker, CircuitBreakerOpenError
+from ..resilience.bulkhead import Bulkhead, BulkheadFullError
+
 # Load STT settings from environment
 STT_SPEECH_THRESHOLD = float(os.getenv("STT_SPEECH_THRESHOLD", "2000.0"))
 STT_SILENCE_LIMIT = int(os.getenv("STT_SILENCE_LIMIT", "20"))
@@ -53,6 +57,21 @@ class SenseVoiceSTTService(FrameProcessor):
         
         # Track PTT state for reset detection
         self._was_recording = self.is_recording
+        
+        # Add circuit breaker for STT resilience (from src/resilience/)
+        self._circuit_breaker = CircuitBreaker(
+            "stt_sensevoice",
+            failure_threshold=5,
+            recovery_timeout=30.0
+        )
+        
+        # Add bulkhead for STT resource isolation (from src/resilience/)
+        # Increased queue size to handle rapid VAD cycling
+        self._bulkhead = Bulkhead(
+            "stt_sensevoice",
+            max_concurrent=2,
+            max_queue=20
+        )
 
     def _keyboard_listener(self):
         """Listens for SPACE key."""
@@ -166,34 +185,41 @@ class SenseVoiceSTTService(FrameProcessor):
 
         audio_duration_ms = len(self.audio_buffer) / 32  # 16kHz * 2 bytes = 32 bytes/ms
         
-        try:
-            log_print(f"📤 Sending {len(self.audio_buffer)} bytes ({audio_duration_ms:.0f}ms) to SenseVoice STT at {self.ws_url}...", INFO)
-            
-            async with websockets.connect(self.ws_url) as websocket:
-                await websocket.send(self.audio_buffer)
-                response = await websocket.recv()
-                data = json.loads(response)
-                text = data.get("text", "").strip()
-                confidence = data.get("confidence", 0.0)
+        async def _do_transcribe():
+            try:
+                log_print(f"📤 Sending {len(self.audio_buffer)} bytes ({audio_duration_ms:.0f}ms) to SenseVoice STT at {self.ws_url}...", INFO)
                 
-                if text:
-                    log_print(f"🎤 SenseVoice STT Result: '{text}' (confidence: {confidence:.2f})", SUCCESS)
-                    await self.push_frame(TranscriptionFrame(text, "", ""), direction)
-                else:
-                    log_print(f"🗑️  SenseVoice STT returned empty text (buffer: {len(self.audio_buffer)} bytes)", WARNING)
+                async with websockets.connect(self.ws_url) as websocket:
+                    await websocket.send(self.audio_buffer)
+                    response = await websocket.recv()
+                    data = json.loads(response)
+                    text = data.get("text", "").strip()
+                    confidence = data.get("confidence", 0.0)
                     
-        except websockets.exceptions.ConnectionRefusedError:
-            log_print(f"❌ SenseVoice STT Connection Refused: Cannot connect to {self.ws_url}", ERROR)
-            log_print("   Troubleshooting:", INFO)
-            log_print("   1. Is the STT container running? → docker compose up stt-sensevoice", INFO)
-            log_print("   2. Check container logs → docker logs univox-sensevoice", INFO)
-            log_print("   3. Verify port mapping → docker compose ps", INFO)
-        except websockets.exceptions.InvalidStatusCode as e:
-            log_print(f"❌ SenseVoice STT HTTP Error: {e}", ERROR)
-            log_print("   The server rejected the WebSocket upgrade request", WARNING)
-        except json.JSONDecodeError as e:
-            log_print(f"❌ SenseVoice STT Invalid Response: {e}", ERROR)
-            log_print(f"   Raw response: {response[:200] if 'response' in locals() else 'N/A'}", DEBUG)
-        except Exception as e:
-            log_print(f"❌ SenseVoice STT Error: {type(e).__name__}: {e}", ERROR)
-            log_print("   Check docker compose logs for more details", INFO)
+                    if text:
+                        log_print(f"🎤 SenseVoice STT Result: '{text}' (confidence: {confidence:.2f})", SUCCESS)
+                        await self.push_frame(TranscriptionFrame(text, "", ""), direction)
+                    else:
+                        log_print(f"🗑️  SenseVoice STT returned empty text (buffer: {len(self.audio_buffer)} bytes)", WARNING)
+            except ConnectionRefusedError:
+                log_print(f"❌ SenseVoice STT Connection Refused: Cannot connect to {self.ws_url}", ERROR)
+                log_print("   Troubleshooting:", INFO)
+                log_print("   1. Is the STT container running? → docker compose up stt-sensevoice", INFO)
+                log_print("   2. Check container logs → docker logs univox-sensevoice", INFO)
+                log_print("   3. Verify port mapping → docker compose ps", INFO)
+            except websockets.exceptions.InvalidStatusCode as e:
+                log_print(f"❌ SenseVoice STT HTTP Error: {e}", ERROR)
+                log_print("   The server rejected the WebSocket upgrade request", WARNING)
+            except json.JSONDecodeError as e:
+                log_print(f"❌ SenseVoice STT Invalid Response: {e}", ERROR)
+            except Exception as e:
+                log_print(f"❌ SenseVoice STT Error: {type(e).__name__}: {e}", ERROR)
+                log_print("   Check docker compose logs for more details", INFO)
+        
+        # Use bulkhead and circuit breaker for STT resilience (from src/resilience/)
+        try:
+            await self._bulkhead.execute(_do_transcribe())
+        except BulkheadFullError:
+            log_print("⚠️  STT Bulkhead queue full, skipping transcription", WARNING)
+        except CircuitBreakerOpenError:
+            log_print("⚠️  STT Circuit breaker is OPEN, skipping transcription", WARNING)

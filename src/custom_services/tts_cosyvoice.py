@@ -23,6 +23,10 @@ from .stt_sensevoice import ConversationResetFrame
 # Import utility functions for timestamped logging
 from ..utils import log_print, get_timestamp, INFO, DEBUG, WARNING, ERROR, SUCCESS
 
+# Import resilience patterns
+from ..resilience.circuit_breaker import CircuitBreaker, CircuitBreakerOpenError, CircuitBreakerConfig
+from ..resilience.bulkhead import Bulkhead, BulkheadFullError, BulkheadConfig
+
 # Load TTS timeout from environment (default: 30s, F5: 300s)
 TTS_TIMEOUT = int(os.getenv("TTS_TIMEOUT", "30"))
 
@@ -420,15 +424,19 @@ class CosyVoiceTTSService(FrameProcessor):
         # Initialize direct audio player
         self._audio_player = DirectAudioPlayer()
         
-        # Add circuit breaker for resilience
-        self._failure_count = 0
-        self._max_failures = TTS_MAX_FAILURES
-        self._circuit_open = False
-        self._last_failure_time = 0
-        self._circuit_timeout = TTS_CIRCUIT_TIMEOUT  # seconds
+        # Add circuit breaker for resilience (from src/resilience/)
+        self._circuit_breaker = CircuitBreaker(
+            "tts_cosyvoice",
+            failure_threshold=TTS_MAX_FAILURES,
+            recovery_timeout=TTS_CIRCUIT_TIMEOUT
+        )
         
-        # Add bulkhead for resource isolation
-        self._semaphore = asyncio.Semaphore(3)  # Limit concurrent TTS requests
+        # Add bulkhead for resource isolation (from src/resilience/)
+        self._bulkhead = Bulkhead(
+            "tts_cosyvoice",
+            max_concurrent=3,
+            max_queue=10
+        )
         
         # Add streaming support
         self._streaming_enabled = True
@@ -594,20 +602,8 @@ class CosyVoiceTTSService(FrameProcessor):
     
     async def _generate_audio(self, text: str, direction):
         log_print(f"🎵 _generate_audio called with text: {text[:200]}...", INFO)
-        # Check circuit breaker
-        if self._circuit_open:
-            current_time = time.time()
-            if current_time - self._last_failure_time > self._circuit_timeout:
-                # Try to close circuit
-                log_print("🔄 Circuit breaker timeout, attempting to close circuit", INFO)
-                self._circuit_open = False
-                self._failure_count = 0
-            else:
-                log_print("⚠️  Circuit breaker is OPEN, skipping TTS request", WARNING)
-                return
         
-        # Use bulkhead to limit concurrent requests
-        async with self._semaphore:
+        async def _do_generate():
             if not self.session:
                 self.session = aiohttp.ClientSession()
             
@@ -624,34 +620,26 @@ class CosyVoiceTTSService(FrameProcessor):
             async with self._speaking_lock:
                 self._speaking_state["is_speaking"] = True
             
-            try:
-                # Use WebSocket streaming if enabled, otherwise fall back to HTTP POST
-                log_print(f"🔌 TTS_USE_WEBSOCKET={TTS_USE_WEBSOCKET}", INFO)
-                if TTS_USE_WEBSOCKET:
-                    await self._generate_audio_websocket(text, direction)
-                    log_print(f"🔌 Received audio from WEBSOCKET", DEBUG)
-                else:
-                    await self._generate_audio_http(text, direction)
-                    log_print(f"🔌 Received audio from HTTP", DEBUG)
-                
-                # Reset failure count on success
-                self._failure_count = 0
-            except Exception as e:
-                # Increment failure count
-                self._failure_count += 1
-                log_print(f"❌ TTS Error: {e}", ERROR)
-                
-                # Open circuit breaker if too many failures
-                if self._failure_count >= self._max_failures:
-                    self._circuit_open = True
-                    self._last_failure_time = time.time()
-                    log_print(f"⚠️  Circuit breaker OPENED after {self._failure_count} failures", WARNING)
+            # Use WebSocket streaming if enabled, otherwise fall back to HTTP POST (with circuit breaker)
+            log_print(f"🔌 TTS_USE_WEBSOCKET={TTS_USE_WEBSOCKET}", INFO)
+            if TTS_USE_WEBSOCKET:
+                await self._circuit_breaker.call(self._generate_audio_websocket, text, direction)
+                log_print(f"🔌 Received audio from WEBSOCKET", DEBUG)
+            else:
+                await self._circuit_breaker.call(self._generate_audio_http, text, direction)
+                log_print(f"🔌 Received audio from HTTP", DEBUG)
             
             # Clear speaking state (allows STT to resume VAD)
             async with self._speaking_lock:
                 self._speaking_state["is_speaking"] = False
             
             await self.push_frame(TTSStoppedFrame(), direction)
+        
+        # Use bulkhead to limit concurrent requests (from src/resilience/)
+        try:
+            await self._bulkhead.execute(_do_generate())
+        except BulkheadFullError:
+            log_print("⚠️  Bulkhead queue full, skipping TTS request", WARNING)
     
     def is_speaking(self) -> bool:
         """Check if TTS is currently speaking (for VAD suppression)."""
