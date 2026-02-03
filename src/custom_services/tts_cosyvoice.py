@@ -36,10 +36,11 @@ TTS_USE_WEBSOCKET = os.getenv("TTS_USE_WEBSOCKET", "true").lower() == "true"
 # Debug: Write received audio to file for debugging
 TTS_DEBUG_WRITE_AUDIO = os.getenv("TTS_DEBUG_WRITE_AUDIO", "false").lower() == "true"
 
-# Optimized buffer settings for better responsiveness
-MAX_BUFFER_SIZE = int(os.getenv("TTS_MAX_BUFFER_SIZE", "150"))  # Further reduced for faster response
-BUFFER_TIMEOUT_SECONDS = float(os.getenv("TTS_BUFFER_TIMEOUT", "0.5"))  # Further reduced for lower latency
-MIN_BUFFER_SIZE_FOR_TIMEOUT = int(os.getenv("TTS_MIN_BUFFER_SIZE", "30"))  # Lower threshold for faster flushing
+# Optimized buffer settings for low-latency streaming
+# These values are tuned for responsive speech synthesis
+MAX_BUFFER_SIZE = int(os.getenv("TTS_MAX_BUFFER_SIZE", "100"))  # Reduced from 150 for faster initial synthesis
+BUFFER_TIMEOUT_SECONDS = float(os.getenv("TTS_BUFFER_TIMEOUT", "0.3"))  # Reduced from 0.5s for lower latency
+MIN_BUFFER_SIZE_FOR_TIMEOUT = int(os.getenv("TTS_MIN_BUFFER_SIZE", "20"))  # Lower threshold for faster flushing
 
 # Streaming chunk size for real-time audio delivery
 STREAMING_CHUNK_SIZE = int(os.getenv("TTS_STREAMING_CHUNK_SIZE", "2048"))
@@ -59,8 +60,10 @@ TTS_CONNECTION_LIMIT_PER_HOST = int(os.getenv("TTS_CONNECTION_LIMIT_PER_HOST", "
 TTS_DRAIN_TIMEOUT = float(os.getenv("TTS_DRAIN_TIMEOUT", "0.5"))
 
 # Resilience settings
-TTS_MAX_FAILURES = int(os.getenv("TTS_MAX_FAILURES", "3"))
-TTS_CIRCUIT_TIMEOUT = float(os.getenv("TTS_CIRCUIT_TIMEOUT", "30"))
+TTS_FAILURE_THRESHOLD = int(os.getenv("TTS_FAILURE_THRESHOLD", "3"))
+TTS_RECOVERY_TIMEOUT = float(os.getenv("TTS_RECOVERY_TIMEOUT", "30"))
+TTS_MAX_CONCURRENT = int(os.getenv("TTS_MAX_CONCURRENT", "3"))
+TTS_MAX_QUEUE = int(os.getenv("TTS_MAX_QUEUE", "10"))
 
 
 class SentenceBoundary(Enum):
@@ -120,9 +123,8 @@ class TextBufferManager:
         # Internal state
         self._segments: List[BufferSegment] = []
         self._sent_hashes: set = set()
-        self._last_send_time: float = 0
         self._pending_text: str = ""
-        self._last_processed_index: int = 0
+        self._first_text_time: float = 0  # Track when text was first added for timeout
         
     def _normalize_text(self, text: str) -> str:
         """Normalize text for deduplication."""
@@ -207,16 +209,22 @@ class TextBufferManager:
     
     def add_text(self, text: str):
         """
-        Add text to buffer for later TTS synthesis.
+        Add text to buffer for streaming TTS synthesis.
         
-        TTS is only sent on LLMFullResponseEndFrame, so this method
-        accumulates all text without splitting or returning anything.
+        Optimized for low-latency streaming:
+        - Tracks first text time for timeout detection
+        - Checks for sentence boundaries for early flush opportunities
+        - Prevents duplicates
         
         Args:
             text: Text to add to buffer
         """
         if not text:
             return
+        
+        # Track when text was first added (for timeout)
+        if not self._pending_text:
+            self._first_text_time = time.time()
         
         # Add text to buffer - preserve spaces between words
         self._pending_text += text
@@ -225,31 +233,35 @@ class TextBufferManager:
         if self._is_duplicate(self._pending_text.strip()):
             # Clear pending if it's a duplicate
             self._pending_text = ""
+            self._first_text_time = 0
             return
-        
-        # Note: We no longer check for sentence boundaries or buffer size limits
-        # All text is accumulated until LLMFullResponseEndFrame is received
     
     def should_flush_on_timeout(self) -> Optional[str]:
         """
         Check if we should flush the buffer due to timeout.
+        
+        Uses _first_text_time to correctly calculate time since text was added,
+        not since last flush.
+        
         Returns text to send or None.
         """
         if not self._pending_text or len(self._pending_text) < self.min_buffer_size:
             return None
         
-        time_since_last = time.time() - self._last_send_time if self._last_send_time else float('inf')
+        # Calculate time since text was first added
+        time_since_first = time.time() - self._first_text_time if self._first_text_time else 0
         
-        # Only flush if timeout has passed AND we haven't sent recently
-        if time_since_last >= self.timeout_seconds:
+        # Flush if timeout has passed
+        if time_since_first >= self.timeout_seconds:
             text_to_send = self._pending_text.strip()
             if text_to_send and not self._is_duplicate(text_to_send):
                 self._mark_sent(text_to_send)
                 self._pending_text = ""
-                self._last_send_time = time.time()
+                self._first_text_time = 0
                 return text_to_send
             else:
                 self._pending_text = ""
+                self._first_text_time = 0
         
         return None
     
@@ -272,8 +284,8 @@ class TextBufferManager:
         """Reset the buffer state."""
         self._segments = []
         self._pending_text = ""
+        self._first_text_time = 0
         self._last_processed_index = 0
-        self._last_send_time = 0
         # Don't clear _sent_hashes - we want to persist deduplication across sessions
     
     def get_pending_length(self) -> int:
@@ -285,7 +297,7 @@ class TextBufferManager:
         return {
             "pending_length": len(self._pending_text),
             "segments_count": len(self._segments),
-            "last_send_time": self._last_send_time,
+            "first_text_time": self._first_text_time,
             "dedup_cache_size": len(self._sent_hashes)
         }
 
@@ -427,15 +439,15 @@ class CosyVoiceTTSService(FrameProcessor):
         # Add circuit breaker for resilience (from src/resilience/)
         self._circuit_breaker = CircuitBreaker(
             "tts_cosyvoice",
-            failure_threshold=TTS_MAX_FAILURES,
-            recovery_timeout=TTS_CIRCUIT_TIMEOUT
+            failure_threshold=TTS_FAILURE_THRESHOLD,
+            recovery_timeout=TTS_RECOVERY_TIMEOUT
         )
         
         # Add bulkhead for resource isolation (from src/resilience/)
         self._bulkhead = Bulkhead(
             "tts_cosyvoice",
-            max_concurrent=3,
-            max_queue=10
+            max_concurrent=TTS_MAX_CONCURRENT,
+            max_queue=TTS_MAX_QUEUE
         )
         
         # Add streaming support
@@ -621,7 +633,7 @@ class CosyVoiceTTSService(FrameProcessor):
                 self._speaking_state["is_speaking"] = True
             
             # Use WebSocket streaming if enabled, otherwise fall back to HTTP POST (with circuit breaker)
-            log_print(f"🔌 TTS_USE_WEBSOCKET={TTS_USE_WEBSOCKET}", INFO)
+            log_print(f"🔌 Checking if Websocket is available: TTS_USE_WEBSOCKET={TTS_USE_WEBSOCKET}", INFO)
             if TTS_USE_WEBSOCKET:
                 await self._circuit_breaker.call(self._generate_audio_websocket, text, direction)
                 log_print(f"🔌 Received audio from WEBSOCKET", DEBUG)
@@ -816,6 +828,7 @@ class CosyVoiceTTSService(FrameProcessor):
                                             
                                             log_print(f"🔊 Playing accumulated audio: {len(audio_data)} samples @ 22050Hz ({len(audio_data)/22050:.2f}s)", DEBUG)
                                             await self._audio_player.play_audio(audio_data, 22050)
+                                            audio_buffer = bytearray()  # Clear buffer to prevent duplicate playback
                                         else:
                                             log_print(f"🔊 No audio data to play", WARNING)
                                     else:

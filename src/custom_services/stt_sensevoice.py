@@ -24,6 +24,12 @@ from ..resilience.bulkhead import Bulkhead, BulkheadFullError
 STT_SPEECH_THRESHOLD = float(os.getenv("STT_SPEECH_THRESHOLD", "2000.0"))
 STT_SILENCE_LIMIT = int(os.getenv("STT_SILENCE_LIMIT", "20"))
 
+# STT Resilience settings
+STT_FAILURE_THRESHOLD = int(os.getenv("STT_FAILURE_THRESHOLD", "5"))
+STT_RECOVERY_TIMEOUT = float(os.getenv("STT_RECOVERY_TIMEOUT", "30"))
+STT_MAX_CONCURRENT = int(os.getenv("STT_MAX_CONCURRENT", "2"))
+STT_MAX_QUEUE = int(os.getenv("STT_MAX_QUEUE", "20"))
+
 # Custom frame for conversation reset
 class ConversationResetFrame(Frame):
     """Frame to signal a conversation reset (e.g., when PTT button is pressed)."""
@@ -61,16 +67,16 @@ class SenseVoiceSTTService(FrameProcessor):
         # Add circuit breaker for STT resilience (from src/resilience/)
         self._circuit_breaker = CircuitBreaker(
             "stt_sensevoice",
-            failure_threshold=5,
-            recovery_timeout=30.0
+            failure_threshold=STT_FAILURE_THRESHOLD,
+            recovery_timeout=STT_RECOVERY_TIMEOUT
         )
         
         # Add bulkhead for STT resource isolation (from src/resilience/)
         # Increased queue size to handle rapid VAD cycling
         self._bulkhead = Bulkhead(
             "stt_sensevoice",
-            max_concurrent=2,
-            max_queue=20
+            max_concurrent=STT_MAX_CONCURRENT,
+            max_queue=STT_MAX_QUEUE
         )
 
     def _keyboard_listener(self):

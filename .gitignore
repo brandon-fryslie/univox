@@ -26,13 +26,10 @@ env/
 .idea/
 *.swp
 *.swo
-
-# Environment files (contain secrets)
-.env
+# Environment files - only local overrides are ignored (.env is tracked)
 .env.local
 .env.*.local
 
-# Model files (large binaries)
 *.pt
 *.pth
 *.ckpt
@@ -187,15 +184,7 @@ activemq-data/
 # SageMath parsed files
 *.sage.py
 
-# Environments
-.env
-.envrc
-.venv
-env/
-venv/
-ENV/
-env.bak/
-venv.bak/
+
 
 # Spyder project settings
 .spyderproject

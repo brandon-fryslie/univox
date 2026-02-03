@@ -6,6 +6,7 @@ HF-NATIVE COSYVOICE SERVER (ModelScope-Free) with Optimizations
 - Zero-shot fallback for missing spk2info.pt
 - Correct execution order: app defined BEFORE endpoints
 - Optimized for performance with streaming and better error handling
+- Support for single-chunk (non-streaming) inference mode
 """
 import os
 import sys
@@ -33,6 +34,11 @@ logging.getLogger("websockets").setLevel(logging.WARNING)
 # Setup application logger
 logger = logging.getLogger(__name__)
 logger.setLevel(getattr(logging, os.getenv("LOG_LEVEL", "INFO")))
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# 🔧 NEW: Model streaming mode setting
+# If false, generate complete audio in one chunk (no streaming at model level)
+TTS_MODEL_STREAMING = os.getenv("TTS_MODEL_STREAMING", "true").lower() == "true"
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 🔧 FIX 1: HyperPyYAML case-mismatch (Linux is case-sensitive)
@@ -237,7 +243,7 @@ async def lifespan(app: FastAPI):
         warmup_start = time.time()
         try:
             # Run a warmup inference to JIT compile and warm up the model
-            warmup_output = model_manager.model.inference_sft(warmup_text, DEFAULT_SPEAKER, stream=True)
+            warmup_output = model_manager.model.inference_sft(warmup_text, DEFAULT_SPEAKER, stream=TTS_MODEL_STREAMING)
             warmup_chunks = 0
             for item in warmup_output:
                 if "tts_speech" in item:
@@ -387,7 +393,7 @@ async def generate_speech(request: TTSRequest):
             
             # Fast path for SFT mode (most common and fastest)
             if optimal_mode == "sft":
-                output = model_manager.model.inference_sft(request.text, request.speaker_id, stream=True)
+                output = model_manager.model.inference_sft(request.text, request.speaker_id, stream=TTS_MODEL_STREAMING)
             
             elif optimal_mode == "zero_shot":
                 prompt_text = request.prompt_text or "You are a helpful assistant.<|endofprompt|>希望你以后能够做的比我还好呦。"
@@ -398,28 +404,36 @@ async def generate_speech(request: TTSRequest):
                 
                 if not os.path.exists(prompt_wav):
                     # Fallback to sft if prompt missing
-                    output = model_manager.model.inference_sft(request.text, DEFAULT_SPEAKER, stream=True)
+                    output = model_manager.model.inference_sft(request.text, DEFAULT_SPEAKER, stream=TTS_MODEL_STREAMING)
                 else:
-                    output = model_manager.model.inference_zero_shot(request.text, prompt_text, prompt_wav, stream=True)
+                    output = model_manager.model.inference_zero_shot(request.text, prompt_text, prompt_wav, stream=TTS_MODEL_STREAMING)
             
             elif optimal_mode == "cross_lingual":
                 prompt_wav = request.prompt_wav or get_cross_lingual_prompt_wav()
                 if not prompt_wav:
                     # Prompt too long or missing, fallback to SFT
                     print("⚠️  Using SFT mode (prompt missing or invalid)", flush=True)
-                    output = model_manager.model.inference_sft(request.text, DEFAULT_SPEAKER, stream=True)
+                    output = model_manager.model.inference_sft(request.text, DEFAULT_SPEAKER, stream=TTS_MODEL_STREAMING)
                 else:
                     try:
-                        output = model_manager.model.inference_cross_lingual(request.text, prompt_wav, stream=True)
+                        output = model_manager.model.inference_cross_lingual(request.text, prompt_wav, stream=TTS_MODEL_STREAMING)
                     except AssertionError as e:
                         if "30s" in str(e):
                             print(f"⚠️  Prompt audio > 30s, falling back to SFT mode", flush=True)
-                            output = model_manager.model.inference_sft(request.text, DEFAULT_SPEAKER, stream=True)
+                            output = model_manager.model.inference_sft(request.text, DEFAULT_SPEAKER, stream=TTS_MODEL_STREAMING)
                         else:
                             raise
             
             else:  # instruct mode fallback
-                output = model_manager.model.inference_sft(request.text, DEFAULT_SPEAKER, stream=True)
+                output = model_manager.model.inference_sft(request.text, DEFAULT_SPEAKER, stream=TTS_MODEL_STREAMING)
+            
+            # Get overlap settings from environment
+            overlap_samples = int(os.getenv("TTS_WS_OVERLAP_SAMPLES", "256"))
+            sample_rate = 22050
+            
+            # Store previous chunk for overlap
+            prev_chunk = None
+            all_audio_chunks = []
             
             # Stream audio chunks as they're generated
             for item in output:
@@ -454,28 +468,66 @@ async def generate_speech(request: TTSRequest):
                     # Convert to int16 with clipping
                     audio_np = np.clip(audio_np * 32767, -32768, 32767).astype(np.int16)
                     
-                    # Add duplex padding only if needed (only on last chunk)
+                    # Add duplex padding only if needed (only on first chunk)
                     if chunk_index == 0 and os.getenv("DUPLEX_MODE", "true").lower() == "true":
-                        padding_samples = int(0.03 * 22050)  # Reduced from 50ms to 30ms
+                        padding_samples = int(0.03 * sample_rate)
                         audio_np = np.concatenate([audio_np, np.zeros(padding_samples, dtype=np.int16)])
                     
-                    # Create WAV header for first chunk only
-                    if chunk_index == 0:
-                        # Calculate total size estimate (we'll use a placeholder for now)
-                        wav_buffer = _get_audio_buffer()
-                        with wave.open(wav_buffer, 'wb') as wav_file:
-                            wav_file.setnchannels(1)
-                            wav_file.setsampwidth(2)
-                            wav_file.setframerate(22050)
-                            wav_file.writeframes(audio_np.tobytes())
-                        wav_buffer.seek(0)
-                        yield wav_buffer.read()
-                        _return_audio_buffer(wav_buffer)
-                    else:
-                        # Subsequent chunks are just raw audio data
-                        yield audio_np.tobytes()
+                    # Apply overlap/crossfade with previous chunk
+                    if prev_chunk is not None and overlap_samples > 0:
+                        prev_len = len(prev_chunk)
+                        if prev_len >= overlap_samples and len(audio_np) >= overlap_samples:
+                            # Get overlap regions
+                            prev_overlap = prev_chunk[prev_len - overlap_samples:]
+                            curr_overlap = audio_np[:overlap_samples]
+                            
+                            # Create linear crossfade envelope
+                            fade_in = np.linspace(0, 1, overlap_samples)
+                            fade_out = np.linspace(1, 0, overlap_samples)
+                            
+                            # Apply crossfade
+                            crossfade = (prev_overlap * fade_out + curr_overlap * fade_in).astype(np.int16)
+                            
+                            # Create new prev_chunk with crossfade at the end (replace the overlap region)
+                            prev_chunk_modified = np.concatenate([
+                                prev_chunk[:prev_len - overlap_samples],
+                                crossfade
+                            ])
+                            
+                            # Replace the last chunk in all_audio_chunks with overlapped version
+                            if all_audio_chunks:
+                                all_audio_chunks[-1] = prev_chunk_modified
+                            
+                            # Replace the beginning of current chunk with crossfade
+                            audio_np = np.concatenate([crossfade, audio_np[overlap_samples:]])
+                    
+                    # Update previous chunk
+                    prev_chunk = audio_np.copy()
+                    
+                    # Collect all audio data
+                    all_audio_chunks.append(audio_np)
                     
                     chunk_index += 1
+            
+            # Concatenate all audio chunks
+            if all_audio_chunks:
+                final_audio = np.concatenate(all_audio_chunks)
+                
+                # Calculate metrics
+                audio_duration_sec = len(final_audio) / sample_rate
+                inference_time = time.time() - start_time
+                rtf = inference_time / audio_duration_sec if audio_duration_sec > 0 else 0
+                
+                # Create single WAV file with all audio
+                wav_buffer = _get_audio_buffer()
+                with wave.open(wav_buffer, 'wb') as wav_file:
+                    wav_file.setnchannels(1)
+                    wav_file.setsampwidth(2)
+                    wav_file.setframerate(sample_rate)
+                    wav_file.writeframes(final_audio.tobytes())
+                wav_buffer.seek(0)
+                yield wav_buffer.read()
+                _return_audio_buffer(wav_buffer)
             
             # Update metrics
             inference_time = time.time() - start_time
@@ -538,20 +590,27 @@ async def websocket_speech_stream(websocket: WebSocket):
             
             # Generate audio with streaming - yield chunks as they're produced
             if mode == "sft" or not prompt_wav:
-                output = model_manager.model.inference_sft(text, DEFAULT_SPEAKER, stream=True)
+                output = model_manager.model.inference_sft(text, DEFAULT_SPEAKER, stream=TTS_MODEL_STREAMING)
             else:
                 try:
-                    output = model_manager.model.inference_cross_lingual(text, prompt_wav, stream=True)
+                    output = model_manager.model.inference_cross_lingual(text, prompt_wav, stream=TTS_MODEL_STREAMING)
                 except AssertionError as e:
                     if "30s" in str(e):
                         print(f"⚠️  WebSocket: Prompt audio > 30s, falling back to SFT mode", flush=True)
-                        output = model_manager.model.inference_sft(text, DEFAULT_SPEAKER, stream=True)
+                        output = model_manager.model.inference_sft(text, DEFAULT_SPEAKER, stream=TTS_MODEL_STREAMING)
                     else:
                         raise
             
             chunk_index = 0
             total_samples = 0
             first_chunk_time = None
+            
+            # Get overlap settings from environment
+            overlap_samples = int(os.getenv("TTS_WS_OVERLAP_SAMPLES", "256"))
+            sample_rate = 22050
+            
+            # Store previous chunk for overlap
+            prev_chunk = None
             
             # Stream audio chunks as they're generated
             for item in output:
@@ -568,8 +627,31 @@ async def websocket_speech_stream(websocket: WebSocket):
                     
                     # Add duplex padding only to first chunk
                     if chunk_index == 0 and os.getenv("DUPLEX_MODE", "true").lower() == "true":
-                        padding_samples = int(0.03 * 22050)
+                        padding_samples = int(0.03 * sample_rate)
                         audio_np = np.concatenate([audio_np, np.zeros(padding_samples, dtype=np.int16)])
+                    
+                    # Apply overlap/crossfade with previous chunk
+                    # For WebSocket: Apply crossfade to current chunk's beginning
+                    # Note: prev_chunk was already sent, so we only modify current chunk
+                    if prev_chunk is not None and overlap_samples > 0:
+                        prev_len = len(prev_chunk)
+                        if prev_len >= overlap_samples and len(audio_np) >= overlap_samples:
+                            # Get overlap regions
+                            prev_overlap = prev_chunk[prev_len - overlap_samples:]
+                            curr_overlap = audio_np[:overlap_samples]
+                            
+                            # Create linear crossfade envelope
+                            fade_in = np.linspace(0, 1, overlap_samples)
+                            fade_out = np.linspace(1, 0, overlap_samples)
+                            
+                            # Apply crossfade: blend prev_overlap and curr_overlap
+                            crossfade = (prev_overlap * fade_out + curr_overlap * fade_in).astype(np.int16)
+                            
+                            # Replace the beginning of current chunk with crossfade
+                            audio_np[:overlap_samples] = crossfade
+                    
+                    # Update previous chunk (for next iteration)
+                    prev_chunk = audio_np.copy()
                     
                     # Create WAV header for first chunk only
                     if chunk_index == 0:
@@ -577,7 +659,7 @@ async def websocket_speech_stream(websocket: WebSocket):
                         with wave.open(wav_buffer, 'wb') as wav_file:
                             wav_file.setnchannels(1)
                             wav_file.setsampwidth(2)
-                            wav_file.setframerate(22050)
+                            wav_file.setframerate(sample_rate)
                             wav_file.writeframes(audio_np.tobytes())
                         wav_buffer.seek(0)
                         wav_data = wav_buffer.read()
@@ -594,8 +676,8 @@ async def websocket_speech_stream(websocket: WebSocket):
                     chunk_index += 1
             
             # Calculate metrics
+            audio_duration_sec = total_samples / sample_rate if total_samples > 0 else 0
             inference_time = time.time() - start_time
-            audio_duration_sec = total_samples / 22050
             rtf = inference_time / audio_duration_sec if audio_duration_sec > 0 else 0
             
             # Send completion marker
@@ -604,7 +686,10 @@ async def websocket_speech_stream(websocket: WebSocket):
                 "duration_sec": round(audio_duration_sec, 2),
                 "inference_time_sec": round(inference_time, 2),
                 "rtf": round(rtf, 2),
-                "first_chunk_latency": round(first_chunk_time, 3) if first_chunk_time else None
+                "first_chunk_latency": round(first_chunk_time, 3) if first_chunk_time else None,
+                "overlap_samples": overlap_samples,
+                "sample_rate": sample_rate,
+                "message": f"WebSocket streaming complete. Crossfade applied to chunk boundaries ({overlap_samples} samples)."
             })
             
             # Update metrics and cleanup
