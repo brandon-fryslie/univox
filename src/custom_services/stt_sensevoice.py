@@ -16,6 +16,10 @@ from pipecat.frames.frames import (
 )
 from ..utils import log_print, get_timestamp, INFO, DEBUG, WARNING, ERROR, SUCCESS
 
+# Load STT settings from environment
+STT_SPEECH_THRESHOLD = float(os.getenv("STT_SPEECH_THRESHOLD", "2000.0"))
+STT_SILENCE_LIMIT = int(os.getenv("STT_SILENCE_LIMIT", "20"))
+
 # Custom frame for conversation reset
 class ConversationResetFrame(Frame):
     """Frame to signal a conversation reset (e.g., when PTT button is pressed)."""
@@ -33,8 +37,8 @@ class SenseVoiceSTTService(FrameProcessor):
         self.audio_buffer = bytearray()
         self.is_speaking = False
         self.silence_frames = 0
-        self.SPEECH_THRESHOLD = 2000.0 
-        self.SILENCE_LIMIT = 20
+        self.SPEECH_THRESHOLD = STT_SPEECH_THRESHOLD 
+        self.SILENCE_LIMIT = STT_SILENCE_LIMIT
         
         # Shared speaking state for VAD suppression (in-memory lock)
         # This allows TTS to signal STT not to process microphone input

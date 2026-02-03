@@ -46,6 +46,18 @@ ENABLE_DIRECT_STREAMING = os.getenv("TTS_DIRECT_STREAMING", "true").lower() == "
 # Pre-allocated audio buffer size to reduce memory allocations
 AUDIO_BUFFER_SIZE = int(os.getenv("TTS_AUDIO_BUFFER_SIZE", "65536"))  # 64KB pre-allocated buffer
 
+# Thread pool settings
+TTS_PLAYBACK_WORKERS = int(os.getenv("TTS_PLAYBACK_WORKERS", "2"))
+TTS_CHUNK_WORKERS = int(os.getenv("TTS_CHUNK_WORKERS", "1"))
+
+# Connection pool settings
+TTS_CONNECTION_LIMIT_PER_HOST = int(os.getenv("TTS_CONNECTION_LIMIT_PER_HOST", "5"))
+TTS_DRAIN_TIMEOUT = float(os.getenv("TTS_DRAIN_TIMEOUT", "0.5"))
+
+# Resilience settings
+TTS_MAX_FAILURES = int(os.getenv("TTS_MAX_FAILURES", "3"))
+TTS_CIRCUIT_TIMEOUT = float(os.getenv("TTS_CIRCUIT_TIMEOUT", "30"))
+
 
 class SentenceBoundary(Enum):
     """Types of sentence/idea boundaries in natural language."""
@@ -295,7 +307,7 @@ class DirectAudioPlayer:
         
         # Create thread pool for audio playback
         from concurrent.futures import ThreadPoolExecutor
-        self._playback_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="audio_playback")
+        self._playback_executor = ThreadPoolExecutor(max_workers=TTS_PLAYBACK_WORKERS, thread_name_prefix="audio_playback")
         
         # Check sounddevice availability (run in executor to avoid blocking)
         await self._check_sounddevice()
@@ -347,7 +359,7 @@ class DirectAudioPlayer:
                 else:
                     # Fallback: create executor if not available
                     from concurrent.futures import ThreadPoolExecutor
-                    with ThreadPoolExecutor(max_workers=1) as executor:
+                    with ThreadPoolExecutor(max_workers=TTS_CHUNK_WORKERS) as executor:
                         loop = asyncio.get_event_loop()
                         await loop.run_in_executor(
                             executor,
@@ -410,10 +422,10 @@ class CosyVoiceTTSService(FrameProcessor):
         
         # Add circuit breaker for resilience
         self._failure_count = 0
-        self._max_failures = 3
+        self._max_failures = TTS_MAX_FAILURES
         self._circuit_open = False
         self._last_failure_time = 0
-        self._circuit_timeout = 30  # 30 seconds
+        self._circuit_timeout = TTS_CIRCUIT_TIMEOUT  # seconds
         
         # Add bulkhead for resource isolation
         self._semaphore = asyncio.Semaphore(3)  # Limit concurrent TTS requests
@@ -431,7 +443,7 @@ class CosyVoiceTTSService(FrameProcessor):
         # Create session with connection pooling for better performance
         connector = aiohttp.TCPConnector(
             limit=10,  # Connection pool size
-            limit_per_host=5,
+            limit_per_host=TTS_CONNECTION_LIMIT_PER_HOST,
             enable_cleanup_closed=True,
             force_close=False,
         )
@@ -779,7 +791,7 @@ class CosyVoiceTTSService(FrameProcessor):
                                     # Try to receive any remaining audio with short timeout
                                     try:
                                         while True:
-                                            extra = await asyncio.wait_for(websocket.recv(), timeout=0.5)
+                                            extra = await asyncio.wait_for(websocket.recv(), timeout=TTS_DRAIN_TIMEOUT)
                                             if isinstance(extra, (bytes, bytearray)):
                                                 log_print(f"🔊 Received extra audio: {len(extra)} bytes", DEBUG)
                                                 final_audio_buffer.extend(extra)
