@@ -8,6 +8,7 @@ import select
 import numpy as np
 import websockets
 import json
+from typing import Optional
 from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.frames.frames import (
     TranscriptionFrame, ErrorFrame, AudioRawFrame, StartFrame, Frame,
@@ -22,7 +23,7 @@ class ConversationResetFrame(Frame):
 
 
 class SenseVoiceSTTService(FrameProcessor):
-    def __init__(self, **kwargs):
+    def __init__(self, speaking_state: Optional[dict] = None, **kwargs):
         super().__init__(**kwargs)
         
         self.ws_url = "ws://localhost:9000/v1/audio/transcriptions/ws"
@@ -35,9 +36,10 @@ class SenseVoiceSTTService(FrameProcessor):
         self.SPEECH_THRESHOLD = 2000.0 
         self.SILENCE_LIMIT = 20
         
-        # Cleanup lock
-        if os.path.exists("speaking.lock"):
-            os.remove("speaking.lock")
+        # Shared speaking state for VAD suppression (in-memory lock)
+        # This allows TTS to signal STT not to process microphone input
+        self._speaking_state = speaking_state if speaking_state is not None else {}
+        self._speaking_lock = asyncio.Lock() if speaking_state is not None else None
         
         # PTT State
         self.ptt_enabled = os.getenv("PUSH_TO_TALK", "false").lower() == "true"
@@ -98,7 +100,9 @@ class SenseVoiceSTTService(FrameProcessor):
             return
 
         if isinstance(frame, AudioRawFrame):
-            if os.path.exists("speaking.lock"): return 
+            # Check if TTS is speaking (VAD suppression via shared in-memory state)
+            if self._speaking_state.get("is_speaking", False):
+                return 
             
             # Check flush
             if self.flush_requested:

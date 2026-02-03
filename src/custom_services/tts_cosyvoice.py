@@ -376,7 +376,12 @@ class DirectAudioPlayer:
 
 
 class CosyVoiceTTSService(FrameProcessor):
-    def __init__(self, api_url="http://localhost:9001/v1/audio/speech", **kwargs):
+    def __init__(
+        self, 
+        api_url="http://localhost:9001/v1/audio/speech", 
+        speaking_state: Optional[dict] = None,
+        **kwargs
+    ):
         super().__init__(**kwargs)
         
         self.api_url = api_url
@@ -416,6 +421,11 @@ class CosyVoiceTTSService(FrameProcessor):
         # Add streaming support
         self._streaming_enabled = True
         self._streaming_queue = asyncio.Queue()
+        
+        # Shared speaking state for VAD suppression (in-memory lock)
+        # This allows TTS to signal STT not to process microphone input
+        self._speaking_state = speaking_state if speaking_state is not None else {}
+        self._speaking_lock = asyncio.Lock()
         
     async def start(self, frame: StartFrame):
         # Create session with connection pooling for better performance
@@ -598,15 +608,19 @@ class CosyVoiceTTSService(FrameProcessor):
             log_print(f"🔊 Sending to {url_to_use}: '{text[:80]}...' " if len(text) > 200 else f"🔊 Sending to {url_to_use}: '{text}'", INFO)
             await self.push_frame(TTSStartedFrame(), direction)
             
+            # Set speaking state (tells STT to suppress VAD)
+            async with self._speaking_lock:
+                self._speaking_state["is_speaking"] = True
+            
             try:
                 # Use WebSocket streaming if enabled, otherwise fall back to HTTP POST
                 log_print(f"🔌 TTS_USE_WEBSOCKET={TTS_USE_WEBSOCKET}", INFO)
                 if TTS_USE_WEBSOCKET:
                     await self._generate_audio_websocket(text, direction)
-                    log_print(f"🔌 Received audio from WEBSOCKET", INFO)
+                    log_print(f"🔌 Received audio from WEBSOCKET", DEBUG)
                 else:
                     await self._generate_audio_http(text, direction)
-                    log_print(f"🔌 Received audio from HTTP", INFO)
+                    log_print(f"🔌 Received audio from HTTP", DEBUG)
                 
                 # Reset failure count on success
                 self._failure_count = 0
@@ -621,7 +635,15 @@ class CosyVoiceTTSService(FrameProcessor):
                     self._last_failure_time = time.time()
                     log_print(f"⚠️  Circuit breaker OPENED after {self._failure_count} failures", WARNING)
             
+            # Clear speaking state (allows STT to resume VAD)
+            async with self._speaking_lock:
+                self._speaking_state["is_speaking"] = False
+            
             await self.push_frame(TTSStoppedFrame(), direction)
+    
+    def is_speaking(self) -> bool:
+        """Check if TTS is currently speaking (for VAD suppression)."""
+        return self._speaking_state.get("is_speaking", False)
     
     async def _generate_audio_http(self, text: str, direction):
         """Generate audio using HTTP POST with streaming support."""
@@ -931,14 +953,10 @@ class CosyVoiceTTSService(FrameProcessor):
         self._buffer_manager.reset()
         log_print("🔄 TTS: Buffer manager reset", INFO)
         
-        # Ensure lock file is cleaned up
-        lock_file = "speaking.lock"
-        if os.path.exists(lock_file):
-            try:
-                os.remove(lock_file)
-                log_print("🔄 TTS: Cleaned up speaking.lock", INFO)
-            except Exception as e:
-                log_print(f"⚠️  TTS: Failed to cleanup speaking.lock: {e}", WARNING)
+        # Clear speaking state (allows STT to resume VAD)
+        async with self._speaking_lock:
+            self._speaking_state["is_speaking"] = False
+        log_print("🔄 TTS: Speaking state cleared", INFO)
         
         # Clear streaming queue
         while not self._streaming_queue.empty():

@@ -59,6 +59,10 @@ async def main():
         )
     )
 
+    # Create shared speaking state for VAD suppression (in-memory lock)
+    # This allows TTS to signal STT not to process microphone input
+    speaking_state = {}
+    
     # --- DYNAMIC TTS SELECTOR ---
     engine_name = os.getenv("TTS_ENGINE", "cosyvoice").lower()
     
@@ -74,10 +78,10 @@ async def main():
     print(f"\n🎛️  Selected Engine: {engine_name.upper()}")
     print(f"🔌 Connecting to Port: {tts_port} ({tts_url})")
 
-    stt = SenseVoiceSTTService()
+    stt = SenseVoiceSTTService(speaking_state=speaking_state)
     
-    # CHANGED: Pass the dynamic URL here
-    tts = CosyVoiceTTSService(api_url=tts_url)
+    # CHANGED: Pass the dynamic URL and shared speaking state here
+    tts = CosyVoiceTTSService(api_url=tts_url, speaking_state=speaking_state)
 
     llm_url = os.getenv("LLM_SERVER_URL", "http://127.0.0.1:8888/v1")
     llm_model = os.getenv("LLM_MODEL_NAME", "qwen")
