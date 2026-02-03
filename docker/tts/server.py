@@ -114,34 +114,68 @@ class ModelManager:
 
 model_manager = ModelManager()
 
+# Cache the zero-shot prompt wav path to avoid repeated file system lookups
+_ZERO_SHOT_PROMPT_WAV = None
+_CROSS_LINGUAL_PROMPT_WAV = None
+
+def get_zero_shot_prompt_wav() -> str:
+    """Get zero-shot prompt wav path from local app directory."""
+    global _ZERO_SHOT_PROMPT_WAV
+    if _ZERO_SHOT_PROMPT_WAV is None:
+        # Check local directory first (files copied by Dockerfile)
+        local_path = os.path.join(os.path.dirname(__file__), 'zero_shot_prompt.wav')
+        if os.path.exists(local_path):
+            # Validate audio duration (must be <= 30 seconds)
+            try:
+                import torchaudio
+                info = torchaudio.info(local_path)
+                duration = info.num_frames / info.sample_rate
+                if duration > 30:
+                    print(f"⚠️  zero_shot_prompt.wav is {duration:.1f}s (max 30s), will use SFT mode", flush=True)
+                    _ZERO_SHOT_PROMPT_WAV = ""  # Empty string signals too long
+                    return _ZERO_SHOT_PROMPT_WAV
+            except Exception:
+                pass
+            _ZERO_SHOT_PROMPT_WAV = local_path
+        else:
+            # Fallback to cosyvoice package location
+            import cosyvoice
+            asset_dir = os.path.join(os.path.dirname(cosyvoice.__file__), 'cli', 'asset')
+            _ZERO_SHOT_PROMPT_WAV = os.path.join(asset_dir, 'zero_shot_prompt.wav')
+    return _ZERO_SHOT_PROMPT_WAV
+
+def get_cross_lingual_prompt_wav() -> str:
+    """Get cross-lingual prompt wav path from local app directory."""
+    global _CROSS_LINGUAL_PROMPT_WAV
+    if _CROSS_LINGUAL_PROMPT_WAV is None:
+        # Check local directory first (files copied by Dockerfile)
+        local_path = os.path.join(os.path.dirname(__file__), 'cross_lingual_prompt.wav')
+        if os.path.exists(local_path):
+            # Validate audio duration (must be <= 30 seconds)
+            try:
+                import torchaudio
+                info = torchaudio.info(local_path)
+                duration = info.num_frames / info.sample_rate
+                if duration > 30:
+                    print(f"⚠️  cross_lingual_prompt.wav is {duration:.1f}s (max 30s), falling back to SFT mode", flush=True)
+                    _CROSS_LINGUAL_PROMPT_WAV = ""  # Empty string signals too long
+                    return _CROSS_LINGUAL_PROMPT_WAV
+            except Exception:
+                pass
+            _CROSS_LINGUAL_PROMPT_WAV = local_path
+        else:
+            # Fallback to zero_shot_prompt_wav
+            _CROSS_LINGUAL_PROMPT_WAV = get_zero_shot_prompt_wav()
+    return _CROSS_LINGUAL_PROMPT_WAV
+
+def get_zero_shot_prompt_wav_cached() -> str:
+    """Get cached zero-shot prompt wav path."""
+    return get_zero_shot_prompt_wav()
+
 # CosyVoice speaker IDs - English Female is default
 # These match the speakers in spk2info.pt
 AVAILABLE_SPEAKERS = ['英文女', '英文男', '中文女', '中文男', '日语女', '日语男', '粤语女', '韩语女']
 DEFAULT_SPEAKER = '英文女'  # English Female as default
-
-def get_zero_shot_prompt_wav() -> str:
-    """Discover zero_shot_prompt.wav path (handles CosyVoice install variations)"""
-    import cosyvoice  # type: ignore
-    import os
-    
-    # Standard location after our Dockerfile fix
-    asset_dir = os.path.join(os.path.dirname(cosyvoice.__file__), 'cli', 'asset')
-    prompt_path = os.path.join(asset_dir, 'zero_shot_prompt.wav')
-    
-    if os.path.exists(prompt_path):
-        return prompt_path
-    
-    # Fallback: search site-packages for asset directory
-    import site
-    for site_pkg in site.getsitepackages():
-        fallback = os.path.join(site_pkg, 'cosyvoice', 'cli', 'asset', 'zero_shot_prompt.wav')
-        if os.path.exists(fallback):
-            return fallback
-    
-    raise FileNotFoundError(
-        "zero_shot_prompt.wav not found. Expected at: " + prompt_path +
-        "\nDid you copy assets in Dockerfile? (cp -r /tmp/cosyvoice/asset .../cosyvoice/cli/)"
-    )
     
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 🌐 LIFESPAN: Model initialization (MUST be defined BEFORE app)
@@ -196,6 +230,22 @@ async def lifespan(app: FastAPI):
             print(f"✅ CosyVoice3 LOADED | Speakers (detected): {detected}")
         else:
             print(f"⚠️  Speaker list empty (normal for CosyVoice3-0.5B) | Using hardcoded: {AVAILABLE_SPEAKERS}")
+        
+        # 🚀 Warmup inference to reduce first-request latency
+        print("🔄 Running model warmup...", flush=True)
+        warmup_text = "Hello, this is a test."
+        warmup_start = time.time()
+        try:
+            # Run a warmup inference to JIT compile and warm up the model
+            warmup_output = model_manager.model.inference_sft(warmup_text, DEFAULT_SPEAKER, stream=True)
+            warmup_chunks = 0
+            for item in warmup_output:
+                if "tts_speech" in item:
+                    warmup_chunks += 1
+            warmup_time = time.time() - warmup_start
+            print(f"✅ Warmup complete ({warmup_chunks} chunks, {warmup_time:.2f}s)", flush=True)
+        except Exception as e:
+            print(f"⚠️  Warmup warning: {e}", flush=True)
         
         print(f"{'═'*70}\n", flush=True)
     except Exception as e:
@@ -353,8 +403,20 @@ async def generate_speech(request: TTSRequest):
                     output = model_manager.model.inference_zero_shot(request.text, prompt_text, prompt_wav, stream=True)
             
             elif optimal_mode == "cross_lingual":
-                prompt_wav = request.prompt_wav or get_zero_shot_prompt_wav()
-                output = model_manager.model.inference_cross_lingual(request.text, prompt_wav, stream=True)
+                prompt_wav = request.prompt_wav or get_cross_lingual_prompt_wav()
+                if not prompt_wav:
+                    # Prompt too long or missing, fallback to SFT
+                    print("⚠️  Using SFT mode (prompt missing or invalid)", flush=True)
+                    output = model_manager.model.inference_sft(request.text, DEFAULT_SPEAKER, stream=True)
+                else:
+                    try:
+                        output = model_manager.model.inference_cross_lingual(request.text, prompt_wav, stream=True)
+                    except AssertionError as e:
+                        if "30s" in str(e):
+                            print(f"⚠️  Prompt audio > 30s, falling back to SFT mode", flush=True)
+                            output = model_manager.model.inference_sft(request.text, DEFAULT_SPEAKER, stream=True)
+                        else:
+                            raise
             
             else:  # instruct mode fallback
                 output = model_manager.model.inference_sft(request.text, DEFAULT_SPEAKER, stream=True)
@@ -472,13 +534,20 @@ async def websocket_speech_stream(websocket: WebSocket):
             
             # Select optimal mode based on text length
             mode = _select_optimal_mode(text, "cross_lingual")
-            prompt_wav = get_zero_shot_prompt_wav()
+            prompt_wav = get_cross_lingual_prompt_wav()
             
             # Generate audio with streaming - yield chunks as they're produced
-            if mode == "sft":
+            if mode == "sft" or not prompt_wav:
                 output = model_manager.model.inference_sft(text, DEFAULT_SPEAKER, stream=True)
             else:
-                output = model_manager.model.inference_cross_lingual(text, prompt_wav, stream=True)
+                try:
+                    output = model_manager.model.inference_cross_lingual(text, prompt_wav, stream=True)
+                except AssertionError as e:
+                    if "30s" in str(e):
+                        print(f"⚠️  WebSocket: Prompt audio > 30s, falling back to SFT mode", flush=True)
+                        output = model_manager.model.inference_sft(text, DEFAULT_SPEAKER, stream=True)
+                    else:
+                        raise
             
             chunk_index = 0
             total_samples = 0
@@ -565,11 +634,51 @@ if __name__ == "__main__":
     print(f"   Workers:       {workers}", flush=True)
     
     import uvicorn
-    uvicorn.run(
+    from datetime import datetime
+    
+    # Custom log format with timestamp
+    class TimestampFormatter(logging.Formatter):
+        def format(self, record):
+            record.asctime = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            return super().format(record)
+    
+    # Configure uvicorn logger with timestamps
+    uvicorn_config = uvicorn.Config(
         app,
         host="0.0.0.0",
         port=port,
         log_level="info",
         workers=workers,
-        timeout_keep_alive=30
+        timeout_keep_alive=30,
+        log_config={
+            "version": 1,
+            "disable_existing_loggers": False,
+            "formatters": {
+                "timestamped": {
+                    "()": TimestampFormatter,
+                    "format": "%(asctime)s - %(levelname)s - %(message)s"
+                }
+            },
+            "handlers": {
+                "default": {
+                    "formatter": "timestamped",
+                    "class": "logging.StreamHandler",
+                    "stream": "ext://sys.stdout"
+                }
+            },
+            "loggers": {
+                "uvicorn": {
+                    "handlers": ["default"],
+                    "level": "INFO"
+                },
+                "uvicorn.access": {
+                    "handlers": ["default"],
+                    "level": "INFO",
+                    "propagate": False
+                }
+            }
+        }
     )
+    
+    server = uvicorn.Server(uvicorn_config)
+    server.run()

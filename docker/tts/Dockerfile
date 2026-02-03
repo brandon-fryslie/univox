@@ -100,6 +100,10 @@ RUN git clone --branch main https://github.com/FunAudioLLM/CosyVoice.git /tmp/co
 COPY --chown=appuser:appuser server.py ./
 COPY --chown=appuser:appuser create_spk2info.py ./
 
+# Copy custom prompt WAV files for cross-lingual and zero-shot inference
+COPY --chown=appuser:appuser cross_lingual_prompt.wav ./
+COPY --chown=appuser:appuser zero_shot_prompt.wav ./
+
 HEALTHCHECK --interval=30s --timeout=15s --start-period=60s --retries=3 \
     CMD . /home/appuser/venv/bin/activate && python -c "import torch; exit(0 if torch.cuda.is_available() else 1)"
 

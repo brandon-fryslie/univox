@@ -52,7 +52,7 @@ async def main():
     
     transport = LocalAudioTransport(
         params=LocalAudioTransportParams(
-            audio_out_enabled=False, 
+            audio_out_enabled=True,  # Enable audio output
             audio_in_enabled=True, 
             audio_in_sample_rate=16000, 
             audio_in_channels=1,

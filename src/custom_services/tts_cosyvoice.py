@@ -6,6 +6,7 @@ import json
 import re
 import time
 import hashlib
+import wave
 import numpy as np
 import threading
 from dataclasses import dataclass, field
@@ -27,6 +28,9 @@ TTS_TIMEOUT = int(os.getenv("TTS_TIMEOUT", "30"))
 
 # Enable WebSocket streaming for TTS (set to false to use HTTP POST)
 TTS_USE_WEBSOCKET = os.getenv("TTS_USE_WEBSOCKET", "true").lower() == "true"
+
+# Debug: Write received audio to file for debugging
+TTS_DEBUG_WRITE_AUDIO = os.getenv("TTS_DEBUG_WRITE_AUDIO", "false").lower() == "true"
 
 # Optimized buffer settings for better responsiveness
 MAX_BUFFER_SIZE = int(os.getenv("TTS_MAX_BUFFER_SIZE", "150"))  # Further reduced for faster response
@@ -332,6 +336,7 @@ class DirectAudioPlayer:
         if self._sounddevice_available or (self._sounddevice_available is None and ENABLE_DIRECT_STREAMING):
             try:
                 import sounddevice as sd
+                log_print(f"🔊 Playing audio: {len(audio_data)} samples at {sample_rate}Hz", DEBUG)
                 # Always use executor for non-blocking playback (never block event loop)
                 if self._playback_executor:
                     loop = asyncio.get_event_loop()
@@ -566,6 +571,7 @@ class CosyVoiceTTSService(FrameProcessor):
         return True
     
     async def _generate_audio(self, text: str, direction):
+        log_print(f"🎵 _generate_audio called with text: {text[:200]}...", INFO)
         # Check circuit breaker
         if self._circuit_open:
             current_time = time.time()
@@ -588,15 +594,19 @@ class CosyVoiceTTSService(FrameProcessor):
                 log_print(f"⏭️  Skipping invalid/short text for TTS: '{text[:30]}...' " if len(text) > 30 else f"⏭️  Skipping invalid/short text for TTS: '{text}'", INFO)
                 return
             
-            log_print(f"🔊 Sending to {self.api_url}: '{text[:80]}...' " if len(text) > 200 else f"🔊 Sending to {self.api_url}: '{text}'", INFO)
+            url_to_use = self.api_url.replace("/v1/audio/speech", "/v1/audio/speech/stream") if TTS_USE_WEBSOCKET else self.api_url
+            log_print(f"🔊 Sending to {url_to_use}: '{text[:80]}...' " if len(text) > 200 else f"🔊 Sending to {url_to_use}: '{text}'", INFO)
             await self.push_frame(TTSStartedFrame(), direction)
             
             try:
                 # Use WebSocket streaming if enabled, otherwise fall back to HTTP POST
+                log_print(f"🔌 TTS_USE_WEBSOCKET={TTS_USE_WEBSOCKET}", INFO)
                 if TTS_USE_WEBSOCKET:
                     await self._generate_audio_websocket(text, direction)
+                    log_print(f"🔌 Received audio from WEBSOCKET", INFO)
                 else:
                     await self._generate_audio_http(text, direction)
+                    log_print(f"🔌 Received audio from HTTP", INFO)
                 
                 # Reset failure count on success
                 self._failure_count = 0
@@ -656,6 +666,7 @@ class CosyVoiceTTSService(FrameProcessor):
                                 if len(audio_data_bytes) >= 4096:
                                     audio_data = np.frombuffer(audio_data_bytes, dtype=np.int16)
                                     if len(audio_data) > 0:
+                                        log_print(f"🔊 Playing audio: {len(audio_data)} samples", DEBUG)
                                         await self._audio_player.play_audio(audio_data, 22050)
                                         audio_buffer = bytearray()  # Clear buffer after playing
                             else:
@@ -663,6 +674,7 @@ class CosyVoiceTTSService(FrameProcessor):
                                 if len(audio_buffer) >= 4096:
                                     audio_data = np.frombuffer(audio_buffer, dtype=np.int16)
                                     if len(audio_data) > 0:
+                                        log_print(f"🔊 Playing audio: {len(audio_data)} samples", DEBUG)
                                         await self._audio_player.play_audio(audio_data, 22050)
                                         audio_buffer = bytearray()
                         
@@ -670,6 +682,7 @@ class CosyVoiceTTSService(FrameProcessor):
                         elif header_parsed and len(audio_buffer) >= 4096:
                             audio_data = np.frombuffer(audio_buffer, dtype=np.int16)
                             if len(audio_data) > 0:
+                                log_print(f"🔊 Playing audio: {len(audio_data)} samples", DEBUG)
                                 await self._audio_player.play_audio(audio_data, 22050)
                                 audio_buffer = bytearray()  # Clear buffer after playing
                 
@@ -681,6 +694,7 @@ class CosyVoiceTTSService(FrameProcessor):
                         audio_data = np.frombuffer(audio_buffer, dtype=np.int16)
                     
                     if len(audio_data) > 0:
+                        log_print(f"🔊 Playing audio: {len(audio_data)} samples", DEBUG)
                         await self._audio_player.play_audio(audio_data, 22050)
                 
                 if self.is_f5:
@@ -688,6 +702,10 @@ class CosyVoiceTTSService(FrameProcessor):
         
         except asyncio.TimeoutError:
             log_print(f"❌ TTS Timeout: Server took longer than {timeout_seconds}s.", ERROR)
+        except websockets.exceptions.ConnectionClosedError as e:
+            # WebSocket closed without proper close frame - this is common with TTS servers
+            # Audio was likely received successfully, just a clean shutdown issue
+            log_print(f"⚠️  WebSocket closed without close frame (code={e.code}): {e.reason}", WARNING)
         except Exception as e:
             log_print(f"❌ TTS Client Error: {e}", ERROR)
     
@@ -706,76 +724,170 @@ class CosyVoiceTTSService(FrameProcessor):
             async with websockets.connect(
                 ws_url, 
                 ping_timeout=timeout_seconds,
-                ping_interval=20,
+                ping_interval=None,  # Disable keepalive pings (CosyVoice doesn't respond to them)
                 compression=None  # Disable compression for speed
             ) as websocket:
                 await websocket.send(json.dumps({"text": text}))
                 
                 # Process chunks as they arrive for real-time playback
+                recv_timeout = timeout_seconds  # Use full TTS timeout for recv
+                consecutive_timeouts = 0
+                max_consecutive_timeouts = 3  # Exit after 3 consecutive timeouts (90s for CosyVoice)
+                
                 while True:
                     try:
-                        message = await asyncio.wait_for(websocket.recv(), timeout=10)
+                        message = await asyncio.wait_for(websocket.recv(), timeout=recv_timeout)
+                        consecutive_timeouts = 0  # Reset on successful message
+                        recv_timeout = 10  # Go back to faster polling after first message
                         
+                        log_print(f"🔊 WebSocket message type: {type(message).__name__}, size: {len(message) if isinstance(message, (bytes, str)) else 'N/A'}", DEBUG)
+                        
+                        # Handle string messages (JSON control messages)
                         if isinstance(message, str):
-                            data = json.loads(message)
-                            if data.get("done"):
-                                # Play any remaining audio in buffer
-                                if len(audio_buffer) > wav_header_size:
-                                    remaining_audio = audio_buffer[wav_header_size:] if not header_parsed else audio_buffer
-                                    if len(remaining_audio) >= 2048:  # Minimum chunk size to play
-                                        audio_data = np.frombuffer(remaining_audio, dtype=np.int16)
+                            try:
+                                data = json.loads(message)
+                                log_print(f"🔊 WebSocket JSON message: {data}", DEBUG)
+                                
+                                if data.get("done"):
+                                    log_print(f"🔊 'done' received, checking for remaining audio...", DEBUG)
+                                    # Don't break immediately - drain any remaining messages first
+                                    # The server sends audio before 'done', but websockets may buffer
+                                    final_audio_buffer = audio_buffer.copy()
+                                    
+                                    # Try to receive any remaining audio with short timeout
+                                    try:
+                                        while True:
+                                            extra = await asyncio.wait_for(websocket.recv(), timeout=0.5)
+                                            if isinstance(extra, (bytes, bytearray)):
+                                                log_print(f"🔊 Received extra audio: {len(extra)} bytes", DEBUG)
+                                                final_audio_buffer.extend(extra)
+                                            else:
+                                                log_print(f"🔊 Extra message type: {type(extra).__name__}", DEBUG)
+                                    except asyncio.TimeoutError:
+                                        log_print(f"🔊 No more audio messages, final buffer: {len(final_audio_buffer)} bytes", DEBUG)
+                                    
+                                    # Play all accumulated audio
+                                    audio_buffer = final_audio_buffer
+                                    if len(audio_buffer) > 0:
+                                        if not header_parsed and len(audio_buffer) >= wav_header_size and audio_buffer[:4] == b'RIFF':
+                                            header_parsed = True
+                                            audio_data_bytes = audio_buffer[wav_header_size:]
+                                        elif not header_parsed:
+                                            audio_data_bytes = audio_buffer
+                                        else:
+                                            audio_data_bytes = audio_buffer
+                                        
+                                        audio_data = np.frombuffer(audio_data_bytes, dtype=np.int16)
                                         if len(audio_data) > 0:
+                                            # Write audio to file for debugging (if enabled)
+                                            if TTS_DEBUG_WRITE_AUDIO:
+                                                debug_wav_path = f"tts_debug_{int(time.time())}.wav"
+                                                try:
+                                                    with wave.open(debug_wav_path, 'wb') as wav_file:
+                                                        wav_file.setnchannels(1)
+                                                        wav_file.setsampwidth(2)
+                                                        wav_file.setframerate(22050)
+                                                        wav_file.writeframes(audio_data.tobytes())
+                                                    log_print(f"🔊 Debug audio written to {debug_wav_path} ({len(audio_data)} samples, {len(audio_data)/22050:.2f}s)", DEBUG)
+                                                except Exception as e:
+                                                    log_print(f"⚠️  Failed to write debug audio: {e}", WARNING)
+                                            
+                                            log_print(f"🔊 Playing accumulated audio: {len(audio_data)} samples @ 22050Hz ({len(audio_data)/22050:.2f}s)", DEBUG)
                                             await self._audio_player.play_audio(audio_data, 22050)
-                                break
-                            elif data.get("error"):
-                                log_print(f"❌ WebSocket Error: {data['error']}", ERROR)
-                                return
+                                        else:
+                                            log_print(f"🔊 No audio data to play", WARNING)
+                                    else:
+                                        log_print(f"🔊 Buffer is empty - audio was not received!", WARNING)
+                                    break
+                                elif data.get("error"):
+                                    log_print(f"❌ WebSocket Error: {data['error']}", ERROR)
+                                    return
+                            except json.JSONDecodeError:
+                                log_print(f"⚠️  Failed to parse JSON message: {message[:100]}", WARNING)
                         else:
-                            # Accumulate audio data
+                            # Binary audio data
                             audio_buffer.extend(message)
+                            log_print(f"🔊 Received audio chunk: {len(message)} bytes, buffer: {len(audio_buffer)} bytes", DEBUG)
                             
                             # Parse WAV header from first chunk
                             if not header_parsed and len(audio_buffer) >= wav_header_size:
-                                if audio_buffer[:4] == b'RIFF':
+                                # Check if it's a WAV file (RIFF header) or raw audio
+                                if len(audio_buffer) >= 4 and audio_buffer[:4] == b'RIFF':
                                     header_parsed = True
+                                    log_print(f"🔊 WAV header detected (RIFF), extracting audio data", DEBUG)
                                     # Extract audio data after header
                                     audio_data_bytes = audio_buffer[wav_header_size:]
+                                    log_print(f"🔊 Audio data size: {len(audio_data_bytes)} bytes", DEBUG)
                                     
                                     # Play first chunk immediately if we have enough data
-                                    if len(audio_data_bytes) >= 4096:  # Playable chunk size
+                                    # Increased buffer for smoother audio (32KB instead of 4KB)
+                                    if len(audio_data_bytes) >= 32768:  # 32KB for smoother playback
                                         audio_data = np.frombuffer(audio_data_bytes, dtype=np.int16)
-                                        if len(audio_data) > 0:
-                                            await self._audio_player.play_audio(audio_data, 22050)
-                                            first_chunk_played = True
-                                            audio_buffer = bytearray()  # Clear buffer after playing
+                                        log_print(f"🔊 Playing first chunk: {len(audio_data)} samples @ 22050Hz", DEBUG)
+                                        await self._audio_player.play_audio(audio_data, 22050)
+                                        first_chunk_played = True
+                                        audio_buffer = bytearray()  # Clear buffer after playing
                                 else:
-                                    # Raw audio without WAV header
-                                    if len(audio_buffer) >= 4096:
+                                    # Raw audio without WAV header (F5-TTS sends raw PCM)
+                                    header_parsed = True  # No header to skip
+                                    log_print(f"🔊 Raw PCM audio detected (no WAV header)", DEBUG)
+                                    audio_data_bytes = audio_buffer
+                                    log_print(f"🔊 Audio data size: {len(audio_data_bytes)} bytes", DEBUG)
+                                    if len(audio_buffer) >= 32768:
                                         audio_data = np.frombuffer(audio_buffer, dtype=np.int16)
                                         if len(audio_data) > 0:
-                                            await self._audio_player.play_audio(audio_data, 22050)
-                                            first_chunk_played = True
-                                            audio_buffer = bytearray()
+                                            log_print(f"🔊 Playing audio: {len(audio_data)} samples", DEBUG)
+                                        await self._audio_player.play_audio(audio_data, 22050)
+                                        first_chunk_played = True
+                                        audio_buffer = bytearray()
                             
                             # For subsequent chunks, play when we have enough data
-                            elif header_parsed and len(audio_buffer) >= 4096:
+                            # Increased buffer for smoother audio
+                            elif header_parsed and len(audio_buffer) >= 32768:
                                 audio_data = np.frombuffer(audio_buffer, dtype=np.int16)
                                 if len(audio_data) > 0:
+                                    log_print(f"🔊 Playing audio: {len(audio_data)} samples", DEBUG)
                                     await self._audio_player.play_audio(audio_data, 22050)
                                     audio_buffer = bytearray()  # Clear buffer after playing
                             
                     except asyncio.TimeoutError:
-                        break
+                        consecutive_timeouts += 1
+                        log_print(f"⏳ Receive timeout #{consecutive_timeouts}/{max_consecutive_timeouts} (waiting for audio)", WARNING)
+                        if consecutive_timeouts >= max_consecutive_timeouts:
+                            log_print(f"❌ Too many timeouts, exiting", ERROR)
+                            break
+                        continue
                 
                 # Play any remaining audio in buffer
+                log_print(f"🔊 Final buffer check: {len(audio_buffer)} bytes, header_parsed={header_parsed}", DEBUG)
                 if len(audio_buffer) > 0:
                     audio_data = np.frombuffer(audio_buffer, dtype=np.int16)
                     if len(audio_data) > 0:
+                        # Write audio to file for debugging (if enabled)
+                        if TTS_DEBUG_WRITE_AUDIO:
+                            debug_wav_path = f"tts_debug_{int(time.time())}.wav"
+                            try:
+                                with wave.open(debug_wav_path, 'wb') as wav_file:
+                                    wav_file.setnchannels(1)
+                                    wav_file.setsampwidth(2)  # 2 bytes = 16-bit
+                                    wav_file.setframerate(22050)
+                                    wav_file.writeframes(audio_data.tobytes())
+                                log_print(f"🔊 Debug audio written to {debug_wav_path} ({len(audio_data)} samples, {len(audio_data)/22050:.2f}s)", DEBUG)
+                            except Exception as e:
+                                log_print(f"⚠️  Failed to write debug audio: {e}", WARNING)
+                        
+                        log_print(f"🔊 Playing final audio: {len(audio_data)} samples @ 22050Hz ({len(audio_data)/22050:.2f}s)", DEBUG)
                         await self._audio_player.play_audio(audio_data, 22050)
-                    
+                    else:
+                        log_print(f"🔊 No audio data in buffer to play", WARNING)
+                else:
+                    log_print(f"🔊 Buffer is empty - no audio received", WARNING)
+                     
         except (ConnectionRefusedError, OSError):
+            log_print(f"⚠️  WebSocket connection failed, falling back to HTTP", WARNING)
             await self._generate_audio_http(text, direction)
-        except Exception:
+        except Exception as e:
+            log_print(f"❌ WebSocket error: {e}", ERROR)
             await self._generate_audio_http(text, direction)
     
     async def _streaming_worker(self):
@@ -792,9 +904,10 @@ class CosyVoiceTTSService(FrameProcessor):
                     if len(audio_data) > 0:
                         # Play small chunks immediately for real-time feel
                         if len(audio_data) <= 4096:  # Small chunks
-                            await self._audio_player.play_audio(audio_data, 22000)
+                            log_print(f"🔊 Playing audio: {len(audio_data)} samples @ 22050Hz", DEBUG)
+                            await self._audio_player.play_audio(audio_data, 22050)
                 except Exception as e:
-                    log_print(f"⚠️  Streaming chunk error: {e}")
+                    log_print(f"⚠️  Streaming chunk error: {e}", WARNING)
                     
         except asyncio.CancelledError:
             return
