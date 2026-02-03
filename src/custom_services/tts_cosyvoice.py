@@ -811,6 +811,11 @@ class CosyVoiceTTSService(FrameProcessor):
                                         else:
                                             audio_data_bytes = audio_buffer
                                         
+                                        # Ensure buffer size is a multiple of 2 for int16
+                                        if len(audio_data_bytes) % 2 != 0:
+                                            log_print(f"⚠️  Buffer size {len(audio_data_bytes)} not aligned, trimming 1 byte", WARNING)
+                                            audio_data_bytes = audio_data_bytes[:-1]
+                                        
                                         audio_data = np.frombuffer(audio_data_bytes, dtype=np.int16)
                                         if len(audio_data) > 0:
                                             # Write audio to file for debugging (if enabled)
@@ -854,6 +859,11 @@ class CosyVoiceTTSService(FrameProcessor):
                                     audio_data_bytes = audio_buffer[wav_header_size:]
                                     log_print(f"🔊 Audio data size: {len(audio_data_bytes)} bytes", DEBUG)
                                     
+                                    # Ensure buffer size is a multiple of 2 for int16
+                                    if len(audio_data_bytes) % 2 != 0:
+                                        log_print(f"⚠️  Buffer size {len(audio_data_bytes)} not aligned, trimming 1 byte", WARNING)
+                                        audio_data_bytes = audio_data_bytes[:-1]
+                                    
                                     # Play first chunk immediately if we have enough data
                                     # Increased buffer for smoother audio (32KB instead of 4KB)
                                     if len(audio_data_bytes) >= 32768:  # 32KB for smoother playback
@@ -868,6 +878,11 @@ class CosyVoiceTTSService(FrameProcessor):
                                     log_print(f"🔊 Raw PCM audio detected (no WAV header)", DEBUG)
                                     audio_data_bytes = audio_buffer
                                     log_print(f"🔊 Audio data size: {len(audio_data_bytes)} bytes", DEBUG)
+                                    # Ensure buffer size is a multiple of 2 for int16
+                                    if len(audio_buffer) % 2 != 0:
+                                        log_print(f"⚠️  Buffer size {len(audio_buffer)} not aligned, trimming 1 byte", WARNING)
+                                        audio_buffer = audio_buffer[:-1]
+                                    
                                     if len(audio_buffer) >= 32768:
                                         audio_data = np.frombuffer(audio_buffer, dtype=np.int16)
                                         if len(audio_data) > 0:
@@ -879,6 +894,11 @@ class CosyVoiceTTSService(FrameProcessor):
                             # For subsequent chunks, play when we have enough data
                             # Increased buffer for smoother audio
                             elif header_parsed and len(audio_buffer) >= 32768:
+                                # Ensure buffer size is a multiple of 2 for int16
+                                if len(audio_buffer) % 2 != 0:
+                                    log_print(f"⚠️  Buffer size {len(audio_buffer)} not aligned, trimming 1 byte", WARNING)
+                                    audio_buffer = audio_buffer[:-1]
+                                
                                 audio_data = np.frombuffer(audio_buffer, dtype=np.int16)
                                 if len(audio_data) > 0:
                                     log_print(f"🔊 Playing audio: {len(audio_data)} samples", DEBUG)
@@ -896,6 +916,11 @@ class CosyVoiceTTSService(FrameProcessor):
                 # Play any remaining audio in buffer
                 log_print(f"🔊 Final buffer check: {len(audio_buffer)} bytes, header_parsed={header_parsed}", DEBUG)
                 if len(audio_buffer) > 0:
+                    # Ensure buffer size is a multiple of 2 for int16
+                    if len(audio_buffer) % 2 != 0:
+                        log_print(f"⚠️  Final buffer size {len(audio_buffer)} not aligned, trimming 1 byte", WARNING)
+                        audio_buffer = audio_buffer[:-1]
+                    
                     audio_data = np.frombuffer(audio_buffer, dtype=np.int16)
                     if len(audio_data) > 0:
                         # Write audio to file for debugging (if enabled)
