@@ -18,11 +18,11 @@ import itertools
 import re
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, WebSocket
-from typing import Optional
+from typing import Optional, List
 import logging
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-# 📝 LOGGING STRATEGY
+# 📝 LOGGING
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 logging.basicConfig(
@@ -69,18 +69,35 @@ try:
 except Exception: pass
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-# 🛠️ INTERNAL TOOLS (TEXT & AUDIO PROCESSING)
+# 🛠️ INTERNAL TOOLS
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+class RepetitionFilter:
+    """
+    Safety Rail: Detects if the model is generating the exact same audio repeatedly.
+    """
+    def __init__(self, history_size=10):
+        self.history: List[np.ndarray] = []
+        self.history_size = history_size
+        
+    def is_repeating(self, new_chunk: np.ndarray) -> bool:
+        # Compare new_chunk against the last N chunks
+        for old_chunk in self.history:
+            if len(new_chunk) != len(old_chunk): continue
+            
+            # Efficient check: if arrays are identical, we are looping
+            if np.array_equal(new_chunk, old_chunk):
+                return True
+                
+        self.history.append(new_chunk)
+        if len(self.history) > self.history_size:
+            self.history.pop(0)
+        return False
+
 def normalize_text(text: str) -> str:
-    """
-    Cleans text to prevent pronunciation errors.
-    1. Expands abbreviations (Mt. -> Mount).
-    2. Removes commas from numbers (20,310 -> 20310).
-    3. Converts decimals (1.38 -> 1 point 38).
-    """
+    """Cleans text for better pronunciation."""
     if not text: return ""
     
-    # 1. Abbreviations Dictionary
+    # 1. Expand Abbreviations
     replacements = {
         r"\bMt\.": "Mount",
         r"\bSt\.": "Saint",
@@ -102,11 +119,10 @@ def normalize_text(text: str) -> str:
     for pattern, replacement in replacements.items():
         cleaned = re.sub(pattern, replacement, cleaned, flags=re.IGNORECASE)
     
-    # 2. Fix Numbers (20,310 -> 20310) to prevent pauses
+    # 2. Fix Numbers (20,310 -> 20310) to remove pause
     cleaned = re.sub(r'(\d+),(?=\d{3})', r'\1', cleaned)
 
     # 3. Fix Decimals (1.38 -> 1 point 38)
-    # Finds digit-dot-digit and replaces dot with " point "
     cleaned = re.sub(r'(\d)\.(\d)', r'\1 point \2', cleaned)
     
     return cleaned
@@ -234,7 +250,7 @@ async def websocket_speech_stream(websocket: WebSocket):
             await websocket.close(code=1000)
             return
             
-        # NORMALIZE (Expand Abbv & Fix Numbers & Decimals)
+        # NORMALIZE
         text = normalize_text(raw_text)
         logger.info(f"📝 [{req_id}] Input: '{raw_text[:200]}...'")
         logger.info(f"🔍 [{req_id}] Norm:  '{text[:200]}...'")
@@ -272,6 +288,7 @@ async def websocket_speech_stream(websocket: WebSocket):
         # FILTERS
         has_speech_started = False
         SILENCE_THRESHOLD = 100 
+        rep_filter = RepetitionFilter(history_size=8) # Track last 8 chunks
         
         for item in output:
             if "tts_speech" in item:
@@ -289,11 +306,10 @@ async def websocket_speech_stream(websocket: WebSocket):
                     else:
                         has_speech_started = True
                 
-                # Filter 2: Prevent Loop at End
-                if all_audio_chunks and len(all_audio_chunks) > 0:
-                    if len(audio_np) == len(all_audio_chunks[-1]):
-                        if np.array_equal(audio_np, all_audio_chunks[-1]):
-                            break # Stop stream
+                # Filter 2: Loop Detection (Safety Rail)
+                if rep_filter.is_repeating(audio_np):
+                    logger.warning(f"⚠️ [{req_id}] Loop detected. Stopping stream.")
+                    break 
 
                 metrics["samples"] += len(audio_np)
                 metrics["chunks"] += 1
