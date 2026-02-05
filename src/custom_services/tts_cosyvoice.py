@@ -36,10 +36,7 @@ SAMPLE_RATE = 22050
 
 # Local logging helper with Milliseconds
 def _log(message: str, level=INFO):
-    """Logs with precise millisecond timestamps."""
     now = datetime.now().strftime("%H:%M:%S.%f")[:-3]
-    # We prefix our local timestamp to the standard log_print
-    # e.g. [14:20:15.123] [INFO] Message...
     print(f"[{now}] [{level}] {message}")
 
 class TextBufferManager:
@@ -153,10 +150,10 @@ class CosyVoiceTTSService(FrameProcessor):
     async def _stream_ws(self, text, direction):
         url = self.api_url.replace('http', 'ws').replace('/v1/audio/speech', '/v1/audio/speech/stream')
         jitter_buffer = bytearray()
+        full_session_audio = bytearray() if TTS_CLIENT_DEBUG_WRITE_AUDIO else None
+        
         is_buffering = True
         start_t = time.time()
-        
-        full_session_audio = bytearray() if TTS_CLIENT_DEBUG_WRITE_AUDIO else None
         
         _log(f"🔌 [TTS] Connecting WS...", DEBUG)
         

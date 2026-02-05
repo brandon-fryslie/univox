@@ -15,13 +15,14 @@ import numpy as np
 import uuid
 import gc
 import itertools
+import re
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, WebSocket
-from typing import Optional, Literal, Any
+from typing import Optional
 import logging
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-# 📝 LOGGING
+# 📝 LOGGING STRATEGY
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 logging.basicConfig(
@@ -68,15 +69,61 @@ try:
 except Exception: pass
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-# 🛠️ INTERNAL TOOLS
+# 🛠️ INTERNAL TOOLS (TEXT & AUDIO PROCESSING)
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+def normalize_text(text: str) -> str:
+    """
+    Cleans text to prevent pronunciation errors.
+    1. Expands abbreviations (Mt. -> Mount).
+    2. Removes commas from numbers (20,310 -> 20310).
+    """
+    if not text: return ""
+    
+    # 1. Abbreviations Dictionary
+    replacements = {
+        r"\bMt\.": "Mount",
+        r"\bSt\.": "Saint",
+        r"\bDr\.": "Doctor",
+        r"\bMr\.": "Mister",
+        r"\bMs\.": "Miss",
+        r"\bMrs\.": "Missus",
+        r"\bAve\.": "Avenue",
+        r"\bRd\.": "Road",
+        r"\bBlvd\.": "Boulevard",
+        r"\bApt\.": "Apartment",
+        r"\bNo\.": "Number",
+        r"\bvs\.": "versus",
+        r"\bft\.": "feet",
+        r"\bin\.": "inches"
+    }
+    
+    cleaned = text
+    for pattern, replacement in replacements.items():
+        cleaned = re.sub(pattern, replacement, cleaned, flags=re.IGNORECASE)
+    
+    # 2. Fix Numbers (20,310 -> 20310) to prevent pauses
+    cleaned = re.sub(r'(\d+),(?=\d{3})', r'\1', cleaned)
+    
+    return cleaned
+
+def generate_synthetic_spk2info(model_dir: str):
+    """Generates 3D spk2info.pt [1, 1, 192] for 0.5B compatibility."""
+    spk2info_path = os.path.join(model_dir, 'spk2info.pt')
+    logger.info(f"🔨 Generating synthetic spk2info.pt at {spk2info_path}")
+    speakers = ["中文女", "中文男", "英文女", "英文男", "日语女", "日语男", "韩语女", "粤语女"]
+    data = {}
+    for spk in speakers:
+        data[spk] = torch.randn(1, 1, 192) # 3D Tensor
+    torch.save(data, spk2info_path)
+    logger.info(f"✅ Generated 3D spk2info.pt")
+
 def get_dummy_prompt_wav():
-    """Creates a 1-second silence WAV for Zero-Shot generation."""
+    """Creates a 0.5s SILENCE WAV for Zero-Shot fallback."""
     try:
         path = "/tmp/dummy_prompt.wav"
         if not os.path.exists(path):
             sr = 22050
-            data = torch.zeros(1, sr)
+            data = torch.zeros(1, int(sr * 0.5)) 
             torchaudio.save(path, data, sr)
     except Exception as e:
         logger.error(f"❌ Failed to create dummy prompt: {e}")
@@ -84,7 +131,6 @@ def get_dummy_prompt_wav():
     return "/tmp/dummy_prompt.wav"
 
 async def _save_server_debug_audio(all_chunks: list, req_id: str):
-    """Writes the full generated audio to disk if enabled."""
     if not TTS_SERVER_DEBUG_WRITE_AUDIO or not all_chunks: return
     try:
         full_audio = np.concatenate(all_chunks)
@@ -123,6 +169,12 @@ async def lifespan(app: FastAPI):
 
         os.chdir(guest_path)
         
+        # Always regenerate to ensure correct 3D shape
+        spk2info_path = os.path.join(guest_path, 'spk2info.pt')
+        if os.path.exists(spk2info_path):
+            os.remove(spk2info_path)
+        generate_synthetic_spk2info(guest_path)
+
         from cosyvoice.cli.cosyvoice import AutoModel
         model_manager.model = AutoModel(model_dir=guest_path)
         model_manager.device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -132,13 +184,19 @@ async def lifespan(app: FastAPI):
         
         # Warmup
         try:
-            prompt = get_dummy_prompt_wav()
-            # Use empty prompt text to avoid hallucinating "Hello"
-            gen = model_manager.model.inference_zero_shot("Ready.", ".", prompt, stream=TTS_MODEL_STREAMING)
+            # Try SFT first
+            gen = model_manager.model.inference_sft("Ready.", DEFAULT_SPEAKER, stream=TTS_MODEL_STREAMING)
             for _ in gen: pass
-            logger.info("✅ [Ready] Warmup complete")
+            logger.info("✅ SFT Warmup complete")
         except Exception as e:
-            logger.warning(f"⚠️  Warmup failed: {e}")
+            logger.warning(f"⚠️  SFT Warmup failed ({e}). Testing Zero-Shot...")
+            try:
+                prompt = get_dummy_prompt_wav()
+                gen = model_manager.model.inference_zero_shot("Ready.", "Speaker.", prompt, stream=TTS_MODEL_STREAMING)
+                for _ in gen: pass
+                logger.info("✅ Zero-Shot Warmup complete")
+            except Exception as z:
+                logger.error(f"❌ All warmups failed: {z}")
         
     except Exception as e:
         logger.error(f"❌ FATAL: Init failed: {e}")
@@ -165,13 +223,16 @@ async def websocket_speech_stream(websocket: WebSocket):
         await websocket.accept()
         
         data = await websocket.receive_json()
-        text = data.get("text", "")
+        raw_text = data.get("text", "")
         
-        if not text:
+        if not raw_text:
             await websocket.close(code=1000)
             return
             
-        logger.info(f"📝 [{req_id}] Synthesizing: '{text[:200]}...' ({len(text)} chars)")
+        # NORMALIZE (Expand Abbv & Fix Numbers)
+        text = normalize_text(raw_text)
+        logger.info(f"📝 [{req_id}] Input: '{raw_text[:200]}...'")
+        logger.info(f"🔍 [{req_id}] Norm:  '{text[:200]}...'")
         
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -180,18 +241,25 @@ async def websocket_speech_stream(websocket: WebSocket):
         first_byte_time = None
         output = None
         
+        # 🛡️ ROBUST INFERENCE
         try:
-            # 🛡️ HALLUCINATION FIX: Use "." as prompt text instead of "Hello"
-            # This minimizes the chance of the model speaking the prompt
-            prompt = get_dummy_prompt_wav()
-            output = model_manager.model.inference_zero_shot(text, ".", prompt, stream=True)
+            # 1. Try SFT (Stable, Preferred)
+            output = model_manager.model.inference_sft(text, DEFAULT_SPEAKER, stream=True)
             first_item = next(output)
             output = itertools.chain([first_item], output)
             
         except Exception as e:
-            logger.error(f"❌ [{req_id}] Generation failed: {e}")
-            await websocket.close(code=1011)
-            return
+            logger.warning(f"⚠️  [{req_id}] SFT Failed ({e}). Switching to Zero-Shot Fallback.")
+            try:
+                # 2. Fallback to Zero-Shot (If SFT crashes)
+                prompt = get_dummy_prompt_wav()
+                output = model_manager.model.inference_zero_shot(text, "Speaker.", prompt, stream=True)
+                first_item = next(output)
+                output = itertools.chain([first_item], output)
+            except Exception as z_e:
+                logger.error(f"❌ [{req_id}] Generation failed: {z_e}")
+                await websocket.close(code=1011)
+                return
 
         metrics = {"samples": 0, "chunks": 0}
         all_audio_chunks = [] if TTS_SERVER_DEBUG_WRITE_AUDIO else None
@@ -208,7 +276,7 @@ async def websocket_speech_stream(websocket: WebSocket):
                 audio_np = audio_tensor.cpu().numpy()
                 audio_np = np.clip(audio_np * 32767, -32768, 32767).astype(np.int16)
                 
-                # --- FILTER 1: SMART START (Remove Leading Silence) ---
+                # Filter 1: Trim Leading Silence
                 if not has_speech_started:
                     peak = np.max(np.abs(audio_np))
                     if peak < SILENCE_THRESHOLD:
@@ -216,21 +284,14 @@ async def websocket_speech_stream(websocket: WebSocket):
                     else:
                         has_speech_started = True
                 
-                # --- FILTER 2: PREVENT LOOPING ---
-                if all_audio_chunks and len(all_audio_chunks) > 0:
-                    if len(audio_np) == len(all_audio_chunks[-1]):
-                        if np.array_equal(audio_np, all_audio_chunks[-1]):
-                            logger.warning(f"⚠️ [{req_id}] Loop detected. Cutting stream.")
-                            break
-
-                if first_byte_time is None:
-                    first_byte_time = time.time()
-                    latency_ms = (first_byte_time - start_time) * 1000
-                    logger.info(f"⚡ [{req_id}] First VALID chunk in {latency_ms:.0f}ms")
-                
                 metrics["samples"] += len(audio_np)
                 metrics["chunks"] += 1
                 
+                if first_byte_time is None:
+                    first_byte_time = time.time()
+                    latency_ms = (first_byte_time - start_time) * 1000
+                    logger.info(f"⚡ [{req_id}] First chunk: {latency_ms:.0f}ms")
+
                 if all_audio_chunks is not None:
                     all_audio_chunks.append(audio_np.copy())
                 
