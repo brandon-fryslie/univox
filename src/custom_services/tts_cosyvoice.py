@@ -747,23 +747,24 @@ class CosyVoiceTTSService(FrameProcessor):
     
     async def _generate_audio_websocket(self, text: str, direction):
         """
-        WebSocket TTS streaming with real-time playback and comprehensive debugging.
+        Optimized WebSocket TTS streaming with real-time playback and comprehensive debugging.
+        
+        Features:
+        - Streams raw PCM audio from server (16-bit, 22050Hz, mono)
+        - Real-time playback with configurable buffer sizes
+        - Complete audio accumulation for debugging
+        - Graceful fallback to HTTP on errors
+        - Detailed logging at INFO and DEBUG levels
         """
         
-        log_print(f"🎤 Starting WebSocket TTS for: '{text[:200]}...'" if len(text) > 200 else f"🎤 Starting WebSocket TTS for: '{text}'", INFO)
-        
-        # Build WebSocket URL
-        ws_url = self.api_url.replace('http://', 'ws://').replace('https://', 'wss://')
-        ws_url = ws_url.replace('/v1/audio/speech', '/v1/audio/speech/stream')
-        
-        # Configuration - adjust these based on your needs
+        # Configuration
         timeout_seconds = 300 if self.is_f5 else TTS_TIMEOUT
         playback_buffer_size = 16384  # 16KB = ~0.37s at 22,050Hz, 16-bit mono
         sample_rate = 22050
         
         # Buffers
-        audio_buffer = bytearray()           # For real-time playback
-        complete_audio_buffer = bytearray()  # For complete audio
+        audio_buffer = bytearray()           # For real-time playback (cleared after playing)
+        complete_audio_buffer = bytearray()  # For complete audio (never cleared)
         
         # State tracking
         received_done_message = False
@@ -773,7 +774,15 @@ class CosyVoiceTTSService(FrameProcessor):
         total_audio_bytes = 0
         first_chunk_played = False
         
+        log_print(f"🎤 Starting WebSocket TTS for: '{text[:50]}...'" if len(text) > 50 else f"🎤 Starting WebSocket TTS for: '{text}'", INFO)
+        log_print(f"📊 Text length: {len(text)} characters", DEBUG)
+        
         try:
+            # Build WebSocket URL
+            ws_url = self.api_url.replace('http://', 'ws://').replace('https://', 'wss://')
+            ws_url = ws_url.replace('/v1/audio/speech', '/v1/audio/speech/stream')
+            log_print(f"🔗 WebSocket URL: {ws_url}", DEBUG)
+            
             log_print(f"🔌 Connecting to WebSocket...", INFO)
             async with websockets.connect(
                 ws_url, 
@@ -808,16 +817,28 @@ class CosyVoiceTTSService(FrameProcessor):
                         if isinstance(message, str):
                             try:
                                 data = json.loads(message)
-                                log_print(f"📄 JSON: {data}", DEBUG)
+                                log_print(f"📄 JSON message: {data}", DEBUG)
                                 
                                 if data.get("done"):
                                     received_done_message = True
-                                    duration = data.get("duration_sec", 0)
-                                    log_print(f"✅ Received 'done' signal (duration: {duration:.2f}s)", INFO)
                                     
-                                    # Drain any remaining audio
+                                    # Extract metrics
+                                    duration = data.get("duration_sec", 0)
+                                    inference_time = data.get("inference_time_sec", 0)
+                                    rtf = data.get("rtf", 0)
+                                    total_chunks = data.get("total_chunks", 0)
+                                    
+                                    log_print(f"✅ Received 'done' signal from server", INFO)
+                                    log_print(f"📊 Server metrics:", INFO)
+                                    log_print(f"  • Audio duration: {duration:.2f}s", INFO)
+                                    log_print(f"  • Inference time: {inference_time:.2f}s", INFO)
+                                    log_print(f"  • Real-time factor: {rtf:.2f}", INFO)
+                                    log_print(f"  • Total chunks: {total_chunks}", INFO)
+                                    
+                                    # Try to receive any remaining audio
                                     drain_count = 0
                                     try:
+                                        log_print(f"🔍 Draining remaining audio...", DEBUG)
                                         while True:
                                             extra = await asyncio.wait_for(websocket.recv(), timeout=TTS_DRAIN_TIMEOUT)
                                             drain_count += 1
@@ -826,9 +847,12 @@ class CosyVoiceTTSService(FrameProcessor):
                                                 audio_buffer.extend(extra)
                                                 complete_audio_buffer.extend(extra)
                                                 total_audio_bytes += len(extra)
+                                            else:
+                                                log_print(f"📥 Drain message #{drain_count}: {type(extra).__name__}", DEBUG)
                                     except asyncio.TimeoutError:
                                         if drain_count > 0:
                                             log_print(f"⏱️  Drained {drain_count} extra chunks", DEBUG)
+                                    
                                     break
                                     
                                 elif data.get("error"):
@@ -840,7 +864,7 @@ class CosyVoiceTTSService(FrameProcessor):
                                 log_print(f"⚠️  Invalid JSON: {message[:100]}", WARNING)
                                 continue
                         
-                        # Handle binary audio data
+                        # Handle binary audio data (raw PCM from server)
                         else:
                             total_audio_bytes += len(message)
                             
@@ -851,7 +875,6 @@ class CosyVoiceTTSService(FrameProcessor):
                             log_print(f"📊 Buffers: playback={len(audio_buffer)} bytes, complete={len(complete_audio_buffer)} bytes", DEBUG)
                             
                             # Play audio when we have enough data
-                            # FIXED: Using playback_buffer_size instead of just >= 2
                             if len(audio_buffer) >= playback_buffer_size:
                                 # Ensure byte alignment for 16-bit audio
                                 if len(audio_buffer) % 2 != 0:
@@ -891,9 +914,10 @@ class CosyVoiceTTSService(FrameProcessor):
                 # Play any remaining audio in buffer (less than playback_buffer_size)
                 log_print(f"🔚 Main loop ended, checking remaining audio", DEBUG)
                 
-                if len(audio_buffer) >= 2:  # Now >= 2 makes sense for final small chunk
+                if len(audio_buffer) >= 2:  # Need at least 2 bytes for one 16-bit sample
                     # Ensure byte alignment
                     if len(audio_buffer) % 2 != 0:
+                        log_print(f"🔧 Trimming 1 byte from final buffer for alignment", DEBUG)
                         audio_buffer = audio_buffer[:-1]
                     
                     if len(audio_buffer) >= 2:
@@ -905,110 +929,159 @@ class CosyVoiceTTSService(FrameProcessor):
                             await self._audio_player.play_audio(audio_data, sample_rate)
                         else:
                             log_print(f"⚠️  No audio data in final buffer", WARNING)
+                    else:
+                        log_print(f"⚠️  Final buffer too small ({len(audio_buffer)} bytes)", WARNING)
+                else:
+                    log_print(f"ℹ️  No audio in final buffer", DEBUG)
                 
-                # Calculate statistics
+                # Calculate and log client-side statistics
                 session_duration = time.time() - session_start_time
-                expected_duration = total_audio_bytes / (sample_rate * 2)  # 2 bytes per sample
+                expected_audio_duration = total_audio_bytes / (sample_rate * 2)  # 2 bytes per 16-bit sample
                 
-                log_print(f"📊 Session statistics:", INFO)
-                log_print(f"  • Duration: {session_duration:.2f}s", INFO)
-                log_print(f"  • Audio received: {total_audio_bytes} bytes", INFO)
-                log_print(f"  • Expected audio: {expected_duration:.2f}s", INFO)
-                log_print(f"  • Messages: {chunk_count}", INFO)
+                log_print(f"📊 Client statistics:", INFO)
+                log_print(f"  • Session duration: {session_duration:.2f}s", INFO)
+                log_print(f"  • Audio bytes received: {total_audio_bytes}", INFO)
+                log_print(f"  • Expected audio duration: {expected_audio_duration:.2f}s", INFO)
+                log_print(f"  • Messages processed: {chunk_count}", INFO)
+                log_print(f"  • Complete buffer size: {len(complete_audio_buffer)} bytes", DEBUG)
                 
-                # Write debug WAV if enabled
+                # Write debug WAV file if enabled
                 if TTS_CLIENT_DEBUG_WRITE_AUDIO:
                     if len(complete_audio_buffer) > 0:
                         log_print(f"💾 Writing debug WAV file...", INFO)
                         debug_file_written = await self._write_debug_wav_from_pcm(complete_audio_buffer, sample_rate, received_done_message)
                         
                         if debug_file_written:
-                            log_print(f"✅ Debug WAV written", INFO)
+                            log_print(f"✅ Debug WAV file written successfully", INFO)
                         else:
-                            log_print(f"❌ Debug WAV failed", ERROR)
+                            log_print(f"❌ Debug WAV file writing failed", ERROR)
                     else:
-                        log_print(f"⚠️  No audio for debug file", WARNING)
+                        log_print(f"⚠️  No audio data to write to debug file", WARNING)
                 
+                # Log completion status
                 if received_done_message:
-                    log_print(f"✅ WebSocket TTS completed successfully", INFO)
+                    log_print(f"✅ TTS completed successfully via WebSocket", INFO)
                 else:
-                    log_print(f"⚠️  Completed without 'done' message", WARNING)
+                    log_print(f"⚠️  TTS completed without 'done' message", WARNING)
+                    if not debug_file_written and TTS_CLIENT_DEBUG_WRITE_AUDIO:
+                        log_print(f"⚠️  Debug WAV file was not written due to missing audio", WARNING)
+                
+                log_print(f"🎉 WebSocket TTS session complete", INFO)
         
         except (ConnectionRefusedError, OSError) as e:
             log_print(f"❌ WebSocket connection failed: {e}", ERROR)
+            session_duration = time.time() - session_start_time
+            log_print(f"📊 Connection failed after {session_duration:.1f}s", INFO)
             
+            # Save partial audio before falling back
             if TTS_CLIENT_DEBUG_WRITE_AUDIO and len(complete_audio_buffer) > 0:
-                log_print(f"💾 Saving partial audio before HTTP fallback", INFO)
+                log_print(f"💾 Writing partial debug WAV before HTTP fallback", INFO)
                 await self._write_debug_wav_from_pcm(complete_audio_buffer, sample_rate, False)
+                debug_file_written = True
+            elif TTS_CLIENT_DEBUG_WRITE_AUDIO:
+                log_print(f"⚠️  No audio to save before HTTP fallback", WARNING)
             
             log_print(f"🔄 Falling back to HTTP TTS", INFO)
             await self._generate_audio_http(text, direction)
         
         except Exception as e:
-            log_print(f"❌ WebSocket error: {e}", ERROR)
+            log_print(f"❌ Unexpected WebSocket error: {e}", ERROR)
+            session_duration = time.time() - session_start_time
+            log_print(f"📊 Error occurred after {session_duration:.1f}s", INFO)
             
+            # Save debug audio if we have any
             if TTS_CLIENT_DEBUG_WRITE_AUDIO and len(complete_audio_buffer) > 0 and not debug_file_written:
-                log_print(f"💾 Saving audio from error state", INFO)
+                log_print(f"💾 Writing debug WAV from error state", INFO)
                 await self._write_debug_wav_from_pcm(complete_audio_buffer, sample_rate, False)
+            elif TTS_CLIENT_DEBUG_WRITE_AUDIO and not debug_file_written:
+                log_print(f"⚠️  Debug WAV file was not written - no audio data available", WARNING)
             
             log_print(f"🔄 Falling back to HTTP TTS", INFO)
             await self._generate_audio_http(text, direction)
     
-    
     async def _write_debug_wav_from_pcm(self, pcm_buffer: bytearray, sample_rate: int, received_done: bool) -> bool:
-        """Write raw PCM data to WAV file for debugging."""
+        """
+        Write raw PCM data to WAV file for debugging.
+        
+        Args:
+            pcm_buffer: Raw PCM audio data (16-bit, mono)
+            sample_rate: Sample rate in Hz
+            received_done: Whether the server sent a 'done' message
+        
+        Returns:
+            bool: True if file was written successfully
+        """
         debug_wav_path = f"tts_debug_{int(time.time())}.wav"
         
-        log_print(f"💾 Starting debug WAV: {debug_wav_path}", INFO)
-        log_print(f"💾 Input: {len(pcm_buffer)} bytes, {sample_rate}Hz", DEBUG)
+        log_print(f"💾 Starting to write debug WAV file: {debug_wav_path}", INFO)
+        log_print(f"💾 Input: {len(pcm_buffer)} bytes PCM, {sample_rate}Hz, received_done={received_done}", DEBUG)
         
         try:
+            # Validate input
             if len(pcm_buffer) == 0:
-                log_print(f"❌ No audio data", ERROR)
+                log_print(f"❌ No audio data to write", ERROR)
                 return False
             
-            # Ensure byte alignment
+            # Ensure byte alignment for 16-bit audio
             if len(pcm_buffer) % 2 != 0:
+                log_print(f"🔧 Trimming 1 byte for alignment", DEBUG)
                 pcm_buffer = pcm_buffer[:-1]
             
             if len(pcm_buffer) == 0:
-                log_print(f"❌ No aligned audio data", ERROR)
+                log_print(f"❌ No aligned audio data to write", ERROR)
                 return False
             
             # Calculate expected duration
-            num_samples = len(pcm_buffer) // 2
+            num_samples = len(pcm_buffer) // 2  # 2 bytes per sample
             expected_duration = num_samples / sample_rate
             
-            log_print(f"💾 Creating WAV: {num_samples} samples, {expected_duration:.2f}s", DEBUG)
+            log_print(f"💾 Creating WAV file: {num_samples} samples, expected duration: {expected_duration:.2f}s", DEBUG)
             
             # Create WAV file
             with wave.open(debug_wav_path, 'wb') as wav_file:
-                wav_file.setnchannels(1)
-                wav_file.setsampwidth(2)
+                wav_file.setnchannels(1)      # Mono
+                wav_file.setsampwidth(2)      # 16-bit = 2 bytes
                 wav_file.setframerate(sample_rate)
                 wav_file.writeframes(pcm_buffer)
             
-            # Verify
+            # Verify the written file
             try:
                 with wave.open(debug_wav_path, 'rb') as verify_wav:
                     actual_frames = verify_wav.getnframes()
-                    actual_duration = actual_frames / verify_wav.getframerate()
+                    actual_rate = verify_wav.getframerate()
+                    actual_duration = actual_frames / actual_rate
                     
-                    log_print(f"✅ Debug WAV written", INFO)
+                    log_print(f"✅ Debug WAV file written successfully", INFO)
                     log_print(f"💾 File: {debug_wav_path}", INFO)
                     log_print(f"💾 Duration: {actual_duration:.2f}s", INFO)
+                    log_print(f"💾 Sample rate: {actual_rate}Hz", DEBUG)
+                    log_print(f"💾 Channels: {verify_wav.getnchannels()}", DEBUG)
+                    log_print(f"💾 Sample width: {verify_wav.getsampwidth()} bytes", DEBUG)
                     
+                    # Check for duration mismatch
                     if abs(actual_duration - expected_duration) > 0.1:
                         log_print(f"⚠️  Duration mismatch: expected {expected_duration:.2f}s, got {actual_duration:.2f}s", WARNING)
                     
                     return True
                     
             except Exception as verify_error:
-                log_print(f"⚠️  Verification failed: {verify_error}", WARNING)
+                log_print(f"⚠️  Could not verify WAV file: {verify_error}", WARNING)
+                log_print(f"✅ Debug WAV file written (unverified): {debug_wav_path}", INFO)
+                log_print(f"💾 File size: {os.path.getsize(debug_wav_path)} bytes", DEBUG)
                 return True
         
         except Exception as e:
-            log_print(f"❌ Failed to write debug WAV: {e}", ERROR)
+            log_print(f"❌ Failed to write debug WAV file: {e}", ERROR)
+            
+            # Fallback: save raw PCM data
+            try:
+                raw_path = f"tts_raw_{int(time.time())}.bin"
+                with open(raw_path, 'wb') as f:
+                    f.write(pcm_buffer)
+                log_print(f"💾 Saved raw PCM data to: {raw_path} ({len(pcm_buffer)} bytes)", INFO)
+            except Exception as raw_error:
+                log_print(f"❌ Failed to save raw data: {raw_error}", ERROR)
+            
             return False
                 
     async def _streaming_worker(self):
