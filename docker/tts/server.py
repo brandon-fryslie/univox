@@ -76,6 +76,7 @@ def normalize_text(text: str) -> str:
     Cleans text to prevent pronunciation errors.
     1. Expands abbreviations (Mt. -> Mount).
     2. Removes commas from numbers (20,310 -> 20310).
+    3. Converts decimals (1.38 -> 1 point 38).
     """
     if not text: return ""
     
@@ -103,6 +104,10 @@ def normalize_text(text: str) -> str:
     
     # 2. Fix Numbers (20,310 -> 20310) to prevent pauses
     cleaned = re.sub(r'(\d+),(?=\d{3})', r'\1', cleaned)
+
+    # 3. Fix Decimals (1.38 -> 1 point 38)
+    # Finds digit-dot-digit and replaces dot with " point "
+    cleaned = re.sub(r'(\d)\.(\d)', r'\1 point \2', cleaned)
     
     return cleaned
 
@@ -229,7 +234,7 @@ async def websocket_speech_stream(websocket: WebSocket):
             await websocket.close(code=1000)
             return
             
-        # NORMALIZE (Expand Abbv & Fix Numbers)
+        # NORMALIZE (Expand Abbv & Fix Numbers & Decimals)
         text = normalize_text(raw_text)
         logger.info(f"📝 [{req_id}] Input: '{raw_text[:200]}...'")
         logger.info(f"🔍 [{req_id}] Norm:  '{text[:200]}...'")
@@ -284,6 +289,12 @@ async def websocket_speech_stream(websocket: WebSocket):
                     else:
                         has_speech_started = True
                 
+                # Filter 2: Prevent Loop at End
+                if all_audio_chunks and len(all_audio_chunks) > 0:
+                    if len(audio_np) == len(all_audio_chunks[-1]):
+                        if np.array_equal(audio_np, all_audio_chunks[-1]):
+                            break # Stop stream
+
                 metrics["samples"] += len(audio_np)
                 metrics["chunks"] += 1
                 
