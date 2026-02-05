@@ -1,4 +1,5 @@
 import os
+import io
 import asyncio
 import aiohttp
 import websockets
@@ -8,6 +9,7 @@ import time
 import hashlib
 import wave
 import numpy as np
+import wave
 import threading
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple, AsyncIterator
@@ -27,14 +29,14 @@ from ..utils import log_print, get_timestamp, INFO, DEBUG, WARNING, ERROR, SUCCE
 from ..resilience.circuit_breaker import CircuitBreaker, CircuitBreakerOpenError, CircuitBreakerConfig
 from ..resilience.bulkhead import Bulkhead, BulkheadFullError, BulkheadConfig
 
-# Load TTS timeout from environment (default: 30s, F5: 300s)
-TTS_TIMEOUT = int(os.getenv("TTS_TIMEOUT", "30"))
+# Load TTS timeout from environment (default: 60s, F5: 300s)
+TTS_TIMEOUT = int(os.getenv("TTS_TIMEOUT", "60"))
 
 # Enable WebSocket streaming for TTS (set to false to use HTTP POST)
 TTS_USE_WEBSOCKET = os.getenv("TTS_USE_WEBSOCKET", "true").lower() == "true"
 
 # Debug: Write received audio to file for debugging
-TTS_DEBUG_WRITE_AUDIO = os.getenv("TTS_DEBUG_WRITE_AUDIO", "false").lower() == "true"
+TTS_CLIENT_DEBUG_WRITE_AUDIO = os.getenv("TTS_CLIENT_DEBUG_WRITE_AUDIO", "false").lower() == "true"
 
 # Optimized buffer settings for low-latency streaming
 # These values are tuned for responsive speech synthesis
@@ -744,23 +746,32 @@ class CosyVoiceTTSService(FrameProcessor):
             log_print(f"❌ TTS Client Error: {e}", ERROR)
     
     async def _generate_audio_websocket(self, text: str, direction):
-        """Optimized WebSocket streaming with true real-time chunked playback."""
-        log_print(f"🎤 Starting WebSocket TTS for text ({len(text)} chars)", INFO)
+        """
+        WebSocket TTS streaming with real-time playback and comprehensive debugging.
+        """
         
+        log_print(f"🎤 Starting WebSocket TTS for: '{text[:200]}...'" if len(text) > 200 else f"🎤 Starting WebSocket TTS for: '{text}'", INFO)
+        
+        # Build WebSocket URL
         ws_url = self.api_url.replace('http://', 'ws://').replace('https://', 'wss://')
         ws_url = ws_url.replace('/v1/audio/speech', '/v1/audio/speech/stream')
         
+        # Configuration - adjust these based on your needs
         timeout_seconds = 300 if self.is_f5 else TTS_TIMEOUT
-        audio_buffer = bytearray()  # Buffer for real-time playback
-        complete_audio_buffer = bytearray()  # Buffer for complete audio
-        header_parsed = False
-        wav_header_size = 44
-        first_chunk_played = False
+        playback_buffer_size = 16384  # 16KB = ~0.37s at 22,050Hz, 16-bit mono
+        sample_rate = 22050
+        
+        # Buffers
+        audio_buffer = bytearray()           # For real-time playback
+        complete_audio_buffer = bytearray()  # For complete audio
+        
+        # State tracking
         received_done_message = False
         debug_file_written = False
         session_start_time = time.time()
-        sample_rate = 22050  # Default sample rate
+        chunk_count = 0
         total_audio_bytes = 0
+        first_chunk_played = False
         
         try:
             log_print(f"🔌 Connecting to WebSocket...", INFO)
@@ -772,369 +783,232 @@ class CosyVoiceTTSService(FrameProcessor):
             ) as websocket:
                 log_print(f"✅ WebSocket connected", INFO)
                 
+                # Send TTS request
                 await websocket.send(json.dumps({"text": text}))
-                log_print(f"📤 Text sent to TTS service", INFO)
+                log_print(f"📤 TTS request sent", INFO)
                 
+                # Configure timeouts
                 recv_timeout = timeout_seconds
                 consecutive_timeouts = 0
                 max_consecutive_timeouts = 3
-                chunk_count = 0
+                
+                log_print(f"🎧 Starting audio reception (buffer size: {playback_buffer_size} bytes)...", DEBUG)
                 
                 while True:
                     try:
+                        # Receive message
                         message = await asyncio.wait_for(websocket.recv(), timeout=recv_timeout)
                         consecutive_timeouts = 0
-                        recv_timeout = 10
+                        recv_timeout = 10  # Shorter after first message
                         chunk_count += 1
                         
-                        log_print(f"📥 Chunk #{chunk_count}: {len(message)} bytes", DEBUG)
+                        log_print(f"📥 Received chunk #{chunk_count}: {len(message)} bytes", DEBUG)
                         
-                        # Handle string messages (JSON control messages)
+                        # Handle JSON messages
                         if isinstance(message, str):
                             try:
                                 data = json.loads(message)
-                                log_print(f"📄 JSON message: {data}", DEBUG)
+                                log_print(f"📄 JSON: {data}", DEBUG)
                                 
                                 if data.get("done"):
                                     received_done_message = True
-                                    log_print(f"✅ Received 'done' signal from server", INFO)
-                                    log_print(f"📊 Audio received so far: {len(complete_audio_buffer)} bytes across {chunk_count} chunks", INFO)
+                                    duration = data.get("duration_sec", 0)
+                                    log_print(f"✅ Received 'done' signal (duration: {duration:.2f}s)", INFO)
                                     
-                                    # Try to receive any remaining audio
+                                    # Drain any remaining audio
                                     drain_count = 0
                                     try:
                                         while True:
                                             extra = await asyncio.wait_for(websocket.recv(), timeout=TTS_DRAIN_TIMEOUT)
                                             drain_count += 1
                                             if isinstance(extra, (bytes, bytearray)):
-                                                log_print(f"📥 Drain chunk #{drain_count}: {len(extra)} bytes", DEBUG)
+                                                log_print(f"📥 Drain #{drain_count}: {len(extra)} bytes", DEBUG)
                                                 audio_buffer.extend(extra)
                                                 complete_audio_buffer.extend(extra)
                                                 total_audio_bytes += len(extra)
-                                            else:
-                                                log_print(f"📥 Drain message #{drain_count}: {type(extra).__name__}", DEBUG)
                                     except asyncio.TimeoutError:
                                         if drain_count > 0:
-                                            log_print(f"⏱️  Drain complete: {drain_count} extra chunks", DEBUG)
-                                        else:
-                                            log_print(f"⏱️  No more data to drain", DEBUG)
-                                    
+                                            log_print(f"⏱️  Drained {drain_count} extra chunks", DEBUG)
                                     break
                                     
                                 elif data.get("error"):
-                                    error_msg = data['error']
+                                    error_msg = data.get("error", "Unknown error")
                                     log_print(f"❌ Server error: {error_msg}", ERROR)
                                     raise Exception(f"Server error: {error_msg}")
                                     
                             except json.JSONDecodeError:
                                 log_print(f"⚠️  Invalid JSON: {message[:100]}", WARNING)
+                                continue
                         
-                        # Binary audio data
+                        # Handle binary audio data
                         else:
                             total_audio_bytes += len(message)
                             
-                            # Add to both buffers
+                            # Add to buffers
                             audio_buffer.extend(message)
                             complete_audio_buffer.extend(message)
                             
-                            # Check if this chunk starts with a new WAV header
-                            if len(message) >= 4 and message[:4] == b'RIFF':
-                                log_print(f"📄 New WAV header detected in chunk #{chunk_count}", INFO)
-                                header_parsed = True
-                                
-                                # Try to parse sample rate from this WAV header
-                                if len(message) >= 28:
-                                    try:
-                                        chunk_sample_rate = int.from_bytes(message[24:28], 'little')
-                                        if chunk_sample_rate != sample_rate:
-                                            log_print(f"🎵 New sample rate detected: {chunk_sample_rate} Hz (was {sample_rate} Hz)", INFO)
-                                            sample_rate = chunk_sample_rate
-                                    except:
-                                        pass
+                            log_print(f"📊 Buffers: playback={len(audio_buffer)} bytes, complete={len(complete_audio_buffer)} bytes", DEBUG)
                             
-                            # Play chunk if we have enough data
-                            if len(audio_buffer) >= 32768:
-                                # Extract audio data, handling WAV headers if present
-                                audio_data_bytes = self._extract_audio_from_buffer(audio_buffer, sample_rate)
+                            # Play audio when we have enough data
+                            # FIXED: Using playback_buffer_size instead of just >= 2
+                            if len(audio_buffer) >= playback_buffer_size:
+                                # Ensure byte alignment for 16-bit audio
+                                if len(audio_buffer) % 2 != 0:
+                                    log_print(f"🔧 Trimming 1 byte for alignment", DEBUG)
+                                    audio_buffer = audio_buffer[:-1]
                                 
-                                if audio_data_bytes and len(audio_data_bytes) >= 2:
-                                    audio_data = np.frombuffer(audio_data_bytes, dtype=np.int16)
-                                    if len(audio_data) > 0:
-                                        if not first_chunk_played:
-                                            log_print(f"▶️  Starting audio playback at {sample_rate} Hz", INFO)
-                                            first_chunk_played = True
-                                        
-                                        duration = len(audio_data) / sample_rate
-                                        log_print(f"▶️  Playing chunk: {len(audio_data)} samples ({duration:.2f}s)", DEBUG)
-                                        await self._audio_player.play_audio(audio_data, sample_rate)
+                                # Convert to numpy array and play
+                                audio_data = np.frombuffer(audio_buffer, dtype=np.int16)
+                                
+                                if len(audio_data) > 0:
+                                    duration = len(audio_data) / sample_rate
                                     
-                                    # Clear playback buffer
-                                    audio_buffer = bytearray()
+                                    # Log first playback
+                                    if not first_chunk_played:
+                                        log_print(f"▶️  Starting audio playback at {sample_rate}Hz", INFO)
+                                        first_chunk_played = True
+                                        log_print(f"▶️  First chunk: {len(audio_data)} samples ({duration:.2f}s)", DEBUG)
+                                    else:
+                                        log_print(f"▶️  Playing chunk: {len(audio_data)} samples ({duration:.2f}s)", DEBUG)
+                                    
+                                    await self._audio_player.play_audio(audio_data, sample_rate)
+                                
+                                # Clear playback buffer
+                                audio_buffer = bytearray()
+                                log_print(f"🧹 Cleared playback buffer", DEBUG)
                         
                     except asyncio.TimeoutError:
                         consecutive_timeouts += 1
                         log_print(f"⏳ Timeout #{consecutive_timeouts}/{max_consecutive_timeouts}", WARNING)
+                        
                         if consecutive_timeouts >= max_consecutive_timeouts:
-                            log_print(f"❌ Max timeouts reached, exiting", ERROR)
+                            log_print(f"❌ Max timeouts reached", ERROR)
                             break
+                        
                         continue
                 
-                # Play any remaining audio in buffer
-                if len(audio_buffer) > 0:
-                    audio_data_bytes = self._extract_audio_from_buffer(audio_buffer, sample_rate)
+                # Play any remaining audio in buffer (less than playback_buffer_size)
+                log_print(f"🔚 Main loop ended, checking remaining audio", DEBUG)
+                
+                if len(audio_buffer) >= 2:  # Now >= 2 makes sense for final small chunk
+                    # Ensure byte alignment
+                    if len(audio_buffer) % 2 != 0:
+                        audio_buffer = audio_buffer[:-1]
                     
-                    if audio_data_bytes and len(audio_data_bytes) >= 2:
-                        audio_data = np.frombuffer(audio_data_bytes, dtype=np.int16)
+                    if len(audio_buffer) >= 2:
+                        audio_data = np.frombuffer(audio_buffer, dtype=np.int16)
+                        
                         if len(audio_data) > 0:
                             duration = len(audio_data) / sample_rate
-                            log_print(f"▶️  Playing final chunk: {len(audio_data)} samples ({duration:.2f}s)", INFO)
+                            log_print(f"▶️  Playing final audio: {len(audio_data)} samples ({duration:.2f}s)", INFO)
                             await self._audio_player.play_audio(audio_data, sample_rate)
+                        else:
+                            log_print(f"⚠️  No audio data in final buffer", WARNING)
                 
-                # Log audio statistics
-                expected_duration = total_audio_bytes / (sample_rate * 2)  # 2 bytes per sample for 16-bit audio
-                log_print(f"📊 Audio statistics: {total_audio_bytes} bytes, expected duration: {expected_duration:.2f}s at {sample_rate} Hz", INFO)
-                log_print(f"📊 Complete buffer size: {len(complete_audio_buffer)} bytes", INFO)
-                
-                # Write debug WAV file if enabled
-                if TTS_DEBUG_WRITE_AUDIO:
-                    if len(complete_audio_buffer) > 0:
-                        log_print(f"💾 Writing debug WAV file with {len(complete_audio_buffer)} bytes", INFO)
-                        debug_file_written = await self._write_debug_wav_file_complete(complete_audio_buffer, sample_rate, received_done_message)
-                    else:
-                        log_print(f"⚠️  Debug WAV not written: no audio data received", WARNING)
-                
-                # Log completion status
+                # Calculate statistics
                 session_duration = time.time() - session_start_time
-                if received_done_message:
-                    log_print(f"✅ TTS completed successfully in {session_duration:.1f}s", INFO)
-                else:
-                    log_print(f"⚠️  TTS completed without 'done' message after {session_duration:.1f}s", WARNING)
-                    if not debug_file_written:
-                        log_print(f"⚠️  Debug WAV file was not successful - no audio data available", WARNING)
+                expected_duration = total_audio_bytes / (sample_rate * 2)  # 2 bytes per sample
                 
-                log_print(f"📊 Summary: {chunk_count} chunks, {total_audio_bytes} bytes total", INFO)
+                log_print(f"📊 Session statistics:", INFO)
+                log_print(f"  • Duration: {session_duration:.2f}s", INFO)
+                log_print(f"  • Audio received: {total_audio_bytes} bytes", INFO)
+                log_print(f"  • Expected audio: {expected_duration:.2f}s", INFO)
+                log_print(f"  • Messages: {chunk_count}", INFO)
+                
+                # Write debug WAV if enabled
+                if TTS_CLIENT_DEBUG_WRITE_AUDIO:
+                    if len(complete_audio_buffer) > 0:
+                        log_print(f"💾 Writing debug WAV file...", INFO)
+                        debug_file_written = await self._write_debug_wav_from_pcm(complete_audio_buffer, sample_rate, received_done_message)
+                        
+                        if debug_file_written:
+                            log_print(f"✅ Debug WAV written", INFO)
+                        else:
+                            log_print(f"❌ Debug WAV failed", ERROR)
+                    else:
+                        log_print(f"⚠️  No audio for debug file", WARNING)
+                
+                if received_done_message:
+                    log_print(f"✅ WebSocket TTS completed successfully", INFO)
+                else:
+                    log_print(f"⚠️  Completed without 'done' message", WARNING)
         
         except (ConnectionRefusedError, OSError) as e:
             log_print(f"❌ WebSocket connection failed: {e}", ERROR)
-            session_duration = time.time() - session_start_time
-            log_print(f"📊 Connection failed after {session_duration:.1f}s", INFO)
             
-            # Write debug WAV from partial audio before falling back
-            if TTS_DEBUG_WRITE_AUDIO:
-                if len(complete_audio_buffer) > 0:
-                    log_print(f"💾 Writing partial debug WAV before HTTP fallback", INFO)
-                    await self._write_debug_wav_file_complete(complete_audio_buffer, sample_rate, False)
-                    debug_file_written = True
-                else:
-                    log_print(f"⚠️  No audio to save before HTTP fallback", WARNING)
+            if TTS_CLIENT_DEBUG_WRITE_AUDIO and len(complete_audio_buffer) > 0:
+                log_print(f"💾 Saving partial audio before HTTP fallback", INFO)
+                await self._write_debug_wav_from_pcm(complete_audio_buffer, sample_rate, False)
             
             log_print(f"🔄 Falling back to HTTP TTS", INFO)
             await self._generate_audio_http(text, direction)
         
         except Exception as e:
-            log_print(f"❌ Unexpected error: {str(e)}", ERROR)
-            session_duration = time.time() - session_start_time
-            log_print(f"📊 Error occurred after {session_duration:.1f}s", INFO)
+            log_print(f"❌ WebSocket error: {e}", ERROR)
             
-            if TTS_DEBUG_WRITE_AUDIO:
-                if len(complete_audio_buffer) > 0 and not debug_file_written:
-                    log_print(f"💾 Writing debug WAV from error state", INFO)
-                    await self._write_debug_wav_file_complete(complete_audio_buffer, sample_rate, False)
-                elif not debug_file_written:
-                    log_print(f"⚠️  Debug WAV file was not successful - no audio data available", WARNING)
+            if TTS_CLIENT_DEBUG_WRITE_AUDIO and len(complete_audio_buffer) > 0 and not debug_file_written:
+                log_print(f"💾 Saving audio from error state", INFO)
+                await self._write_debug_wav_from_pcm(complete_audio_buffer, sample_rate, False)
             
             log_print(f"🔄 Falling back to HTTP TTS", INFO)
             await self._generate_audio_http(text, direction)
     
-    def _extract_audio_from_buffer(self, buffer: bytearray, sample_rate: int) -> bytes:
-        """Extract audio data from buffer, handling WAV headers and concatenating multiple segments."""
-        if len(buffer) == 0:
-            return b''
-        
-        # Check if buffer starts with WAV header
-        if len(buffer) >= 44 and buffer[:4] == b'RIFF':
-            # Parse WAV file to extract audio data
-            try:
-                with io.BytesIO(buffer) as bio:
-                    with wave.open(bio, 'rb') as wav_file:
-                        # Read all frames
-                        frames = wav_file.readframes(wav_file.getnframes())
-                        return frames
-            except Exception as e:
-                log_print(f"⚠️  Failed to parse WAV from buffer: {e}, trying manual extraction", WARNING)
-                # Manual extraction: skip 44-byte header
-                if len(buffer) > 44:
-                    return buffer[44:]
-                else:
-                    return b''
-        else:
-            # Raw PCM data
-            return buffer
     
-    async def _write_debug_wav_file_complete(self, audio_buffer: bytearray, sample_rate: int, received_done: bool) -> bool:
-        """Write complete debug WAV file, handling multiple WAV segments."""
-        debug_wav_path = f"tts_debug_complete_{int(time.time())}.wav"
+    async def _write_debug_wav_from_pcm(self, pcm_buffer: bytearray, sample_rate: int, received_done: bool) -> bool:
+        """Write raw PCM data to WAV file for debugging."""
+        debug_wav_path = f"tts_debug_{int(time.time())}.wav"
         
-        log_print(f"💾 Starting to write COMPLETE debug WAV file: {debug_wav_path}", INFO)
-        log_print(f"💾 Input buffer: {len(audio_buffer)} bytes, sample_rate={sample_rate}, received_done={received_done}", DEBUG)
+        log_print(f"💾 Starting debug WAV: {debug_wav_path}", INFO)
+        log_print(f"💾 Input: {len(pcm_buffer)} bytes, {sample_rate}Hz", DEBUG)
         
         try:
-            # First, let's analyze the buffer structure
-            log_print(f"🔍 Analyzing buffer structure...", DEBUG)
-            
-            # Look for WAV headers in the buffer
-            wav_segments = []
-            offset = 0
-            
-            while offset < len(audio_buffer):
-                # Look for RIFF header
-                if offset + 44 <= len(audio_buffer) and audio_buffer[offset:offset+4] == b'RIFF':
-                    # Found a WAV header
-                    log_print(f"🔍 Found WAV header at offset {offset}", DEBUG)
-                    
-                    # Parse the WAV header to get data size
-                    try:
-                        # Data size is at offset 40 (after 'data' tag)
-                        data_size = int.from_bytes(audio_buffer[offset+40:offset+44], 'little')
-                        segment_end = offset + 44 + data_size
-                        
-                        if segment_end <= len(audio_buffer):
-                            # Extract this WAV segment
-                            wav_segment = audio_buffer[offset:segment_end]
-                            wav_segments.append(wav_segment)
-                            log_print(f"🔍 WAV segment {len(wav_segments)}: {len(wav_segment)} bytes (data: {data_size} bytes)", DEBUG)
-                            offset = segment_end
-                        else:
-                            # Incomplete segment
-                            log_print(f"⚠️  Incomplete WAV segment at offset {offset}, stopping analysis", WARNING)
-                            break
-                    except Exception as e:
-                        log_print(f"⚠️  Failed to parse WAV header at offset {offset}: {e}", WARNING)
-                        offset += 44  # Skip header and continue
-                else:
-                    # No WAV header, might be raw PCM between segments
-                    # Look for next WAV header
-                    next_riff = audio_buffer.find(b'RIFF', offset + 1)
-                    if next_riff != -1:
-                        # Found raw PCM before next WAV header
-                        raw_pcm = audio_buffer[offset:next_riff]
-                        if len(raw_pcm) > 0:
-                            log_print(f"🔍 Found raw PCM between segments: {len(raw_pcm)} bytes", DEBUG)
-                            # Treat as raw PCM segment
-                            wav_segments.append(raw_pcm)
-                        offset = next_riff
-                    else:
-                        # No more WAV headers, rest is raw PCM
-                        raw_pcm = audio_buffer[offset:]
-                        if len(raw_pcm) > 0:
-                            log_print(f"🔍 Found final raw PCM: {len(raw_pcm)} bytes", DEBUG)
-                            wav_segments.append(raw_pcm)
-                        break
-            
-            log_print(f"🔍 Found {len(wav_segments)} audio segments in buffer", INFO)
-            
-            if len(wav_segments) == 0:
-                log_print(f"❌ No audio segments found in buffer", ERROR)
+            if len(pcm_buffer) == 0:
+                log_print(f"❌ No audio data", ERROR)
                 return False
             
-            # Extract audio data from all segments
-            all_audio_data = bytearray()
-            segment_durations = []
+            # Ensure byte alignment
+            if len(pcm_buffer) % 2 != 0:
+                pcm_buffer = pcm_buffer[:-1]
             
-            for i, segment in enumerate(wav_segments):
-                if len(segment) >= 4 and segment[:4] == b'RIFF':
-                    # WAV segment - extract audio data
-                    try:
-                        with io.BytesIO(segment) as bio:
-                            with wave.open(bio, 'rb') as wav_file:
-                                frames = wav_file.readframes(wav_file.getnframes())
-                                all_audio_data.extend(frames)
-                                segment_duration = wav_file.getnframes() / wav_file.getframerate()
-                                segment_durations.append(segment_duration)
-                                log_print(f"🎵 Segment {i+1}: WAV, {wav_file.getnframes()} frames, {segment_duration:.2f}s, {wav_file.getframerate()}Hz", DEBUG)
-                    except Exception as e:
-                        log_print(f"⚠️  Failed to parse WAV segment {i+1}: {e}, trying manual extraction", WARNING)
-                        if len(segment) > 44:
-                            all_audio_data.extend(segment[44:])
-                else:
-                    # Raw PCM segment
-                    all_audio_data.extend(segment)
-                    if len(segment) >= 2:
-                        frames = len(segment) // 2
-                        segment_duration = frames / sample_rate
-                        segment_durations.append(segment_duration)
-                        log_print(f"🎵 Segment {i+1}: Raw PCM, {frames} frames, {segment_duration:.2f}s", DEBUG)
-            
-            total_duration = sum(segment_durations)
-            log_print(f"📊 Combined audio: {len(all_audio_data)} bytes, {total_duration:.2f}s from {len(wav_segments)} segments", INFO)
-            
-            if len(all_audio_data) == 0:
-                log_print(f"❌ No audio data extracted from segments", ERROR)
+            if len(pcm_buffer) == 0:
+                log_print(f"❌ No aligned audio data", ERROR)
                 return False
             
-            # Ensure byte alignment for 16-bit audio
-            if len(all_audio_data) % 2 != 0:
-                log_print(f"💾 Trimming 1 byte for alignment", DEBUG)
-                all_audio_data = all_audio_data[:-1]
+            # Calculate expected duration
+            num_samples = len(pcm_buffer) // 2
+            expected_duration = num_samples / sample_rate
             
-            # Write combined audio to WAV file
-            log_print(f"💾 Writing combined audio to WAV file...", DEBUG)
+            log_print(f"💾 Creating WAV: {num_samples} samples, {expected_duration:.2f}s", DEBUG)
+            
+            # Create WAV file
             with wave.open(debug_wav_path, 'wb') as wav_file:
-                wav_file.setnchannels(1)  # Mono
-                wav_file.setsampwidth(2)  # 16-bit = 2 bytes
+                wav_file.setnchannels(1)
+                wav_file.setsampwidth(2)
                 wav_file.setframerate(sample_rate)
-                wav_file.writeframes(all_audio_data)
+                wav_file.writeframes(pcm_buffer)
             
-            # Verify the written file
+            # Verify
             try:
                 with wave.open(debug_wav_path, 'rb') as verify_wav:
-                    num_frames = verify_wav.getnframes()
-                    actual_sample_rate = verify_wav.getframerate()
-                    duration = num_frames / actual_sample_rate
+                    actual_frames = verify_wav.getnframes()
+                    actual_duration = actual_frames / verify_wav.getframerate()
                     
-                    log_print(f"✅ COMPLETE debug WAV file written successfully", INFO)
+                    log_print(f"✅ Debug WAV written", INFO)
                     log_print(f"💾 File: {debug_wav_path}", INFO)
-                    log_print(f"💾 Duration: {duration:.2f}s", INFO)
-                    log_print(f"💾 Frames: {num_frames}", DEBUG)
-                    log_print(f"💾 Sample rate: {actual_sample_rate}Hz", DEBUG)
-                    log_print(f"💾 Channels: {verify_wav.getnchannels()}", DEBUG)
-                    log_print(f"💾 Sample width: {verify_wav.getsampwidth()} bytes", DEBUG)
+                    log_print(f"💾 Duration: {actual_duration:.2f}s", INFO)
                     
-                    if abs(duration - total_duration) > 0.1:
-                        log_print(f"⚠️  Duration mismatch: expected {total_duration:.2f}s, got {duration:.2f}s", WARNING)
+                    if abs(actual_duration - expected_duration) > 0.1:
+                        log_print(f"⚠️  Duration mismatch: expected {expected_duration:.2f}s, got {actual_duration:.2f}s", WARNING)
                     
                     return True
                     
             except Exception as verify_error:
-                log_print(f"⚠️  Could not verify WAV file: {verify_error}", WARNING)
-                log_print(f"✅ Debug WAV file written (unverified): {debug_wav_path}", INFO)
+                log_print(f"⚠️  Verification failed: {verify_error}", WARNING)
                 return True
         
         except Exception as e:
-            log_print(f"❌ Failed to write complete debug WAV file: {str(e)}", ERROR)
-            
-            # Fallback: try simple WAV writing
-            try:
-                fallback_path = f"tts_debug_fallback_{int(time.time())}.wav"
-                log_print(f"💾 Trying fallback WAV writing to {fallback_path}", INFO)
-                
-                if len(audio_buffer) > 0:
-                    with wave.open(fallback_path, 'wb') as wav_file:
-                        wav_file.setnchannels(1)
-                        wav_file.setsampwidth(2)
-                        wav_file.setframerate(sample_rate)
-                        
-                        # If it starts with RIFF, try to extract audio data
-                        if audio_buffer[:4] == b'RIFF' and len(audio_buffer) > 44:
-                            wav_file.writeframes(audio_buffer[44:])
-                        else:
-                            wav_file.writeframes(audio_buffer)
-                    
-                    log_print(f"✅ Fallback WAV file written: {fallback_path}", INFO)
-                    return True
-            except Exception as fallback_error:
-                log_print(f"❌ Fallback also failed: {fallback_error}", ERROR)
-            
+            log_print(f"❌ Failed to write debug WAV: {e}", ERROR)
             return False
                 
     async def _streaming_worker(self):
