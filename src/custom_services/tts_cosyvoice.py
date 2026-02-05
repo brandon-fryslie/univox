@@ -12,6 +12,7 @@ import threading
 import queue
 import wave
 import logging
+from abc import ABC, abstractmethod
 from datetime import datetime
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
@@ -30,15 +31,54 @@ from ..resilience.bulkhead import Bulkhead, BulkheadFullError
 TTS_TIMEOUT = int(os.getenv("TTS_TIMEOUT", "60"))
 TTS_USE_WEBSOCKET = os.getenv("TTS_USE_WEBSOCKET", "true").lower() == "true"
 TTS_CLIENT_DEBUG_WRITE_AUDIO = os.getenv("TTS_CLIENT_DEBUG_WRITE_AUDIO", "false").lower() == "true"
+TTS_DEFAULT_CODEC = os.getenv("TTS_DEFAULT_CODEC", "opus").lower() # 'opus' or 'pcm'
 
-JITTER_BUFFER_TARGET_BYTES = 11025
-SAMPLE_RATE = 22050
+JITTER_BUFFER_TARGET_BYTES = 4096 
 
-# Local logging helper with Milliseconds
 def _log(message: str, level=INFO):
     now = datetime.now().strftime("%H:%M:%S.%f")[:-3]
     print(f"[{now}] [{level}] {message}")
 
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# 📦 CODEC STRATEGIES
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+class CodecDecoder(ABC):
+    @abstractmethod
+    def decode(self, chunk: bytes) -> np.ndarray: pass
+    @abstractmethod
+    def get_sample_rate(self) -> int: pass
+
+class PcmDecoder(CodecDecoder):
+    def get_sample_rate(self): return 22050
+    def decode(self, chunk: bytes) -> np.ndarray:
+        return np.frombuffer(chunk, dtype=np.int16)
+
+class OpusDecoder(CodecDecoder):
+    def __init__(self):
+        try:
+            import opuslib
+            self.decoder = opuslib.Decoder(24000, 1)
+        except ImportError:
+            _log("❌ opuslib not found. Install it for OPUS support.", ERROR)
+            raise
+    
+    def get_sample_rate(self): return 24000
+    
+    def decode(self, chunk: bytes) -> np.ndarray:
+        try:
+            decoded = self.decoder.decode(chunk, 480) # 20ms frame
+            return np.frombuffer(decoded, dtype=np.int16)
+        except Exception as e:
+            _log(f"Opus decode error: {e}", WARNING)
+            return np.array([], dtype=np.int16)
+
+def get_decoder(codec_name: str) -> CodecDecoder:
+    if codec_name == 'opus': return OpusDecoder()
+    return PcmDecoder()
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# 🛠️ UTILS
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 class TextBufferManager:
     def __init__(self):
         self._pending_text: str = ""
@@ -66,17 +106,21 @@ class DirectAudioPlayer:
     def __init__(self):
         self._stream = None
         self._available = False
+        self._current_rate = 0
         
-    async def initialize(self):
+    async def initialize(self, sample_rate: int):
+        if self._stream and self._current_rate == sample_rate: return
+        await self.shutdown()
         try:
             import sounddevice as sd
             self._available = True
+            self._current_rate = sample_rate
             self._stream = sd.OutputStream(
-                samplerate=SAMPLE_RATE, channels=1, dtype='int16', 
-                latency='low', blocksize=0
+                samplerate=sample_rate, channels=1, dtype='int16', 
+                latency='low', blocksize=1024
             )
             self._stream.start()
-            _log("✅ [Audio] Gapless OutputStream initialized", SUCCESS)
+            _log(f"✅ [Audio] Output Stream started @ {sample_rate}Hz", SUCCESS)
         except Exception as e:
             self._available = False
             _log(f"⚠️  [Audio] Output init failed: {e}", WARNING)
@@ -85,6 +129,7 @@ class DirectAudioPlayer:
         if self._stream:
             self._stream.stop()
             self._stream.close()
+            self._stream = None
 
     async def play_audio(self, data: np.ndarray):
         if self._available and self._stream:
@@ -106,11 +151,24 @@ class CosyVoiceTTSService(FrameProcessor):
         self._speaking = speaking_state if speaking_state else {}
         self._lock = asyncio.Lock()
         self.session = None
-        _log(f"✅ [TTS] Client configured: {api_url}", SUCCESS)
+        
+        # Initialize Strategy
+        self.codec_name = TTS_DEFAULT_CODEC
+        try:
+            self.decoder = get_decoder(self.codec_name)
+        except Exception:
+            _log(f"⚠️ Failed to load {self.codec_name}, falling back to PCM", WARNING)
+            self.codec_name = "pcm"
+            self.decoder = get_decoder("pcm")
+            
+        _log(f"✅ [TTS] Service Configured", SUCCESS)
+        _log(f"   🔗 Endpoint: {api_url}", INFO)
+        _log(f"   🎧 Codec:    {self.codec_name.upper()}", INFO)
+        _log(f"   🎼 Rate:     {self.decoder.get_sample_rate()}Hz", INFO)
 
     async def start(self, frame: StartFrame):
         self.session = aiohttp.ClientSession()
-        await self._player.initialize()
+        await self._player.initialize(self.decoder.get_sample_rate())
 
     async def stop(self):
         await self._player.shutdown()
@@ -149,10 +207,11 @@ class CosyVoiceTTSService(FrameProcessor):
 
     async def _stream_ws(self, text, direction):
         url = self.api_url.replace('http', 'ws').replace('/v1/audio/speech', '/v1/audio/speech/stream')
-        jitter_buffer = bytearray()
+        jitter_buffer = [] 
         full_session_audio = bytearray() if TTS_CLIENT_DEBUG_WRITE_AUDIO else None
         
         is_buffering = True
+        buffered_samples = 0
         start_t = time.time()
         
         _log(f"🔌 [TTS] Connecting WS...", DEBUG)
@@ -162,7 +221,8 @@ class CosyVoiceTTSService(FrameProcessor):
                 conn_time = (time.time() - start_t) * 1000
                 _log(f"✅ [TTS] WS Connected in {conn_time:.0f}ms", INFO)
                 
-                await ws.send(json.dumps({"text": text}))
+                # Send codec so server knows we are ready for it (though server defaults to env)
+                await ws.send(json.dumps({"text": text, "codec": self.codec_name}))
                 gen_start = time.time()
                 
                 while True:
@@ -177,23 +237,21 @@ class CosyVoiceTTSService(FrameProcessor):
                         else: 
                             if full_session_audio is not None: full_session_audio.extend(msg)
                             
+                            audio_chunk = self.decoder.decode(msg)
+                            if len(audio_chunk) == 0: continue
+
                             if is_buffering:
-                                jitter_buffer.extend(msg)
-                                if len(jitter_buffer) >= JITTER_BUFFER_TARGET_BYTES:
-                                    if len(jitter_buffer) % 2 != 0:
-                                        rem = jitter_buffer[-1:]
-                                        play = jitter_buffer[:-1]
-                                        jitter_buffer = rem
-                                    else:
-                                        play = jitter_buffer
-                                        jitter_buffer = bytearray()
-                                    
+                                jitter_buffer.append(audio_chunk)
+                                buffered_samples += len(audio_chunk)
+                                if (buffered_samples * 2) >= JITTER_BUFFER_TARGET_BYTES:
                                     lat = (time.time() - gen_start) * 1000
                                     _log(f"▶️  [Audio] Playback Started (Latency: {lat:.0f}ms)", INFO)
-                                    await self._player.play_audio(np.frombuffer(play, dtype=np.int16))
+                                    for chunk in jitter_buffer:
+                                        await self._player.play_audio(chunk)
+                                    jitter_buffer = []
                                     is_buffering = False
                             else:
-                                await self._player.play_audio(np.frombuffer(msg, dtype=np.int16))
+                                await self._player.play_audio(audio_chunk)
                                 
                     except websockets.exceptions.ConnectionClosed:
                         break
@@ -201,23 +259,21 @@ class CosyVoiceTTSService(FrameProcessor):
             _log(f"❌ [TTS] WS Error: {e}", ERROR)
             await self._req_http(text, direction)
 
-        if len(jitter_buffer) > 0:
-             if len(jitter_buffer) % 2 != 0: jitter_buffer = jitter_buffer[:-1]
-             if len(jitter_buffer) > 0:
-                 await self._player.play_audio(np.frombuffer(jitter_buffer, dtype=np.int16))
+        for chunk in jitter_buffer:
+             await self._player.play_audio(chunk)
 
         if full_session_audio:
             self._save_debug_wav(full_session_audio)
 
-    def _save_debug_wav(self, pcm_data: bytearray):
+    def _save_debug_wav(self, raw_bytes: bytearray):
+        if self.codec_name != "pcm": return
         try:
             filename = f"client_debug_{int(time.time())}.wav"
-            if len(pcm_data) % 2 != 0: pcm_data = pcm_data[:-1]
             with wave.open(filename, 'wb') as wf:
                 wf.setnchannels(1)
                 wf.setsampwidth(2)
-                wf.setframerate(SAMPLE_RATE)
-                wf.writeframes(pcm_data)
+                wf.setframerate(self.decoder.get_sample_rate())
+                wf.writeframes(raw_bytes)
             _log(f"💾 Client Audio Saved: {filename}", INFO)
         except Exception as e:
             _log(f"⚠️ Failed to save debug WAV: {e}", WARNING)

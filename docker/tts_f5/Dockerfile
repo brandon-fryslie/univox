@@ -3,6 +3,9 @@ FROM python:3.10-slim
 
 # 1. Install System Deps
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
+    vim \
+    net-tools \
+    libopus-dev \
     git build-essential ffmpeg wget \
     && rm -rf /var/lib/apt/lists/*
 

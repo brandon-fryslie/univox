@@ -6,3 +6,7 @@ uvicorn[standard]
 numpy
 # Optional: vector_quantize_pytorch if needed by specific versions
 num2words
+
+# Codecs
+opuslib
+

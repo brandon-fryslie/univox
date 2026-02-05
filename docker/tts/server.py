@@ -16,13 +16,14 @@ import uuid
 import gc
 import itertools
 import re
+from abc import ABC, abstractmethod
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, WebSocket
 from typing import Optional, List
 import logging
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-# 📝 LOGGING
+# 📝 LOGGING STRATEGY
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 logging.basicConfig(
@@ -33,16 +34,20 @@ logging.basicConfig(
 logger = logging.getLogger("CosyVoice")
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-# 🔧 CONFIGURATION
+# 🔧 CONFIGURATION & SYSTEM INFO
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# Core Settings
+MODEL_DIR = os.getenv("MODEL_DIR", "/models")
 TTS_MODEL_STREAMING = os.getenv("TTS_MODEL_STREAMING", "true").lower() == "true"
 TTS_SERVER_DEBUG_WRITE_AUDIO = os.getenv("TTS_SERVER_DEBUG_WRITE_AUDIO", "false").lower() == "true"
-DEBUG_PATH = "/app/debug_audio"
-SAMPLE_RATE = 22050
-WS_CHUNK_SIZE = int(os.getenv("WS_CHUNK_SIZE", "8192"))
+TTS_DEFAULT_CODEC = os.getenv("TTS_DEFAULT_CODEC", "opus").lower() # 'opus' or 'pcm'
 
-# 🔊 VOLUME SETTINGS
-VOLUME_GAIN = 1.2  # 1.0 = 100%, 1.2 = 120%
+# Audio Constants
+MODEL_SAMPLE_RATE = 22050
+OPUS_SAMPLE_RATE = 24000
+WS_CHUNK_SIZE = int(os.getenv("WS_CHUNK_SIZE", "8192"))
+VOLUME_GAIN = 1.2
+DEBUG_PATH = "/app/debug_audio"
 
 if TTS_SERVER_DEBUG_WRITE_AUDIO and not os.path.exists(DEBUG_PATH):
     os.makedirs(DEBUG_PATH, exist_ok=True)
@@ -72,6 +77,75 @@ try:
 except Exception: pass
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# 📦 CODEC SYSTEM (Single Selection)
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+class AudioCodec(ABC):
+    """Base class for audio encoding strategies."""
+    @abstractmethod
+    def process(self, audio_tensor: torch.Tensor) -> List[bytes]:
+        pass
+    
+    @abstractmethod
+    def get_sample_rate(self) -> int:
+        pass
+
+class PcmCodec(AudioCodec):
+    """Pass-through PCM codec."""
+    def get_sample_rate(self) -> int:
+        return MODEL_SAMPLE_RATE
+
+    def process(self, audio_tensor: torch.Tensor) -> List[bytes]:
+        audio_np = audio_tensor.cpu().numpy() * 32767 * VOLUME_GAIN
+        audio_np = np.clip(audio_np, -32768, 32767).astype(np.int16)
+        return [audio_np.tobytes()]
+
+class OpusCodec(AudioCodec):
+    """Opus codec with 24kHz resampling."""
+    def __init__(self):
+        try:
+            import opuslib
+            self.encoder = opuslib.Encoder(OPUS_SAMPLE_RATE, 1, 'voip')
+        except ImportError:
+            logger.error("❌ 'opuslib' not found. Please pip install opuslib and libopus-dev.")
+            raise
+
+        self.resampler = torchaudio.transforms.Resample(orig_freq=MODEL_SAMPLE_RATE, new_freq=OPUS_SAMPLE_RATE)
+        self.buffer = torch.tensor([])
+        self.frame_size = int(OPUS_SAMPLE_RATE * 0.02) # 20ms
+
+    def get_sample_rate(self) -> int:
+        return OPUS_SAMPLE_RATE
+
+    def process(self, audio_tensor: torch.Tensor) -> List[bytes]:
+        output_packets = []
+        # Resample -> Gain -> Buffer
+        resampled = self.resampler(audio_tensor.cpu()) * VOLUME_GAIN
+        self.buffer = torch.cat([self.buffer, resampled])
+        
+        while len(self.buffer) >= self.frame_size:
+            frame_tensor = self.buffer[:self.frame_size]
+            self.buffer = self.buffer[self.frame_size:]
+            
+            pcm_data = (frame_tensor.numpy() * 32767).astype(np.int16)
+            try:
+                encoded_packet = self.encoder.encode(pcm_data.tobytes(), self.frame_size)
+                output_packets.append(encoded_packet)
+            except Exception as e:
+                logger.error(f"❌ Opus Encode Error: {e}")
+                
+        return output_packets
+
+# Initialize the SINGLE Global Codec Strategy
+try:
+    if TTS_DEFAULT_CODEC == "opus":
+        GLOBAL_CODEC = OpusCodec()
+    else:
+        GLOBAL_CODEC = PcmCodec()
+except Exception as e:
+    logger.error(f"❌ Failed to initialize codec '{TTS_DEFAULT_CODEC}': {e}")
+    sys.exit(1)
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 🛠️ INTERNAL TOOLS
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 class RepetitionFilter:
@@ -81,6 +155,7 @@ class RepetitionFilter:
         self.history_size = history_size
         
     def is_repeating(self, new_chunk: np.ndarray) -> bool:
+        if len(new_chunk) < 500: return False 
         for old_chunk in self.history:
             if len(new_chunk) != len(old_chunk): continue
             if np.array_equal(new_chunk, old_chunk): return True
@@ -89,7 +164,6 @@ class RepetitionFilter:
         return False
 
 def normalize_text(text: str) -> str:
-    """Cleans text for pronunciation."""
     if not text: return ""
     replacements = {
         r"\bMt\.": "Mount", r"\bSt\.": "Saint", r"\bDr\.": "Doctor",
@@ -101,12 +175,11 @@ def normalize_text(text: str) -> str:
     cleaned = text
     for pattern, rep in replacements.items():
         cleaned = re.sub(pattern, rep, cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r'(\d+),(?=\d{3})', r'\1', cleaned) # Fix "20,000"
-    cleaned = re.sub(r'(\d)\.(\d)', r'\1 point \2', cleaned) # Fix "1.5"
+    cleaned = re.sub(r'(\d+),(?=\d{3})', r'\1', cleaned) 
+    cleaned = re.sub(r'(\d)\.(\d)', r'\1 point \2', cleaned)
     return cleaned
 
 def generate_synthetic_spk2info(model_dir: str):
-    """Generates 3D tensors for 0.5B model."""
     spk2info_path = os.path.join(model_dir, 'spk2info.pt')
     logger.info(f"🔨 Generating synthetic spk2info.pt at {spk2info_path}")
     speakers = ["中文女", "中文男", "英文女", "英文男", "日语女", "日语男", "韩语女", "粤语女"]
@@ -117,11 +190,10 @@ def generate_synthetic_spk2info(model_dir: str):
     logger.info(f"✅ Generated 3D spk2info.pt")
 
 def get_dummy_prompt_wav():
-    """Generates silent prompt."""
     try:
         path = "/tmp/dummy_prompt.wav"
         if not os.path.exists(path):
-            sr = 22050
+            sr = MODEL_SAMPLE_RATE
             data = torch.zeros(1, int(sr * 0.5)) 
             torchaudio.save(path, data, sr)
     except Exception as e:
@@ -130,15 +202,20 @@ def get_dummy_prompt_wav():
     return "/tmp/dummy_prompt.wav"
 
 async def _save_server_debug_audio(all_chunks: list, req_id: str):
+    """Saves generated audio to disk. Only works for PCM currently."""
     if not TTS_SERVER_DEBUG_WRITE_AUDIO or not all_chunks: return
     try:
-        full_audio = np.concatenate(all_chunks)
+        if isinstance(GLOBAL_CODEC, OpusCodec):
+            logger.debug("ℹ️  [Debug] Skipping WAV save for OPUS stream")
+            return
+
+        full_audio = b''.join(all_chunks)
         filename = f"{DEBUG_PATH}/server_{req_id}_{int(time.time())}.wav"
         with wave.open(filename, 'wb') as wf:
             wf.setnchannels(1)
             wf.setsampwidth(2)
-            wf.setframerate(SAMPLE_RATE)
-            wf.writeframes(full_audio.tobytes())
+            wf.setframerate(MODEL_SAMPLE_RATE)
+            wf.writeframes(full_audio)
         logger.info(f"💾 [Debug] Saved audio to {filename}")
     except Exception as e:
         logger.error(f"❌ Failed to save debug audio: {e}")
@@ -157,29 +234,42 @@ DEFAULT_SPEAKER = '英文女'
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global model_manager
-    guest_path = os.getenv("MODEL_DIR", "/models")
     
-    logger.info(f"🗣️  UNIVOX COSYVOICE SERVER STARTING")
+    # 📝 UPDATED STARTUP LOGS WITH ICONS
+    print("="*60)
+    print(f"🗣️  UNIVOX COSYVOICE SERVER STARTING")
+    print(f"   📂 Model Path:    {MODEL_DIR}")
+    print(f"   🎧 Default Codec: {TTS_DEFAULT_CODEC.upper()}")
+    print(f"   🌊 Streaming:     {TTS_MODEL_STREAMING}")
+    print(f"   🔊 Volume Gain:   {int(VOLUME_GAIN * 100)}%")
+    print(f"   🎼 Output Rate:   {GLOBAL_CODEC.get_sample_rate()} Hz")
+    if torch.cuda.is_available():
+        print(f"   🎮 GPU:           {torch.cuda.get_device_name(0)}")
+        print(f"   💾 VRAM:          {torch.cuda.get_device_properties(0).total_memory / 1e9:.2f} GB")
+    else:
+        print(f"   ⚙️  Device:        CPU (Warning: Slow)")
+    print("="*60)
     
     try:
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
             gc.collect()
 
-        os.chdir(guest_path)
+        os.chdir(MODEL_DIR)
         
-        spk2info_path = os.path.join(guest_path, 'spk2info.pt')
+        spk2info_path = os.path.join(MODEL_DIR, 'spk2info.pt')
         if os.path.exists(spk2info_path):
             os.remove(spk2info_path)
-        generate_synthetic_spk2info(guest_path)
+        generate_synthetic_spk2info(MODEL_DIR)
 
         from cosyvoice.cli.cosyvoice import AutoModel
-        model_manager.model = AutoModel(model_dir=guest_path)
+        model_manager.model = AutoModel(model_dir=MODEL_DIR)
         model_manager.device = "cuda" if torch.cuda.is_available() else "cpu"
         
         get_dummy_prompt_wav()
         logger.info(f"✅ [Ready] Model Loaded on {model_manager.device}")
         
+        # Warmup
         try:
             gen = model_manager.model.inference_sft("Ready.", DEFAULT_SPEAKER, stream=TTS_MODEL_STREAMING)
             for _ in gen: pass
@@ -208,7 +298,11 @@ app = FastAPI(title="UNIVOX CosyVoice TTS", lifespan=lifespan)
 @app.get("/health")
 async def health():
     if not model_manager.model: raise HTTPException(status_code=503)
-    return {"status": "healthy"}
+    return {
+        "status": "healthy",
+        "codec": TTS_DEFAULT_CODEC,
+        "device": model_manager.device
+    }
 
 @app.websocket("/v1/audio/speech/stream")
 async def websocket_speech_stream(websocket: WebSocket):
@@ -236,6 +330,7 @@ async def websocket_speech_stream(websocket: WebSocket):
         first_byte_time = None
         output = None
         
+        # Inference
         try:
             output = model_manager.model.inference_sft(text, DEFAULT_SPEAKER, stream=True)
             first_item = next(output)
@@ -252,8 +347,8 @@ async def websocket_speech_stream(websocket: WebSocket):
                 await websocket.close(code=1011)
                 return
 
-        metrics = {"samples": 0, "chunks": 0}
-        all_audio_chunks = [] if TTS_SERVER_DEBUG_WRITE_AUDIO else None
+        metrics = {"samples": 0, "chunks": 0, "bytes_sent": 0}
+        all_chunks_debug = [] if TTS_SERVER_DEBUG_WRITE_AUDIO else None
         
         has_speech_started = False
         SILENCE_THRESHOLD = 100 
@@ -264,46 +359,44 @@ async def websocket_speech_stream(websocket: WebSocket):
                 audio_tensor = item["tts_speech"]
                 if audio_tensor.dim() > 1: audio_tensor = audio_tensor.reshape(-1)
                 
-                audio_np = audio_tensor.cpu().numpy()
+                # Analyze Raw Samples (Before Encoding)
+                raw_np = (audio_tensor.cpu().numpy() * 32767).astype(np.int16)
                 
-                # 🔊 VOLUME BOOST & CLIPPING
-                # Multiply by Gain (1.2) before casting to Int16 to preserve quality
-                audio_np = audio_np * 32767 * VOLUME_GAIN
-                # Hard Clip to ensure valid Int16 range
-                audio_np = np.clip(audio_np, -32768, 32767).astype(np.int16)
-                
-                # Filter 1: Trim Leading Silence
+                # Filter 1: Silence
                 if not has_speech_started:
-                    peak = np.max(np.abs(audio_np))
+                    peak = np.max(np.abs(raw_np))
                     if peak < SILENCE_THRESHOLD: continue 
                     else: has_speech_started = True
                 
                 # Filter 2: Loop Detection
-                if rep_filter.is_repeating(audio_np):
+                if rep_filter.is_repeating(raw_np):
                     logger.warning(f"⚠️ [{req_id}] Loop detected. Stopping stream.")
                     break 
 
-                metrics["samples"] += len(audio_np)
-                metrics["chunks"] += 1
+                # Process using Global Codec (Opus/PCM)
+                encoded_packets = GLOBAL_CODEC.process(audio_tensor)
                 
-                if first_byte_time is None:
+                metrics["samples"] += len(raw_np)
+                
+                if first_byte_time is None and len(encoded_packets) > 0:
                     first_byte_time = time.time()
                     latency_ms = (first_byte_time - start_time) * 1000
                     logger.info(f"⚡ [{req_id}] First chunk: {latency_ms:.0f}ms")
 
-                if all_audio_chunks is not None:
-                    all_audio_chunks.append(audio_np.copy())
-                
-                await websocket.send_bytes(audio_np.tobytes())
+                for packet in encoded_packets:
+                    metrics["chunks"] += 1
+                    metrics["bytes_sent"] += len(packet)
+                    if all_chunks_debug is not None: all_chunks_debug.append(packet)
+                    await websocket.send_bytes(packet)
 
         total_time = time.time() - start_time
-        audio_duration = metrics["samples"] / SAMPLE_RATE
+        audio_duration = metrics["samples"] / MODEL_SAMPLE_RATE
         rtf = total_time / audio_duration if audio_duration > 0 else 0
         
         logger.info(f"✅ [{req_id}] Done. Audio: {audio_duration:.2f}s | Gen Time: {total_time:.2f}s | RTF: {rtf:.2f}")
         
-        if all_audio_chunks:
-            await _save_server_debug_audio(all_audio_chunks, req_id)
+        if all_chunks_debug:
+            await _save_server_debug_audio(all_chunks_debug, req_id)
         
         await websocket.send_json({"done": True, "duration_sec": audio_duration})
         await asyncio.sleep(0.05) 

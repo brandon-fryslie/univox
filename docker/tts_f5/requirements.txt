@@ -19,3 +19,7 @@ python-multipart
 cached_path
 tomli
 matplotlib
+
+# Codecs
+opuslib
+

@@ -57,3 +57,6 @@ pyarrow>=14.0.0,<19.0.0    # ← REQUIRED: transformers/datasets metadata parsin
 matplotlib==3.7.5          # ← REQUIRED: librosa.display indirect import path
 gdown==5.1.0               # ← REQUIRED: CosyVoice model loading paths (even with HF-native)
 wget==3.2                  # ← REQUIRED: fallback download utility in CosyVoice utils
+
+# Codecs
+opuslib==3.0.1

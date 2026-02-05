@@ -12,10 +12,11 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # Install Python 3.11 + system deps (CPU-only, no CUDA libs needed for ONNX)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates git curl wget vim \
+    ca-certificates git curl wget vim net-tools \
     python3.11 python3.11-venv python3.11-dev \
     libsndfile1 libsndfile1-dev libopenblas-dev libgomp1 \
     ffmpeg libgl1 libglib2.0-0 \
+    libopus-dev \
     cmake build-essential && \
     rm -rf /var/lib/apt/lists/*
 

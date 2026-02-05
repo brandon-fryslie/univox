@@ -6,6 +6,9 @@ WORKDIR /app
 # Install system dependencies
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
     git \
+    vim \
+    net-tools \
+    libopus-dev \
     build-essential \
     libsndfile1 \
     ffmpeg \
