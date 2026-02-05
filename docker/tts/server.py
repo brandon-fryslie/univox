@@ -8,6 +8,7 @@ HF-NATIVE COSYVOICE SERVER (ModelScope-Free) with Optimizations
 - Optimized for performance with streaming and better error handling
 - Support for single-chunk (non-streaming) inference mode
 """
+import json
 import os
 import sys
 import io
@@ -565,143 +566,288 @@ async def _async_return_buffer(buf):
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 @app.websocket("/v1/audio/speech/stream")
 async def websocket_speech_stream(websocket: WebSocket):
-    """Optimized WebSocket endpoint for real-time TTS streaming with chunked delivery."""
-    await websocket.accept()
+    """
+    Enhanced WebSocket endpoint for real-time TTS streaming.
     
-    if not model_manager.is_ready:
-        await websocket.close(code=1011, reason="Model not ready")
-        return
+    Features:
+    - Low-latency audio streaming with proper chunking
+    - Server-side audio debugging
+    - Crossfade between audio segments
+    - Comprehensive metrics and logging
+    - Graceful error handling
+    """
     
+    # Import io at the function level to ensure availability
+    import io
+    import uuid
+
+    # Configuration
+    DEBUG_AUDIO = os.getenv("TTS_SERVER_DEBUG_WRITE_AUDIO", "false").lower() == "true"
+    DEBUG_PATH = "/app/debug_audio"  # Path for debug audio files
+    SAMPLE_RATE = 22050
+    DUPLEX_PADDING_SAMPLES = int(0.03 * SAMPLE_RATE) if os.getenv("DUPLEX_MODE", "true").lower() == "true" else 0
+    OVERLAP_SAMPLES = int(os.getenv("TTS_WS_OVERLAP_SAMPLES", "256"))
+    
+    # Create debug directory if needed
+    if DEBUG_AUDIO and not os.path.exists(DEBUG_PATH):
+        os.makedirs(DEBUG_PATH, exist_ok=True)
+    
+    # log_print(f"🔌 WebSocket connection initiated from {websocket.client}", INFO)
+
+    # Main connection loop
+    connection_id = str(uuid.uuid4())[:8]
+    logger.debug(f"🆔 Starting WebSocket session {connection_id}")
+
+    session_metrics = {
+    "chunks_generated": 0,
+    "total_samples": 0,
+    "audio_bytes_sent": 0,
+    "first_chunk_latency": None
+    }
+
     try:
+        # Accept the connection
+        await websocket.accept()
+        logger.info(f"✅ WebSocket connection accepted")
+        
+        if not model_manager.is_ready:
+            error_msg = "Model not ready"
+            logger.error(f"❌ {error_msg}")
+            await websocket.close(code=1011, reason=error_msg)
+            return
+                
         while True:
-            # Receive JSON message from client
-            data = await websocket.receive_json()
-            text = data.get("text", "")
-            
-            if not text:
-                await websocket.send_json({"error": "Empty text provided"})
-                continue
-            
-            start_time = time.time()
-            
-            # Select optimal mode based on text length
-            mode = _select_optimal_mode(text, "cross_lingual")
-            prompt_wav = get_cross_lingual_prompt_wav()
-            
-            # Generate audio with streaming - yield chunks as they're produced
-            if mode == "sft" or not prompt_wav:
-                output = model_manager.model.inference_sft(text, DEFAULT_SPEAKER, stream=TTS_MODEL_STREAMING)
-            else:
-                try:
-                    output = model_manager.model.inference_cross_lingual(text, prompt_wav, stream=TTS_MODEL_STREAMING)
-                except AssertionError as e:
-                    if "30s" in str(e):
-                        print(f"⚠️  WebSocket: Prompt audio > 30s, falling back to SFT mode", flush=True)
-                        output = model_manager.model.inference_sft(text, DEFAULT_SPEAKER, stream=TTS_MODEL_STREAMING)
-                    else:
-                        raise
-            
-            chunk_index = 0
-            total_samples = 0
-            first_chunk_time = None
-            
-            # Get overlap settings from environment
-            overlap_samples = int(os.getenv("TTS_WS_OVERLAP_SAMPLES", "256"))
-            sample_rate = 22050
-            
-            # Store previous chunk for overlap
-            prev_chunk = None
-            
-            # Stream audio chunks as they're generated
-            for item in output:
-                if "tts_speech" in item:
-                    audio_tensor = item["tts_speech"]
-                    audio_np = audio_tensor.squeeze(0).cpu().numpy()
-                    audio_np = np.clip(audio_np * 32767, -32768, 32767).astype(np.int16)
-                    
-                    # Track first chunk timing for metrics
-                    if first_chunk_time is None:
-                        first_chunk_time = time.time() - start_time
-                    
-                    total_samples += len(audio_np)
-                    
-                    # Add duplex padding only to first chunk
-                    if chunk_index == 0 and os.getenv("DUPLEX_MODE", "true").lower() == "true":
-                        padding_samples = int(0.03 * sample_rate)
-                        audio_np = np.concatenate([audio_np, np.zeros(padding_samples, dtype=np.int16)])
-                    
-                    # Apply overlap/crossfade with previous chunk
-                    # For WebSocket: Apply crossfade to current chunk's beginning
-                    # Note: prev_chunk was already sent, so we only modify current chunk
-                    if prev_chunk is not None and overlap_samples > 0:
-                        prev_len = len(prev_chunk)
-                        if prev_len >= overlap_samples and len(audio_np) >= overlap_samples:
-                            # Get overlap regions
-                            prev_overlap = prev_chunk[prev_len - overlap_samples:]
-                            curr_overlap = audio_np[:overlap_samples]
-                            
-                            # Create linear crossfade envelope
-                            fade_in = np.linspace(0, 1, overlap_samples)
-                            fade_out = np.linspace(1, 0, overlap_samples)
-                            
-                            # Apply crossfade: blend prev_overlap and curr_overlap
-                            crossfade = (prev_overlap * fade_out + curr_overlap * fade_in).astype(np.int16)
-                            
-                            # Replace the beginning of current chunk with crossfade
-                            audio_np[:overlap_samples] = crossfade
-                    
-                    # Update previous chunk (for next iteration)
-                    prev_chunk = audio_np.copy()
-                    
-                    # Create WAV header for first chunk only
-                    if chunk_index == 0:
-                        wav_buffer = _get_audio_buffer()
+            try:
+                # Receive JSON message from client
+                logger.debug(f"📥 Waiting for message in session {connection_id}...")
+                data = await websocket.receive_json()
+                text = data.get("text", "")
+                
+                if not text:
+                    error_msg = "Empty text provided"
+                    logger.warning(f"⚠️  {error_msg}")
+                    await websocket.send_json({"error": error_msg})
+                    continue
+                
+                # Log request
+                text_preview = text[:50] + "..." if len(text) > 50 else text
+                logger.info(f"📝 TTS Request: {text_preview}")
+                logger.debug(f"📊 Text length: {len(text)} chars, session: {connection_id}")
+                
+                start_time = time.time()
+                
+                # Select optimal inference mode
+                mode = _select_optimal_mode(text, "cross_lingual")
+                prompt_wav = get_cross_lingual_prompt_wav()
+                
+                logger.debug(f"🎛️  Selected inference mode: {mode}")
+                
+                # Generate audio with streaming
+                if mode == "sft" or not prompt_wav:
+                    if not prompt_wav:
+                        logger.warning(f"⚠️  Prompt wav not available, using SFT mode")
+                    output = model_manager.model.inference_sft(text, DEFAULT_SPEAKER, stream=TTS_MODEL_STREAMING)
+                else:
+                    try:
+                        output = model_manager.model.inference_cross_lingual(text, prompt_wav, stream=TTS_MODEL_STREAMING)
+                    except AssertionError as e:
+                        if "30s" in str(e):
+                            logger.warning(f"⚠️  Prompt audio > 30s, falling back to SFT mode")
+                            output = model_manager.model.inference_sft(text, DEFAULT_SPEAKER, stream=TTS_MODEL_STREAMING)
+                        else:
+                            raise
+                
+                # Initialize audio collection for streaming
+                chunk_index = 0
+                prev_chunk = None
+                all_audio_chunks = []  # For debug/complete audio collection
+                
+                # Stream audio chunks as they're generated
+                logger.info(f"🎵 Starting audio generation in session {connection_id}...")
+                
+                for item in output:
+                    if "tts_speech" in item:
+                        # Extract and process audio tensor
+                        audio_tensor = item["tts_speech"]
+                        audio_np = audio_tensor.squeeze(0).cpu().numpy()
+                        
+                        # Track first chunk timing
+                        if session_metrics["first_chunk_latency"] is None:
+                            session_metrics["first_chunk_latency"] = time.time() - start_time
+                            logger.debug(f"⚡ First chunk latency: {session_metrics['first_chunk_latency']:.3f}s")
+                        
+                        # Apply processing pipeline
+                        # 1. Convert to int16 with clipping
+                        audio_np = np.clip(audio_np * 32767, -32768, 32767).astype(np.int16)
+                        
+                        # 2. Update metrics
+                        session_metrics["chunks_generated"] += 1
+                        session_metrics["total_samples"] += len(audio_np)
+                        
+                        # 3. Add duplex padding to first chunk only
+                        if chunk_index == 0 and DUPLEX_PADDING_SAMPLES > 0:
+                            audio_np = np.concatenate([
+                                audio_np, 
+                                np.zeros(DUPLEX_PADDING_SAMPLES, dtype=np.int16)
+                            ])
+                            logger.debug(f"🔊 Added duplex padding: {DUPLEX_PADDING_SAMPLES} samples")
+                        
+                        # 4. Apply crossfade between chunks
+                        if prev_chunk is not None and OVERLAP_SAMPLES > 0:
+                            prev_len = len(prev_chunk)
+                            if prev_len >= OVERLAP_SAMPLES and len(audio_np) >= OVERLAP_SAMPLES:
+                                # Get overlap regions
+                                prev_overlap = prev_chunk[prev_len - OVERLAP_SAMPLES:]
+                                curr_overlap = audio_np[:OVERLAP_SAMPLES]
+                                
+                                # Create crossfade envelope
+                                fade_in = np.linspace(0, 1, OVERLAP_SAMPLES)
+                                fade_out = np.linspace(1, 0, OVERLAP_SAMPLES)
+                                
+                                # Apply crossfade
+                                crossfade = (prev_overlap * fade_out + curr_overlap * fade_in).astype(np.int16)
+                                
+                                # Replace beginning of current chunk with crossfade
+                                audio_np[:OVERLAP_SAMPLES] = crossfade
+                                logger.debug(f"🔀 Applied crossfade: {OVERLAP_SAMPLES} samples")
+                        
+                        # 5. Store for debug purposes
+                        all_audio_chunks.append(audio_np.copy())
+                        
+                        # 6. Prepare audio for streaming
+                        # For WebSocket streaming, we send complete WAV files for each chunk
+                        # This ensures the client can parse each segment independently
+                        wav_buffer = io.BytesIO()
                         with wave.open(wav_buffer, 'wb') as wav_file:
                             wav_file.setnchannels(1)
                             wav_file.setsampwidth(2)
-                            wav_file.setframerate(sample_rate)
+                            wav_file.setframerate(SAMPLE_RATE)
                             wav_file.writeframes(audio_np.tobytes())
                         wav_buffer.seek(0)
                         wav_data = wav_buffer.read()
-                        _return_audio_buffer(wav_buffer)
-                    else:
-                        wav_data = audio_np.tobytes()
-                    
-                    # Stream in chunks for efficiency
-                    chunk_size = 8192
-                    for i in range(0, len(wav_data), chunk_size):
-                        chunk = wav_data[i:i+chunk_size]
-                        await websocket.send_bytes(chunk)
-                    
-                    chunk_index += 1
-            
-            # Calculate metrics
-            audio_duration_sec = total_samples / sample_rate if total_samples > 0 else 0
-            inference_time = time.time() - start_time
-            rtf = inference_time / audio_duration_sec if audio_duration_sec > 0 else 0
-            
-            # Send completion marker
-            await websocket.send_json({
-                "done": True, 
-                "duration_sec": round(audio_duration_sec, 2),
-                "inference_time_sec": round(inference_time, 2),
-                "rtf": round(rtf, 2),
-                "first_chunk_latency": round(first_chunk_time, 3) if first_chunk_time else None,
-                "overlap_samples": overlap_samples,
-                "sample_rate": sample_rate,
-                "message": f"WebSocket streaming complete. Crossfade applied to chunk boundaries ({overlap_samples} samples)."
-            })
-            
-            # Update metrics and cleanup
-            model_manager.inference_count += 1
-            model_manager.last_inference_time = inference_time
-            
+                        
+                        # 7. Stream in efficient chunks
+                        chunk_size = 8192  # Optimal for network transmission
+                        total_bytes = len(wav_data)
+                        bytes_sent = 0
+                        
+                        for i in range(0, total_bytes, chunk_size):
+                            chunk = wav_data[i:i + chunk_size]
+                            await websocket.send_bytes(chunk)
+                            bytes_sent += len(chunk)
+                        
+                        session_metrics["audio_bytes_sent"] += total_bytes
+                        
+                        logger.debug(f"📤 Sent chunk {chunk_index}: {len(audio_np)} samples, {total_bytes} bytes")
+                        
+                        # 8. Update for next iteration
+                        prev_chunk = audio_np.copy()
+                        chunk_index += 1
+                
+                # Calculate final metrics
+                total_duration = session_metrics["total_samples"] / SAMPLE_RATE
+                inference_time = time.time() - start_time
+                real_time_factor = inference_time / total_duration if total_duration > 0 else 0
+                
+                # Save debug audio if enabled
+                if DEBUG_AUDIO and all_audio_chunks:
+                    try:
+                        # Concatenate all audio chunks
+                        full_audio = np.concatenate(all_audio_chunks)
+                        
+                        # Generate unique filename
+                        timestamp = int(time.time())
+                        debug_filename = f"{DEBUG_PATH}/server_audio_{connection_id}_{timestamp}.wav"
+                        
+                        # Save as WAV file
+                        with wave.open(debug_filename, 'wb') as wav_file:
+                            wav_file.setnchannels(1)
+                            wav_file.setsampwidth(2)
+                            wav_file.setframerate(SAMPLE_RATE)
+                            wav_file.writeframes(full_audio.tobytes())
+                        
+                        # Calculate debug stats
+                        debug_duration = len(full_audio) / SAMPLE_RATE
+                        logger.info(f"💾 Server debug audio saved")
+                        logger.info(f"📁 File: {debug_filename}")
+                        logger.info(f"⏱️  Duration: {debug_duration:.2f}s")
+                        logger.debug(f"📊 Debug stats: {len(all_audio_chunks)} chunks, {len(full_audio)} samples")
+                        
+                    except Exception as debug_error:
+                        logger.warning(f"⚠️  Failed to save debug audio: {debug_error}")
+                        # Try to save raw data as fallback
+                        try:
+                            raw_filename = f"{DEBUG_PATH}/server_raw_{connection_id}_{timestamp}.bin"
+                            full_audio_bytes = b''.join([chunk.tobytes() for chunk in all_audio_chunks])
+                            with open(raw_filename, 'wb') as f:
+                                f.write(full_audio_bytes)
+                            logger.info(f"💾 Saved raw audio data: {raw_filename}")
+                        except Exception as raw_error:
+                            logger.error(f"❌ Failed to save raw audio: {raw_error}")
+                
+                # Send completion message with detailed metrics
+                completion_data = {
+                    "done": True,
+                    "duration_sec": round(total_duration, 3),
+                    "inference_time_sec": round(inference_time, 3),
+                    "rtf": round(real_time_factor, 3),
+                    "first_chunk_latency": round(session_metrics["first_chunk_latency"], 3) if session_metrics["first_chunk_latency"] else None,
+                    "total_chunks": session_metrics["chunks_generated"],
+                    "total_samples": session_metrics["total_samples"],
+                    "total_bytes": session_metrics["audio_bytes_sent"],
+                    "overlap_samples": OVERLAP_SAMPLES,
+                    "sample_rate": SAMPLE_RATE,
+                    "duplex_padding": DUPLEX_PADDING_SAMPLES,
+                    "session_id": connection_id,
+                    "message": f"Audio streaming complete. Generated {session_metrics['chunks_generated']} chunks."
+                }
+                
+                await websocket.send_json(completion_data)
+                
+                # Log completion summary
+                logger.info(f"✅ TTS streaming complete for session {connection_id}")
+                logger.info(f"📊 Summary:")
+                logger.info(f"  • Duration: {total_duration:.2f}s")
+                logger.info(f"  • Inference time: {inference_time:.2f}s")
+                logger.info(f"  • Real-time factor: {real_time_factor:.2f}")
+                logger.info(f"  • First chunk latency: {session_metrics['first_chunk_latency']:.3f}s")
+                logger.info(f"  • Chunks generated: {session_metrics['chunks_generated']}")
+                logger.info(f"  • Total samples: {session_metrics['total_samples']}")
+                
+                # Update model manager metrics
+                model_manager.inference_count += 1
+                model_manager.last_inference_time = inference_time
+                
+                logger.debug(f"🔄 Ready for next request in session {connection_id}")
+                
+            except json.JSONDecodeError as json_error:
+                error_msg = f"Invalid JSON received: {str(json_error)}"
+                logger.error(f"❌ {error_msg}")
+                await websocket.send_json({"error": error_msg})
+                continue
+                
+            except Exception as request_error:
+                error_msg = f"Request processing error: {str(request_error)}"
+                logger.info(f"❌ {error_msg}")
+                await websocket.send_json({"error": error_msg})
+                continue
+    
     except WebSocketDisconnect:
-        logger.info("WebSocket client disconnected")
-    except Exception as e:
+        logger.info(f"🔌 WebSocket client disconnected from session {connection_id}")
+        logger.debug(f"📊 Session stats: {session_metrics.get('chunks_generated', 0)} chunks generated")
+        
+    except Exception as connection_error:
         model_manager.error_count += 1
-        logger.error(f"WebSocket Error: {e}")
-        await websocket.close(code=1011, reason=str(e))
+        error_msg = f"WebSocket connection error: {str(connection_error)}"
+        logger.error(f"❌ {error_msg}")
+        
+        try:
+            await websocket.close(code=1011, reason=error_msg[:120])  # WebSocket close reason limited
+        except:
+            pass  # Already disconnected
+            
+    finally:
+        logger.info(f"🏁 WebSocket session {connection_id} terminated")
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 🚀 SERVER BOOTSTRAP (MUST be at END of file)
