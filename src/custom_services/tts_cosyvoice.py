@@ -32,8 +32,13 @@ TTS_TIMEOUT = int(os.getenv("TTS_TIMEOUT", "60"))
 TTS_USE_WEBSOCKET = os.getenv("TTS_USE_WEBSOCKET", "true").lower() == "true"
 TTS_CLIENT_DEBUG_WRITE_AUDIO = os.getenv("TTS_CLIENT_DEBUG_WRITE_AUDIO", "false").lower() == "true"
 TTS_DEFAULT_CODEC = os.getenv("TTS_DEFAULT_CODEC", "opus").lower() # 'opus' or 'pcm'
+JITTER_BUFFER_TARGET_BYTES = int(os.getenv("TTS_JITTER_BUFFER_BYTES", "4096"))
 
-JITTER_BUFFER_TARGET_BYTES = 4096 
+# Resilience Settings (Fetched from env)
+TTS_FAILURE_THRESHOLD = int(os.getenv("TTS_FAILURE_THRESHOLD", "3"))
+TTS_RECOVERY_TIMEOUT = float(os.getenv("TTS_RECOVERY_TIMEOUT", "30"))
+TTS_MAX_CONCURRENT = int(os.getenv("TTS_MAX_CONCURRENT", "1"))
+TTS_MAX_QUEUE = int(os.getenv("TTS_MAX_QUEUE", "5"))
 
 def _log(message: str, level=INFO):
     now = datetime.now().strftime("%H:%M:%S.%f")[:-3]
@@ -243,6 +248,7 @@ class CosyVoiceTTSService(FrameProcessor):
                             if is_buffering:
                                 jitter_buffer.append(audio_chunk)
                                 buffered_samples += len(audio_chunk)
+                                # Use env var for Jitter Buffer Size
                                 if (buffered_samples * 2) >= JITTER_BUFFER_TARGET_BYTES:
                                     lat = (time.time() - gen_start) * 1000
                                     _log(f"▶️  [Audio] Playback Started (Latency: {lat:.0f}ms)", INFO)

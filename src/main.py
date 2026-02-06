@@ -42,75 +42,69 @@ def force_exit_handler(sig, frame):
 
 signal.signal(signal.SIGINT, force_exit_handler)
 
-
-
-
-
 async def main():
     print(f"--- Starting Univox (Docker Mode) ---")
     print(f"--- Press SPACE to Talk. Press Ctrl+C to Quit. ---")
     
+    # Fetch Audio Params from Env
+    in_rate = int(os.getenv("AUDIO_INPUT_SAMPLE_RATE", "16000"))
+    out_rate = int(os.getenv("AUDIO_OUTPUT_SAMPLE_RATE", "24000"))
+    channels = int(os.getenv("AUDIO_INPUT_CHANNELS", "1"))
+
     transport = LocalAudioTransport(
         params=LocalAudioTransportParams(
-            audio_out_enabled=True,  # Enable audio output
+            audio_out_enabled=True,
+            audio_out_sample_rate=out_rate,
             audio_in_enabled=True, 
-            audio_in_sample_rate=16000, 
-            audio_in_channels=1,
+            audio_in_sample_rate=in_rate, 
+            audio_in_channels=channels,
         )
     )
 
     # Create shared speaking state for VAD suppression (in-memory lock)
-    # This allows TTS to signal STT not to process microphone input
     speaking_state = {}
     
-    # --- DYNAMIC TTS SELECTOR ---
-    engine_name = os.getenv("TTS_ENGINE", "cosyvoice").lower()
+    # Fetch Service URLs from Env
+    stt_url = os.getenv("STT_SERVER_URL", "ws://localhost:10000/v1/audio/transcriptions/ws")
+    tts_url = os.getenv("TTS_SERVER_URL", "http://localhost:9001/v1/audio/speech")
     
-    port_map = {
-        "cosyvoice": 9001,
-        "f5tts":     9002,
-        "chattts":   9003
-    }
-    
-    tts_port = port_map.get(engine_name, 9001)
-    tts_url = f"http://localhost:{tts_port}/v1/audio/speech"
+    print(f"\n🔌 STT URL: {stt_url}")
+    print(f"🔌 TTS URL: {tts_url}")
 
-    print(f"\n🎛️  Selected Engine: {engine_name.upper()}")
-    print(f"🔌 Connecting to Port: {tts_port} ({tts_url})")
-
-    stt = SenseVoiceSTTService(speaking_state=speaking_state)
-    
-    # CHANGED: Pass the dynamic URL and shared speaking state here
+    # Initialize Services
+    stt = SenseVoiceSTTService(url=stt_url, speaking_state=speaking_state)
     tts = CosyVoiceTTSService(api_url=tts_url, speaking_state=speaking_state)
 
-    llm_url = os.getenv("LLM_SERVER_URL", "http://127.0.0.1:8888/v1")
-    llm_model = os.getenv("LLM_MODEL_NAME", "qwen")
-    
+    # Fetch LLM Config from Env
+    llm_url = os.getenv("LLM_SERVER_URL", "http://localhost:8888/v1")
+    llm_model = os.getenv("LLM_MODEL_NAME", "qwen2.5-coder-14b-instruct")
+    llm_api_key = os.getenv("LLM_API_KEY", "mock-key")
+    system_msg = os.getenv("LLM_SYSTEM_MESSAGE", "You are Univox. Answer in one short sentence.")
+
     llm = OpenAILLMService(
-        api_key="mock-key",
+        api_key=llm_api_key,
         base_url=llm_url, 
         model=llm_model, 
     )
 
-    system_message = "You are Univox, a helpful AI assistant. Answer in one short sentence."
-    
-    # Create context aggregator with initial messages
+    # Create context aggregator
     context = OpenAILLMContext(
         messages=[
-            {"role": "system", "content": system_message}
+            {"role": "system", "content": system_msg}
         ]
     )
     context_aggregator = LLMUserContextAggregator(context)
     response_aggregator = LLMUserResponseAggregator()
     
-    # Simplified pipeline: STT -> LLM Context -> LLM -> Response Aggregator -> TTS
+    # Pipeline: STT -> LLM Context -> LLM -> Response Aggregator -> TTS
     pipeline = Pipeline([
         transport.input(),              
         stt,                            
-        context_aggregator,             # Set up LLM context
+        context_aggregator,             
         llm, 
         response_aggregator, 
         tts,                            
+        transport.output(),             
     ])
 
     task = PipelineTask(pipeline)

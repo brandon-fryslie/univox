@@ -14,13 +14,14 @@ from pipecat.frames.frames import (
     TranscriptionFrame, ErrorFrame, AudioRawFrame, StartFrame, Frame,
     UserStartedSpeakingFrame, UserStoppedSpeakingFrame
 )
-from ..utils import log_print, get_timestamp, INFO, DEBUG, WARNING, ERROR, SUCCESS
+from ..utils import log_print, INFO, DEBUG, WARNING, ERROR, SUCCESS
 
 # Import resilience patterns
 from ..resilience.circuit_breaker import CircuitBreaker, CircuitBreakerOpenError
 from ..resilience.bulkhead import Bulkhead, BulkheadFullError
 
 # Load STT settings from environment
+STT_SERVER_URL = os.getenv("STT_SERVER_URL", "ws://localhost:10000/v1/audio/transcriptions/ws")
 STT_SPEECH_THRESHOLD = float(os.getenv("STT_SPEECH_THRESHOLD", "2000.0"))
 STT_SILENCE_LIMIT = int(os.getenv("STT_SILENCE_LIMIT", "20"))
 
@@ -35,12 +36,12 @@ class ConversationResetFrame(Frame):
     """Frame to signal a conversation reset (e.g., when PTT button is pressed)."""
     pass
 
-
 class SenseVoiceSTTService(FrameProcessor):
-    def __init__(self, speaking_state: Optional[dict] = None, **kwargs):
+    def __init__(self, url: str = None, speaking_state: Optional[dict] = None, **kwargs):
         super().__init__(**kwargs)
         
-        self.ws_url = "ws://localhost:9000/v1/audio/transcriptions/ws"
+        # Use passed URL or fallback to Env Variable
+        self.ws_url = url if url else STT_SERVER_URL
         log_print(f"✅ STT Client Configured: {self.ws_url}", SUCCESS)
         
         # Audio Buffers
@@ -50,8 +51,7 @@ class SenseVoiceSTTService(FrameProcessor):
         self.SPEECH_THRESHOLD = STT_SPEECH_THRESHOLD 
         self.SILENCE_LIMIT = STT_SILENCE_LIMIT
         
-        # Shared speaking state for VAD suppression (in-memory lock)
-        # This allows TTS to signal STT not to process microphone input
+        # Shared speaking state for VAD suppression
         self._speaking_state = speaking_state if speaking_state is not None else {}
         self._speaking_lock = asyncio.Lock() if speaking_state is not None else None
         
@@ -64,15 +64,14 @@ class SenseVoiceSTTService(FrameProcessor):
         # Track PTT state for reset detection
         self._was_recording = self.is_recording
         
-        # Add circuit breaker for STT resilience (from src/resilience/)
+        # Add circuit breaker for STT resilience
         self._circuit_breaker = CircuitBreaker(
             "stt_sensevoice",
             failure_threshold=STT_FAILURE_THRESHOLD,
             recovery_timeout=STT_RECOVERY_TIMEOUT
         )
         
-        # Add bulkhead for STT resource isolation (from src/resilience/)
-        # Increased queue size to handle rapid VAD cycling
+        # Add bulkhead for STT resource isolation
         self._bulkhead = Bulkhead(
             "stt_sensevoice",
             max_concurrent=STT_MAX_CONCURRENT,
@@ -84,13 +83,11 @@ class SenseVoiceSTTService(FrameProcessor):
         log_print("\n   ⌨️  PTT READY: Press SPACE to Toggle Mic (Ctrl+C to Quit).\n", INFO)
         fd = sys.stdin.fileno()
         
-        # Check if we are in a real terminal
         if not os.isatty(fd):
             log_print("⚠️  WARNING: Not a TTY. Keyboard input disabled.", WARNING)
             return
 
         try:
-            # Save original terminal settings
             old_settings = termios.tcgetattr(fd)
             tty.setcbreak(fd)
             
@@ -109,13 +106,12 @@ class SenseVoiceSTTService(FrameProcessor):
         except Exception as e:
             log_print(f"Keyboard Error: {e}", ERROR)
         finally:
-            # Restore terminal settings so your cursor comes back
             termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
 
     async def process_frame(self, frame: Frame, direction):
         # Log frame for debugging
         frame_type = type(frame).__name__
-        if not isinstance(frame, AudioRawFrame):  # Don't log every audio frame
+        if not isinstance(frame, AudioRawFrame): 
             log_print(f"[SenseVoiceSTT] Received frame: {frame_type}", DEBUG)
         
         if isinstance(frame, StartFrame):
@@ -129,7 +125,7 @@ class SenseVoiceSTTService(FrameProcessor):
             return
 
         if isinstance(frame, AudioRawFrame):
-            # Check if TTS is speaking (VAD suppression via shared in-memory state)
+            # Check if TTS is speaking
             if self._speaking_state.get("is_speaking", False):
                 return 
             
@@ -142,10 +138,9 @@ class SenseVoiceSTTService(FrameProcessor):
                     self.is_speaking = False
                 return
 
-            # Detect PTT state change (when button is pressed to start new conversation)
+            # Detect PTT state change
             if self.ptt_enabled and self.is_recording != self._was_recording:
                 if self.is_recording:
-                    # PTT was just pressed to start recording - signal conversation reset
                     log_print("🔄 PTT Pressed: Resetting conversation context", INFO)
                     await self.push_frame(ConversationResetFrame(), direction)
                 self._was_recording = self.is_recording
@@ -177,12 +172,6 @@ class SenseVoiceSTTService(FrameProcessor):
             await super().process_frame(frame, direction)
 
     async def _transcribe_audio_buffer(self, direction):
-        """
-        Send buffered audio to SenseVoice STT service for transcription.
-        
-        Args:
-            direction: Frame processing direction for pushing transcription results
-        """
         MIN_AUDIO_BYTES = 4000  # ~125ms of audio at 16kHz/16bit/mono
         
         if len(self.audio_buffer) < MIN_AUDIO_BYTES:
@@ -207,22 +196,9 @@ class SenseVoiceSTTService(FrameProcessor):
                         await self.push_frame(TranscriptionFrame(text, "", ""), direction)
                     else:
                         log_print(f"🗑️  SenseVoice STT returned empty text (buffer: {len(self.audio_buffer)} bytes)", WARNING)
-            except ConnectionRefusedError:
-                log_print(f"❌ SenseVoice STT Connection Refused: Cannot connect to {self.ws_url}", ERROR)
-                log_print("   Troubleshooting:", INFO)
-                log_print("   1. Is the STT container running? → docker compose up stt-sensevoice", INFO)
-                log_print("   2. Check container logs → docker logs univox-sensevoice", INFO)
-                log_print("   3. Verify port mapping → docker compose ps", INFO)
-            except websockets.exceptions.InvalidStatusCode as e:
-                log_print(f"❌ SenseVoice STT HTTP Error: {e}", ERROR)
-                log_print("   The server rejected the WebSocket upgrade request", WARNING)
-            except json.JSONDecodeError as e:
-                log_print(f"❌ SenseVoice STT Invalid Response: {e}", ERROR)
             except Exception as e:
-                log_print(f"❌ SenseVoice STT Error: {type(e).__name__}: {e}", ERROR)
-                log_print("   Check docker compose logs for more details", INFO)
+                log_print(f"❌ SenseVoice STT Error: {e}", ERROR)
         
-        # Use bulkhead and circuit breaker for STT resilience (from src/resilience/)
         try:
             await self._bulkhead.execute(_do_transcribe())
         except BulkheadFullError:
