@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Univox AI Chat</title>
+    <script src="https://unpkg.com/@daily-co/daily-js"></script>
+    <style>
+        body { 
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: #121212; 
+            color: #ffffff;
+            display: flex; 
+            flex-direction: column; 
+            align-items: center; 
+            justify-content: center;
+            height: 100vh; 
+            margin: 0; 
+        }
+
+        h1 { margin-bottom: 20px; font-weight: 300; letter-spacing: 1px; }
+        
+        #controls { margin-bottom: 20px; display: flex; gap: 10px; }
+        
+        button { 
+            padding: 12px 24px; font-size: 16px; font-weight: 600; cursor: pointer; 
+            border: none; border-radius: 50px; transition: all 0.2s ease;
+        }
+        #btn-start { background-color: #00E676; color: #000; }
+        #btn-start:disabled { background-color: #333; color: #666; cursor: not-allowed; }
+        #btn-start:hover:not(:disabled) { background-color: #00C853; transform: scale(1.05); }
+
+        /* Container for Video Only */
+        #container {
+            display: flex;
+            width: 90vw;
+            height: 80vh; /* Increased height since panel is gone */
+            justify-content: center;
+        }
+
+        #call-frame { 
+            width: 100%;
+            height: 100%;
+            border: 1px solid #333; 
+            background: #000; 
+            border-radius: 12px; 
+            overflow: hidden;
+            display: none; /* Hidden until call starts */
+        }
+
+        #status { margin-bottom: 10px; color: #888; font-size: 14px; min-height: 20px; }
+    </style>
+</head>
+<body>
+
+    <h1>🤖 Univox AI Chat</h1>
+
+    <div id="controls">
+        <button id="btn-start" onclick="startCall()">📞 Start Call</button>
+    </div>
+
+    <div id="status">Ready to connect...</div>
+
+    <div id="container">
+        <div id="call-frame"></div>
+    </div>
+
+    <script>
+        let callFrame = null;
+        const statusEl = document.getElementById("status");
+        const btnStart = document.getElementById("btn-start");
+        const frameEl = document.getElementById("call-frame");
+
+        async function startCall() {
+            btnStart.disabled = true;
+            statusEl.innerText = "⏳ Requesting Room...";
+
+            try {
+                // 1. Get Room from Gateway
+                const response = await fetch("http://localhost:7860/start", { method: "POST" });
+                if (!response.ok) throw new Error(`Gateway Error: ${response.statusText}`);
+                const data = await response.json();
+                
+                statusEl.innerText = "✅ Joining Room...";
+
+                // 2. Create Frame if not exists
+                if (!callFrame) {
+                    callFrame = window.DailyIframe.createFrame(
+                        frameEl, 
+                        {
+                            iframeStyle: { width: '100%', height: '100%', border: '0' },
+                            showLeaveButton: true,
+                            showFullscreenButton: true,
+                        }
+                    );
+                    
+                    // --- LISTEN FOR EVENTS ---
+                    callFrame.on('left-meeting', resetUI);
+                }
+
+                // Show the frame before joining
+                frameEl.style.display = "block";
+
+                // 3. Join
+                await callFrame.join({ url: data.room_url, token: data.token });
+
+                statusEl.innerText = "🟢 Connected";
+                btnStart.style.display = "none";
+
+            } catch (err) {
+                console.error(err);
+                statusEl.innerText = "❌ Error: " + err.message;
+                btnStart.disabled = false;
+            }
+        }
+
+        function resetUI() {
+            statusEl.innerText = "Call Ended.";
+            btnStart.style.display = "inline-block";
+            btnStart.disabled = false;
+            frameEl.style.display = "none";
+            
+            if (callFrame) {
+                callFrame.destroy();
+                callFrame = null;
+            }
+        }
+    </script>
+</body>
+</html>
