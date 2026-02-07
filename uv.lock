@@ -481,6 +481,17 @@ wheels = [
 ]
 
 [[package]]
+name = "daily-python"
+version = "0.23.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c7/3b/0f1465833787db21933caf9db0c4e45d10a31f477c2ae08ebe3edf31764d/daily_python-0.23.0-cp37-abi3-macosx_10_15_x86_64.whl", hash = "sha256:74998c9aabeccf8306def27219eb943df5a268f26ba7e25e0a105ced9425591a", size = 13450473, upload-time = "2025-12-18T03:21:50.488Z" },
+    { url = "https://files.pythonhosted.org/packages/b0/ca/7a9b581d411101454855c21559b1c9d9d58b6c527480548bba03e00a5641/daily_python-0.23.0-cp37-abi3-macosx_11_0_arm64.whl", hash = "sha256:ce80746f5cba434371a9cb9995d8c4ec19d1490bd993b7dfd35356d81bd68425", size = 11988100, upload-time = "2025-12-18T03:21:53.265Z" },
+    { url = "https://files.pythonhosted.org/packages/40/eb/15303b6ae2cdc5c591d6629d162085037697ca519d57751408c66f775991/daily_python-0.23.0-cp37-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:21a59b1730ae047f2335b9fdcf8ebb9fe05c3768dc4239ec955461f3f78476b0", size = 14094021, upload-time = "2025-12-18T03:21:55.606Z" },
+    { url = "https://files.pythonhosted.org/packages/65/b9/f063e4854ba6e4edeea46e082720b7af82fb3cbf27e60efce63dbe34fe6d/daily_python-0.23.0-cp37-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:00b22041ef85556cc06262f9b8e39b686bdf37d50219d07542d7a2f9c3d413d4", size = 14616886, upload-time = "2025-12-18T03:21:58.084Z" },
+]
+
+[[package]]
 name = "datasets"
 version = "2.14.4"
 source = { registry = "https://pypi.org/simple" }
@@ -814,6 +825,7 @@ dependencies = [
     { name = "conformer" },
     { name = "cosyvoice" },
     { name = "diffusers" },
+    { name = "fastapi" },
     { name = "funasr" },
     { name = "gdown" },
     { name = "hydra-core" },
@@ -822,13 +834,15 @@ dependencies = [
     { name = "modelscope" },
     { name = "omegaconf" },
     { name = "openai" },
-    { name = "pipecat-ai", extra = ["local"] },
+    { name = "opuslib" },
+    { name = "pipecat-ai", extra = ["daily", "local"] },
     { name = "python-dotenv" },
     { name = "pyworld" },
     { name = "rich" },
     { name = "sounddevice" },
     { name = "torch" },
     { name = "torchaudio" },
+    { name = "uvicorn" },
     { name = "vllm" },
     { name = "webrtcvad" },
     { name = "wget" },
@@ -844,6 +858,7 @@ requires-dist = [
     { name = "conformer" },
     { name = "cosyvoice", specifier = ">=0.0.1" },
     { name = "diffusers", specifier = ">=0.30.0" },
+    { name = "fastapi", specifier = ">=0.100.0" },
     { name = "funasr", specifier = ">=1.0.0" },
     { name = "gdown" },
     { name = "hydra-core" },
@@ -852,14 +867,19 @@ requires-dist = [
     { name = "modelscope", specifier = ">=1.12.0" },
     { name = "omegaconf" },
     { name = "openai", specifier = ">=1.0.0" },
+    { name = "opuslib", specifier = ">=3.0.1" },
     { name = "pipecat-ai", specifier = ">=0.0.40" },
+    { name = "pipecat-ai", specifier = ">=0.0.101" },
+    { name = "pipecat-ai", extras = ["daily"], specifier = ">=0.0.101" },
     { name = "pipecat-ai", extras = ["local"], specifier = ">=0.0.40" },
+    { name = "pipecat-ai", extras = ["local"], specifier = ">=0.0.101" },
     { name = "python-dotenv", specifier = ">=1.0.0" },
     { name = "pyworld" },
     { name = "rich" },
     { name = "sounddevice" },
     { name = "torch", specifier = "==2.4.0" },
     { name = "torchaudio", specifier = "==2.4.0" },
+    { name = "uvicorn", specifier = ">=0.20.0" },
     { name = "vllm", specifier = "==0.6.3.post1" },
     { name = "webrtcvad" },
     { name = "wget" },
@@ -1910,6 +1930,12 @@ wheels = [
 ]
 
 [[package]]
+name = "opuslib"
+version = "3.0.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/46/55/826befabb29fd3902bad6d6d7308790894c7ad4d73f051728a0c53d37cd7/opuslib-3.0.1.tar.gz", hash = "sha256:2cb045e5b03e7fc50dfefe431e3404dddddbd8f5961c10c51e32dfb69a044c97", size = 8550, upload-time = "2018-01-16T06:04:42.184Z" }
+
+[[package]]
 name = "oss2"
 version = "2.19.1"
 source = { registry = "https://pypi.org/simple" }
@@ -2042,7 +2068,7 @@ wheels = [
 
 [[package]]
 name = "pipecat-ai"
-version = "0.0.100"
+version = "0.0.101"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiofiles" },
@@ -2062,12 +2088,15 @@ dependencies = [
     { name = "soxr" },
     { name = "wait-for2" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/53/e9/f377fe49617721d41e3f6d563069849d6d1047c7b4cf4e6dfcb143a868a5/pipecat_ai-0.0.100.tar.gz", hash = "sha256:028a6203094f182461f8065a9c5fd92180038826a52ef1322dac2e258190f9f2", size = 10855536, upload-time = "2026-01-21T03:36:59.613Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/47/60/ca0ca924d39d56f5d72b847a9626e71cef0bfeec38b2cf141f2ee49e445a/pipecat_ai-0.0.101.tar.gz", hash = "sha256:fa02d334cb66876e6fb82166d2773da57db6a5fa1bb2ab70aec2d25dd3d751e0", size = 10936931, upload-time = "2026-01-31T07:00:22.312Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6c/23/4f77c613fdcd5a581a5df0227bfd6e8554151e3f5a423c1e4b2a42b6d3d5/pipecat_ai-0.0.100-py3-none-any.whl", hash = "sha256:1f832329dcb0f5d26f0a478df3a40007b1d3032c9b84f66d3f80225bb59d2f30", size = 10539423, upload-time = "2026-01-21T03:36:56.974Z" },
+    { url = "https://files.pythonhosted.org/packages/81/fc/9959670d2e46761bea97f527d87510f0c2d42c18271a8079ee780183c005/pipecat_ai-0.0.101-py3-none-any.whl", hash = "sha256:f40763d36c9c796d2fd5fb11e7a315f6f782637a79e44b7db5b577bc764332ed", size = 10571127, upload-time = "2026-01-31T07:00:19.548Z" },
 ]
 
 [package.optional-dependencies]
+daily = [
+    { name = "daily-python" },
+]
 local = [
     { name = "pyaudio" },
 ]
