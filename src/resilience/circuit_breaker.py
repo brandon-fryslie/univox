@@ -1,4 +1,3 @@
-# src/resilience/circuit_breaker.py
 import time
 from enum import Enum
 from dataclasses import dataclass
@@ -19,8 +18,6 @@ class CircuitBreakerConfig:
 class CircuitBreaker:
     def __init__(self, name: str, failure_threshold: int = 5, recovery_timeout: float = 30.0, config: CircuitBreakerConfig = None):
         self.name = name
-        
-        # Support passing a Config object OR individual arguments
         if config:
             self.failure_threshold = config.failure_threshold
             self.recovery_timeout = config.recovery_timeout
@@ -45,11 +42,9 @@ class CircuitBreaker:
     def allow_request(self) -> bool:
         if self.state == CircuitBreakerState.CLOSED:
             return True
-        
         if self.state == CircuitBreakerState.OPEN:
             if time.time() - self.last_failure_time > self.recovery_timeout:
                 self.state = CircuitBreakerState.HALF_OPEN
                 return True
             return False
-            
-        return True # Half-open allows 1 request to test
+        return True

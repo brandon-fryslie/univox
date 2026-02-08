@@ -1,20 +1,24 @@
-# src/custom_services/stt_sensevoice.py
+# src/custom_services/stt_sense,voice.py
 import os
 import sys
+
 import threading
 import asyncio
 import termios
 import tty
 import select
 import logging
+import json
 import numpy as np
 import websockets
-import json
+from loguru import logger
 from typing import Optional
+
 from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.frames.frames import (
-    TranscriptionFrame, ErrorFrame, AudioRawFrame, StartFrame, Frame,
-    UserStartedSpeakingFrame, UserStoppedSpeakingFrame
+    Frame, AudioRawFrame, StartFrame, EndFrame, CancelFrame,
+    UserStartedSpeakingFrame, UserStoppedSpeakingFrame,
+    TranscriptionFrame, LLMMessagesUpdateFrame
 )
 
 logger = logging.getLogger(__name__)
@@ -41,7 +45,7 @@ class SenseVoiceSTTService(FrameProcessor):
         self.SILENCE_LIMIT = STT_SILENCE_LIMIT
         
         self._speaking_state = speaking_state if speaking_state is not None else {}
-        self._speaking_lock = asyncio.Lock() if speaking_state is not None else None
+        self._speaking_lock = None  # Not used in this version
         
         # --- PTT / HEADLESS LOGIC ---
         self.is_headless = os.getenv("HEADLESS_BOT", "false").lower() == "true"
@@ -57,10 +61,9 @@ class SenseVoiceSTTService(FrameProcessor):
             if self.ptt_enabled:
                 logger.info("⌨️  PTT Enabled: Press SPACE to talk")
 
-        self.stop_event = threading.Event()
+        self.stop_event = None
         self.flush_requested = False
         self._was_recording = self.is_recording
-        
 
     def _keyboard_listener(self):
         fd = sys.stdin.fileno()
@@ -98,7 +101,7 @@ class SenseVoiceSTTService(FrameProcessor):
             return
 
         if isinstance(frame, AudioRawFrame):
-            if self._speaking_state.get("is_speaking", False): return 
+            if self._speaking_state.get("is_speaking", False): return
             
             if self.flush_requested:
                 self.flush_requested = False
