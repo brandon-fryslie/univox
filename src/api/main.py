@@ -1,0 +1,41 @@
+import os
+import datetime  # <--- NEW IMPORT
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+import livekit.api
+from dotenv import load_dotenv
+
+load_dotenv()
+
+app = FastAPI()
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+@app.get("/")
+async def root():
+    return {"status": "Univox API Online"}
+
+@app.get("/token")
+async def get_token(room: str = "univox-room", username: str = "guest"):
+    api_key = os.getenv("LIVEKIT_API_KEY") or "devkey"
+    api_secret = os.getenv("LIVEKIT_API_SECRET") or "secret"
+
+    grant = livekit.api.VideoGrants(
+        room_join=True,
+        room=room,
+    )
+
+    # Create the Token
+    token = livekit.api.AccessToken(api_key, api_secret) \
+        .with_identity(username) \
+        .with_name(username) \
+        .with_grants(grant) \
+        .with_ttl(datetime.timedelta(hours=1))  # <--- FIX: Use timedelta, not int
+    
+    return {"token": token.to_jwt()}
