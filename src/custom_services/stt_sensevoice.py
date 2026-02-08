@@ -16,17 +16,11 @@ from pipecat.frames.frames import (
     UserStartedSpeakingFrame, UserStoppedSpeakingFrame
 )
 from ..utils import log_print, INFO, DEBUG, WARNING, ERROR, SUCCESS
-from ..resilience.circuit_breaker import CircuitBreaker, CircuitBreakerOpenError
-from ..resilience.bulkhead import Bulkhead, BulkheadFullError
 
 # STT Config
 STT_SERVER_URL = os.getenv("STT_SERVER_URL", "ws://localhost:10000/v1/audio/transcriptions/ws")
 STT_SPEECH_THRESHOLD = float(os.getenv("STT_SPEECH_THRESHOLD", "2000.0"))
 STT_SILENCE_LIMIT = int(os.getenv("STT_SILENCE_LIMIT", "20"))
-STT_FAILURE_THRESHOLD = int(os.getenv("STT_FAILURE_THRESHOLD", "5"))
-STT_RECOVERY_TIMEOUT = float(os.getenv("STT_RECOVERY_TIMEOUT", "30"))
-STT_MAX_CONCURRENT = int(os.getenv("STT_MAX_CONCURRENT", "2"))
-STT_MAX_QUEUE = int(os.getenv("STT_MAX_QUEUE", "20"))
 
 class ConversationResetFrame(Frame):
     pass
@@ -65,17 +59,6 @@ class SenseVoiceSTTService(FrameProcessor):
         self.flush_requested = False
         self._was_recording = self.is_recording
         
-        # ✅ FIX: Use keyword arguments to prevent positional errors
-        self._circuit_breaker = CircuitBreaker(
-            name="stt_sensevoice", 
-            failure_threshold=STT_FAILURE_THRESHOLD, 
-            recovery_timeout=STT_RECOVERY_TIMEOUT
-        )
-        self._bulkhead = Bulkhead(
-            name="stt_sensevoice", 
-            max_concurrent=STT_MAX_CONCURRENT, 
-            max_queue=STT_MAX_QUEUE
-        )
 
     def _keyboard_listener(self):
         fd = sys.stdin.fileno()
@@ -159,26 +142,16 @@ class SenseVoiceSTTService(FrameProcessor):
 
         async def _do_transcribe():
             try:
-                # Circuit Breaker Check
-                if not self._circuit_breaker.allow_request():
-                    raise CircuitBreakerOpenError("Circuit Breaker is OPEN")
-
                 async with websockets.connect(self.ws_url) as websocket:
                     await websocket.send(self.audio_buffer)
                     response = await websocket.recv()
                     data = json.loads(response)
                     text = data.get("text", "").strip()
                     
-                    self._circuit_breaker.record_success()
-                    
                     if text:
                         log_print(f"🎤 SenseVoice STT Result: '{text}'", SUCCESS)
                         await self.push_frame(TranscriptionFrame(text, "", ""), direction)
             except Exception as e:
-                self._circuit_breaker.record_failure()
                 log_print(f"❌ SenseVoice STT Error: {e}", ERROR)
         
-        try:
-            await self._bulkhead.execute(_do_transcribe())
-        except (BulkheadFullError, CircuitBreakerOpenError) as e:
-            log_print(f"⚠️ STT Resilience Rejection: {e}", WARNING)
+        await _do_transcribe()

@@ -22,8 +22,6 @@ from pipecat.frames.frames import (
 )
 from .stt_sensevoice import ConversationResetFrame
 from ..utils import log_print, INFO, DEBUG, WARNING, ERROR, SUCCESS
-from ..resilience.circuit_breaker import CircuitBreaker
-from ..resilience.bulkhead import Bulkhead, BulkheadFullError
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 🔧 CONFIGURATION
@@ -34,11 +32,6 @@ TTS_CLIENT_DEBUG_WRITE_AUDIO = os.getenv("TTS_CLIENT_DEBUG_WRITE_AUDIO", "false"
 TTS_DEFAULT_CODEC = os.getenv("TTS_DEFAULT_CODEC", "opus").lower() # 'opus' or 'pcm'
 JITTER_BUFFER_TARGET_BYTES = int(os.getenv("TTS_JITTER_BUFFER_BYTES", "4096"))
 
-# Resilience Settings (Fetched from env)
-TTS_FAILURE_THRESHOLD = int(os.getenv("TTS_FAILURE_THRESHOLD", "3"))
-TTS_RECOVERY_TIMEOUT = float(os.getenv("TTS_RECOVERY_TIMEOUT", "30"))
-TTS_MAX_CONCURRENT = int(os.getenv("TTS_MAX_CONCURRENT", "1"))
-TTS_MAX_QUEUE = int(os.getenv("TTS_MAX_QUEUE", "5"))
 
 def _log(message: str, level=INFO):
     now = datetime.now().strftime("%H:%M:%S.%f")[:-3]
@@ -151,8 +144,6 @@ class CosyVoiceTTSService(FrameProcessor):
         self.api_url = api_url
         self._buffer = TextBufferManager()
         self._player = DirectAudioPlayer()
-        self._cb = CircuitBreaker("tts", failure_threshold=3, recovery_timeout=30)
-        self._bh = Bulkhead("tts", max_concurrent=1, max_queue=5)
         self._speaking = speaking_state if speaking_state else {}
         self._lock = asyncio.Lock()
         self._session_lock = asyncio.Lock()
@@ -192,22 +183,16 @@ class CosyVoiceTTSService(FrameProcessor):
     async def _generate(self, text: str, direction):
         _log(f"🗣️  [TTS] Synthesizing: '{text[:200]}...'", INFO)
         
-        async def _exec():
-            await self.push_frame(TTSStartedFrame(), direction)
-            async with self._lock: self._speaking["is_speaking"] = True
+        await self.push_frame(TTSStartedFrame(), direction)
+        async with self._lock: self._speaking["is_speaking"] = True
+        
+        if TTS_USE_WEBSOCKET:
+            await self._stream_ws(text, direction)
+        else:
+            await self._req_http(text, direction)
             
-            if TTS_USE_WEBSOCKET:
-                await self._stream_ws(text, direction)
-            else:
-                await self._req_http(text, direction)
-                
-            async with self._lock: self._speaking["is_speaking"] = False
-            await self.push_frame(TTSStoppedFrame(), direction)
-
-        try:
-            await self._bh.execute(_exec())
-        except BulkheadFullError:
-            _log("⚠️  [TTS] Dropped request (busy)", WARNING)
+        async with self._lock: self._speaking["is_speaking"] = False
+        await self.push_frame(TTSStoppedFrame(), direction)
 
     async def _req_http(self, text, direction):
         try:
