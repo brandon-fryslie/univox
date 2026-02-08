@@ -25,12 +25,12 @@ from pipecat.frames.frames import (
 from pipecat.services.openai.llm import OpenAILLMService
 
 try:
-    from pipecat.transports.services.livekit import LiveKitTransport, LiveKitParams
+    from pipecat.transports.livekit.transport import LiveKitTransport, LiveKitParams
 except ImportError:
-    from pipecat.transports.livekit import LiveKitTransport, LiveKitParams
+    from pipecat.transports.services.livekit import LiveKitTransport, LiveKitParams
 
 from src.custom_services.stt_sensevoice import SenseVoiceSTTService
-import livekit.api
+from livekit.api import AccessToken, VideoGrants
 
 load_dotenv()
 logger.remove()
@@ -58,8 +58,8 @@ async def main():
     api_key = os.getenv("LIVEKIT_API_KEY") or "devkey"
     api_secret = os.getenv("LIVEKIT_API_SECRET") or "secret"
     
-    grant = livekit.api.VideoGrants(room_join=True, room="univox-room", agent=True)
-    token = livekit.api.AccessToken(api_key, api_secret) \
+    grant = VideoGrants(room_join=True, room="univox-room", agent=True)
+    token = AccessToken(api_key, api_secret) \
         .with_identity("univox-agent") \
         .with_name("univox-agent") \
         .with_grants(grant) \

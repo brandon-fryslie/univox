@@ -51,6 +51,12 @@ dependencies = [
     # --- FIX: Point to local cloned folder ---
     #    "cosyvoice @ file:///home/admin/workspace_my/univox/CosyVoice"
     "opuslib>=3.0.1",
+    # --- LiveKit API for token generation ---
+    "livekit-api>=0.5.0",
+    # --- LiveKit SDK for real-time communication ---
+    "livekit>=0.10.0",
+    # --- Tenacity for retry logic (required by LiveKit transport) ---
+    "tenacity>=8.0.0",
 ]
 
 # --- MISSING SECTION ADDED HERE ---
