@@ -21,7 +21,8 @@ from pipecat.frames.frames import (
     Frame, TextFrame, StartFrame, LLMFullResponseEndFrame, TTSStartedFrame, TTSStoppedFrame
 )
 from .stt_sensevoice import ConversationResetFrame
-from ..utils import log_print, INFO, DEBUG, WARNING, ERROR, SUCCESS
+
+logger = logging.getLogger(__name__)
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 🔧 CONFIGURATION
@@ -33,9 +34,6 @@ TTS_DEFAULT_CODEC = os.getenv("TTS_DEFAULT_CODEC", "opus").lower() # 'opus' or '
 JITTER_BUFFER_TARGET_BYTES = int(os.getenv("TTS_JITTER_BUFFER_BYTES", "4096"))
 
 
-def _log(message: str, level=INFO):
-    now = datetime.now().strftime("%H:%M:%S.%f")[:-3]
-    print(f"[{now}] [{level}] {message}")
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 📦 CODEC STRATEGIES
@@ -57,7 +55,7 @@ class OpusDecoder(CodecDecoder):
             import opuslib
             self.decoder = opuslib.Decoder(24000, 1)
         except ImportError:
-            _log("❌ opuslib not found. Install it for OPUS support.", ERROR)
+            logger.error("❌ opuslib not found. Install it for OPUS support.")
             raise
     
     def get_sample_rate(self): return 24000
@@ -67,7 +65,7 @@ class OpusDecoder(CodecDecoder):
             decoded = self.decoder.decode(chunk, 480) # 20ms frame
             return np.frombuffer(decoded, dtype=np.int16)
         except Exception as e:
-            _log(f"Opus decode error: {e}", WARNING)
+            logger.warning(f"Opus decode error: {e}")
             return np.array([], dtype=np.int16)
 
 def get_decoder(codec_name: str) -> CodecDecoder:
@@ -118,10 +116,10 @@ class DirectAudioPlayer:
                 latency='low', blocksize=1024
             )
             self._stream.start()
-            _log(f"✅ [Audio] Output Stream started @ {sample_rate}Hz", SUCCESS)
+            logger.info(f"✅ [Audio] Output Stream started @ {sample_rate}Hz")
         except Exception as e:
             self._available = False
-            _log(f"⚠️  [Audio] Output init failed: {e}", WARNING)
+            logger.warning(f"⚠️  [Audio] Output init failed: {e}")
             
     async def shutdown(self):
         if self._stream:
@@ -136,7 +134,7 @@ class DirectAudioPlayer:
                     data = np.ascontiguousarray(data)
                 self._stream.write(data)
             except Exception as e:
-                _log(f"⚠️  [Audio] Write error: {e}", WARNING)
+                logger.warning(f"⚠️  [Audio] Write error: {e}")
 
 class CosyVoiceTTSService(FrameProcessor):
     def __init__(self, api_url, speaking_state=None, **kwargs):
@@ -154,14 +152,14 @@ class CosyVoiceTTSService(FrameProcessor):
         try:
             self.decoder = get_decoder(self.codec_name)
         except Exception:
-            _log(f"⚠️ Failed to load {self.codec_name}, falling back to PCM", WARNING)
+            logger.warning(f"⚠️ Failed to load {self.codec_name}, falling back to PCM")
             self.codec_name = "pcm"
             self.decoder = get_decoder("pcm")
             
-        _log(f"✅ [TTS] Service Configured", SUCCESS)
-        _log(f"   🔗 Endpoint: {api_url}", INFO)
-        _log(f"   🎧 Codec:    {self.codec_name.upper()}", INFO)
-        _log(f"   🎼 Rate:     {self.decoder.get_sample_rate()}Hz", INFO)
+        logger.info(f"✅ [TTS] Service Configured")
+        logger.info(f"   🔗 Endpoint: {api_url}")
+        logger.info(f"   🎧 Codec:    {self.codec_name.upper()}")
+        logger.info(f"   🎼 Rate:     {self.decoder.get_sample_rate()}")
 
     async def _ensure_session(self) -> aiohttp.ClientSession:
         """Ensure the HTTP session exists and is not closed. Creates a new session if needed."""
@@ -181,7 +179,7 @@ class CosyVoiceTTSService(FrameProcessor):
             self.session = None
 
     async def _generate(self, text: str, direction):
-        _log(f"🗣️  [TTS] Synthesizing: '{text[:200]}...'", INFO)
+        logger.info(f"🗣️  [TTS] Synthesizing: '{text[:200]}...'")
         
         await self.push_frame(TTSStartedFrame(), direction)
         async with self._lock: self._speaking["is_speaking"] = True
@@ -204,7 +202,7 @@ class CosyVoiceTTSService(FrameProcessor):
                         data = np.frombuffer(chunk, dtype=np.int16)
                         await self._player.play_audio(data)
         except Exception as e:
-            _log(f"❌ [TTS] HTTP Error: {e}", ERROR)
+            logger.error(f"❌ [TTS] HTTP Error: {e}")
 
     async def _stream_ws(self, text, direction):
         url = self.api_url.replace('http', 'ws').replace('/v1/audio/speech', '/v1/audio/speech/stream')
@@ -215,12 +213,12 @@ class CosyVoiceTTSService(FrameProcessor):
         buffered_samples = 0
         start_t = time.time()
         
-        _log(f"🔌 [TTS] Connecting WS...", DEBUG)
+        logger.debug(f"🔌 [TTS] Connecting WS...")
         
         try:
             async with websockets.connect(url) as ws:
                 conn_time = (time.time() - start_t) * 1000
-                _log(f"✅ [TTS] WS Connected in {conn_time:.0f}ms", INFO)
+                logger.info(f"✅ [TTS] WS Connected in {conn_time:.0f}ms")
                 
                 # Send codec so server knows we are ready for it (though server defaults to env)
                 await ws.send(json.dumps({"text": text, "codec": self.codec_name}))
@@ -233,7 +231,7 @@ class CosyVoiceTTSService(FrameProcessor):
                             d = json.loads(msg)
                             if d.get("done"): 
                                 dur = d.get("duration_sec", 0)
-                                _log(f"✅ [TTS] Stream Complete. Audio: {dur:.2f}s", INFO)
+                                logger.info(f"✅ [TTS] Stream Complete. Audio: {dur:.2f}s")
                                 break
                         else: 
                             if full_session_audio is not None: full_session_audio.extend(msg)
@@ -247,7 +245,7 @@ class CosyVoiceTTSService(FrameProcessor):
                                 # Use env var for Jitter Buffer Size
                                 if (buffered_samples * 2) >= JITTER_BUFFER_TARGET_BYTES:
                                     lat = (time.time() - gen_start) * 1000
-                                    _log(f"▶️  [Audio] Playback Started (Latency: {lat:.0f}ms)", INFO)
+                                    logger.info(f"▶️  [Audio] Playback Started (Latency: {lat:.0f}ms)")
                                     for chunk in jitter_buffer:
                                         await self._player.play_audio(chunk)
                                     jitter_buffer = []
@@ -258,7 +256,7 @@ class CosyVoiceTTSService(FrameProcessor):
                     except websockets.exceptions.ConnectionClosed:
                         break
         except Exception as e:
-            _log(f"❌ [TTS] WS Error: {e}", ERROR)
+            logger.error(f"❌ [TTS] WS Error: {e}")
             await self._req_http(text, direction)
 
         for chunk in jitter_buffer:
@@ -276,9 +274,9 @@ class CosyVoiceTTSService(FrameProcessor):
                 wf.setsampwidth(2)
                 wf.setframerate(self.decoder.get_sample_rate())
                 wf.writeframes(raw_bytes)
-            _log(f"💾 Client Audio Saved: {filename}", INFO)
+            logger.info(f"💾 Client Audio Saved: {filename}")
         except Exception as e:
-            _log(f"⚠️ Failed to save debug WAV: {e}", WARNING)
+            logger.warning(f"⚠️ Failed to save debug WAV: {e}")
 
     async def process_frame(self, frame: Frame, direction):
         if isinstance(frame, StartFrame):

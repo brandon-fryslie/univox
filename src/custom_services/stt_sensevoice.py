@@ -6,6 +6,7 @@ import asyncio
 import termios
 import tty
 import select
+import logging
 import numpy as np
 import websockets
 import json
@@ -15,7 +16,8 @@ from pipecat.frames.frames import (
     TranscriptionFrame, ErrorFrame, AudioRawFrame, StartFrame, Frame,
     UserStartedSpeakingFrame, UserStoppedSpeakingFrame
 )
-from ..utils import log_print, INFO, DEBUG, WARNING, ERROR, SUCCESS
+
+logger = logging.getLogger(__name__)
 
 # STT Config
 STT_SERVER_URL = os.getenv("STT_SERVER_URL", "ws://localhost:10000/v1/audio/transcriptions/ws")
@@ -30,7 +32,7 @@ class SenseVoiceSTTService(FrameProcessor):
         super().__init__(**kwargs)
         
         self.ws_url = url if url else STT_SERVER_URL
-        log_print(f"✅ STT Client Configured: {self.ws_url}", SUCCESS)
+        logger.info(f"✅ STT Client Configured: {self.ws_url}")
         
         self.audio_buffer = bytearray()
         self.is_speaking = False
@@ -48,12 +50,12 @@ class SenseVoiceSTTService(FrameProcessor):
         if self.is_headless:
             self.ptt_enabled = False
             self.is_recording = True # Always Listen
-            log_print("🤖 Headless Mode Detected: PTT Disabled (Always Listening)", INFO)
+            logger.info("🤖 Headless Mode Detected: PTT Disabled (Always Listening)")
         else:
             self.ptt_enabled = env_ptt
             self.is_recording = not self.ptt_enabled
             if self.ptt_enabled:
-                log_print("⌨️  PTT Enabled: Press SPACE to talk", INFO)
+                logger.info("⌨️  PTT Enabled: Press SPACE to talk")
 
         self.stop_event = threading.Event()
         self.flush_requested = False
@@ -64,7 +66,7 @@ class SenseVoiceSTTService(FrameProcessor):
         fd = sys.stdin.fileno()
         if not os.isatty(fd): return
 
-        log_print("\n   ⌨️  PTT READY: Press SPACE to Toggle Mic (Ctrl+C to Quit).\n", INFO)
+        logger.info("\n   ⌨️  PTT READY: Press SPACE to Toggle Mic (Ctrl+C to Quit).\n")
         old_settings = termios.tcgetattr(fd)
         try:
             tty.setcbreak(fd)
@@ -74,19 +76,19 @@ class SenseVoiceSTTService(FrameProcessor):
                     if key == ' ':
                         self.is_recording = not self.is_recording
                         if self.is_recording:
-                            log_print("\n   [🔴 MIC ACTIVE]", INFO)
+                            logger.info("\n   [🔴 MIC ACTIVE]")
                         else:
-                            log_print("\n   [🔇 MIC MUTED - FLUSHING]", INFO)
+                            logger.info("\n   [🔇 MIC MUTED - FLUSHING]")
                             self.flush_requested = True
                     elif key == '\x03': break
         except Exception as e:
-            log_print(f"Keyboard Error: {e}", ERROR)
+            logger.error(f"Keyboard Error: {e}")
         finally:
             termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
 
     async def process_frame(self, frame: Frame, direction):
         if isinstance(frame, StartFrame):
-            log_print("[SenseVoiceSTT] StartFrame received", INFO)
+            logger.info("[SenseVoiceSTT] StartFrame received")
             if self.ptt_enabled and not self.is_headless:
                 self.kb_thread = threading.Thread(target=self._keyboard_listener, daemon=True)
                 self.kb_thread.start()
@@ -108,7 +110,7 @@ class SenseVoiceSTTService(FrameProcessor):
 
             if self.ptt_enabled and self.is_recording != self._was_recording:
                 if self.is_recording:
-                    log_print("🔄 PTT Pressed: Resetting context", INFO)
+                    logger.info("🔄 PTT Pressed: Resetting context")
                     await self.push_frame(ConversationResetFrame(), direction)
                 self._was_recording = self.is_recording
 
@@ -119,7 +121,7 @@ class SenseVoiceSTTService(FrameProcessor):
             
             if rms > self.SPEECH_THRESHOLD:
                 if not self.is_speaking:
-                    log_print("🟢 Energy VAD: Start", INFO)
+                    logger.info("🟢 Energy VAD: Start")
                     self.is_speaking = True
                     await self.push_frame(UserStartedSpeakingFrame(), direction)
                 self.silence_frames = 0
@@ -128,7 +130,7 @@ class SenseVoiceSTTService(FrameProcessor):
                 self.silence_frames += 1
                 self.audio_buffer.extend(frame.audio) 
                 if self.silence_frames > self.SILENCE_LIMIT:
-                    log_print(f"🔴 Energy VAD: Stop ({len(self.audio_buffer)} bytes)", INFO)
+                    logger.info(f"🔴 Energy VAD: Stop ({len(self.audio_buffer)} bytes)")
                     self.is_speaking = False
                     await self._transcribe_audio_buffer(direction)
                     await self.push_frame(UserStoppedSpeakingFrame(), direction)
@@ -149,9 +151,9 @@ class SenseVoiceSTTService(FrameProcessor):
                     text = data.get("text", "").strip()
                     
                     if text:
-                        log_print(f"🎤 SenseVoice STT Result: '{text}'", SUCCESS)
+                        logger.info(f"🎤 SenseVoice STT Result: '{text}'")
                         await self.push_frame(TranscriptionFrame(text, "", ""), direction)
             except Exception as e:
-                log_print(f"❌ SenseVoice STT Error: {e}", ERROR)
+                logger.error(f"❌ SenseVoice STT Error: {e}")
         
         await _do_transcribe()
