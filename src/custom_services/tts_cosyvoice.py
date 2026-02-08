@@ -155,6 +155,7 @@ class CosyVoiceTTSService(FrameProcessor):
         self._bh = Bulkhead("tts", max_concurrent=1, max_queue=5)
         self._speaking = speaking_state if speaking_state else {}
         self._lock = asyncio.Lock()
+        self._session_lock = asyncio.Lock()
         self.session = None
         
         # Initialize Strategy
@@ -171,13 +172,22 @@ class CosyVoiceTTSService(FrameProcessor):
         _log(f"   🎧 Codec:    {self.codec_name.upper()}", INFO)
         _log(f"   🎼 Rate:     {self.decoder.get_sample_rate()}Hz", INFO)
 
+    async def _ensure_session(self) -> aiohttp.ClientSession:
+        """Ensure the HTTP session exists and is not closed. Creates a new session if needed."""
+        async with self._session_lock:
+            if self.session is None or self.session.closed:
+                self.session = aiohttp.ClientSession()
+        return self.session
+
     async def start(self, frame: StartFrame):
-        self.session = aiohttp.ClientSession()
+        await self._ensure_session()
         await self._player.initialize(self.decoder.get_sample_rate())
 
     async def stop(self):
         await self._player.shutdown()
-        if self.session: await self.session.close()
+        if self.session and not self.session.closed:
+            await self.session.close()
+            self.session = None
 
     async def _generate(self, text: str, direction):
         _log(f"🗣️  [TTS] Synthesizing: '{text[:200]}...'", INFO)
@@ -201,7 +211,8 @@ class CosyVoiceTTSService(FrameProcessor):
 
     async def _req_http(self, text, direction):
         try:
-            async with self.session.post(self.api_url, json={"text": text}) as r:
+            session = await self._ensure_session()
+            async with session.post(self.api_url, json={"text": text}) as r:
                 if r.status != 200: return
                 async for chunk in r.content.iter_chunked(4096):
                     if len(chunk) > 100:
@@ -289,8 +300,10 @@ class CosyVoiceTTSService(FrameProcessor):
             await self.start(frame)
         elif isinstance(frame, ConversationResetFrame):
             self._buffer.reset()
-            if self.session: await self.session.close()
-            self.session = aiohttp.ClientSession()
+            if self.session and not self.session.closed:
+                await self.session.close()
+                self.session = None
+            await self._ensure_session()
         elif isinstance(frame, TextFrame):
             self._buffer.add_text(frame.text)
         elif isinstance(frame, LLMFullResponseEndFrame):

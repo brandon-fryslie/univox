@@ -32,7 +32,7 @@ class ConversationResetFrame(Frame):
     pass
 
 class SenseVoiceSTTService(FrameProcessor):
-    def __init__(self, url: str = None, speaking_state: Optional[dict] = None, **kwargs):
+    def __init__(self, url: Optional[str] = None, speaking_state: Optional[dict] = None, **kwargs):
         super().__init__(**kwargs)
         
         self.ws_url = url if url else STT_SERVER_URL
@@ -82,8 +82,8 @@ class SenseVoiceSTTService(FrameProcessor):
         if not os.isatty(fd): return
 
         log_print("\n   ⌨️  PTT READY: Press SPACE to Toggle Mic (Ctrl+C to Quit).\n", INFO)
+        old_settings = termios.tcgetattr(fd)
         try:
-            old_settings = termios.tcgetattr(fd)
             tty.setcbreak(fd)
             while not self.stop_event.is_set():
                 if select.select([sys.stdin], [], [], 0.1)[0]:
