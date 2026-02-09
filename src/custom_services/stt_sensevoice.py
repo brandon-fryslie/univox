@@ -61,9 +61,10 @@ class SenseVoiceSTTService(FrameProcessor):
             if self.ptt_enabled:
                 logger.info("⌨️  PTT Enabled: Press SPACE to talk")
 
-        self.stop_event = None
+        self.stop_event = threading.Event()
         self.flush_requested = False
         self._was_recording = self.is_recording
+        self.kb_thread = None
 
     def _keyboard_listener(self):
         fd = sys.stdin.fileno()

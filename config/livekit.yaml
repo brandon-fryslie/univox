@@ -1,15 +1,115 @@
+# livekit.yaml
 port: 7880
 bind_addresses:
     - ""
+
+# RTC Configuration
 rtc:
     tcp_port: 7881
     port_range_start: 10000
     port_range_end: 10200
     use_external_ip: true
-    # ✅ NEW: Add Public STUN Servers (Fixes connectivity issues)
+    
+    # ✅ STUN servers for NAT traversal
     stun_servers:
         - stun.l.google.com:19302
+        - stun1.l.google.com:19302
+    
+    # ✅ TURN servers (CRITICAL for restrictive networks)
+    # Without TURN, ~20% of users behind corporate firewalls can't connect
+    turn_servers:
+        - host: turn.example.com
+          port: 3478
+          protocol: udp
+          username: livekit
+          credential: your-turn-secret
+    
+    # ✅ Optimize for voice agents
+    ice_lite: false  # Full ICE for better connectivity
+    node_ip: ""      # Auto-detect, or set your public IP
+
+# Redis for distributed setup (you already have this ✅)
 redis:
     address: univox-redis:6379
+    username: ""
+    password: ""
+    db: 0
+
+# ✅ API Keys (for agent authentication)
 keys:
+    # Development key (you already have this)
     devkey: secret
+    
+    # Production keys (ADD THESE)
+    # Generate with: livekit-server generate-keys
+    APIabc123: SECRETxyz789  # Example: replace with real keys
+
+# ✅ AGENT DISPATCH - This is what you need for Pipecat!
+agent_dispatch:
+    enabled: true
+    
+    # Strategy: How agents are assigned to rooms
+    # Options: "room_name", "explicit", "load_balanced"
+    dispatch_strategy: explicit
+    
+    # Auto-dispatch rules (optional)
+    rules:
+        # Dispatch agent to all rooms starting with "univox-"
+        - room_prefix: "univox-"
+          agent_name: "pipecat-agent"
+        
+        # Or dispatch to specific rooms
+        # - room_name: "interview-room"
+        #   agent_name: "interview-agent"
+    
+    # Namespace for agent workers (optional)
+    namespace: "default"
+
+# ✅ ROOM CONFIGURATION
+room:
+    # Auto-create rooms when clients connect
+    auto_create: true
+    
+    # Max participants per room
+    max_participants: 10
+    
+    # Empty room timeout (disconnect after N seconds)
+    empty_timeout: 300  # 5 minutes
+    
+    # Departure timeout (how long to wait for reconnection)
+    departure_timeout: 20
+    
+    # Enable room recording (optional)
+    # enable_recording: false
+
+# ✅ WEBHOOKS - Get notified of room/participant events
+webhook:
+    # Your backend endpoint to receive events
+    urls:
+        - http://your-backend:8081/livekit/webhook
+    
+    # Webhook API key (for verification)
+    api_key: your-webhook-secret
+
+# ✅ LOGGING
+logging:
+    level: info  # Options: debug, info, warn, error
+    # For development, use debug:
+    # level: debug
+    
+    # Log to file (optional)
+    # file: /var/log/livekit/livekit.log
+    
+    # JSON format for log aggregation tools
+    # json: true
+
+# ✅ REGION (for multi-region deployments)
+region: us-west-1
+
+# ✅ NODE (identify this server instance)
+# node_id: livekit-1
+
+# ✅ LIMIT CPU/MEMORY (optional)
+# limit_config:
+#     num_cpus: 4.0
+#     max_track_subscribe_limit: 100
