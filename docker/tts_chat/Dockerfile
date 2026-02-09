@@ -12,6 +12,10 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
     build-essential \
     libsndfile1 \
     ffmpeg \
+    curl \
+    vim \
+    net-tools \
+    iputils-ping \
     && rm -rf /var/lib/apt/lists/*
 
 # Create and activate a virtual environment

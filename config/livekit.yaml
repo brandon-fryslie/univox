@@ -14,6 +14,23 @@ redis:
 keys:
     devkey: secret
 
+# The standard self-hosted LiveKit Server (local version) 
+# does not have a built-in "Rules Engine" to automatically dispatch agents based on room prefixes.
+# ✅ AGENT DISPATCH - This is what you need for Pipecat!
+# agent_dispatch:
+#     enabled: true
+#     # Strategy: How agents are assigned to rooms
+#     # Options: "room_name", "explicit", "load_balanced"
+#     #dispatch_strategy: explicit
+#     dispatch_strategy: "room_name"
+#     # Auto-dispatch rules (optional)
+#     rules:
+#         # Dispatch agent to all rooms starting with "univox-"
+#         - room_prefix: "univox-"
+#           agent_name: "pipecat-agent"
+#         # Or dispatch to specific rooms
+#         # - room_name: "interview-room"
+#         #   agent_name: "interview-agent"
 
 
 # # livekit.yaml

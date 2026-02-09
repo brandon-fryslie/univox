@@ -1,5 +1,6 @@
 # agent.py
 import os
+import sys
 from loguru import logger
 
 from pipecat.pipeline.pipeline import Pipeline
@@ -10,6 +11,11 @@ from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.services.openai import OpenAILLMService
 
+# Add the parent directory to Python path
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Now you can import from custom_services
+from custom_services import stt_sensevoice, tts_cosyvoice
+# Or import specific functions/classes
 from custom_services.stt_sensevoice import SenseVoiceSTTService
 from custom_services.tts_cosyvoice import CosyVoiceTTSService
 

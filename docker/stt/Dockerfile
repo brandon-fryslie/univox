@@ -67,8 +67,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libavformat59 \
     libavutil57 \
     libavfilter8 \
-    netstat-nat \
+    curl \
     vim \
+    net-tools \
+    iputils-ping \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean
 
