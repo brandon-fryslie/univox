@@ -12,23 +12,18 @@ dependencies = [
     "torch==2.4.0",
     "torchaudio==2.4.0",
     "vllm==0.6.3.post1",
-    
     # --- Pipecat Framework (with Daily + LiveKit transports) ---
-    "pipecat-ai[local,daily,livekit]>=0.0.101",
-    
+    "pipecat-ai[daily,livekit,local,silero]>=0.0.101",
     # --- LLM & API ---
     "openai>=1.0.0",
-    
     # --- Web Server ---
     "fastapi>=0.100.0",
     "uvicorn>=0.20.0",
-    
     # --- Audio Models ---
     "funasr>=1.0.0",
     "modelscope>=1.12.0",
     "cosyvoice>=0.0.1",
     "diffusers>=0.30.0",
-    
     # --- Matcha-TTS Dependencies ---
     "hydra-core",
     "omegaconf",
@@ -39,19 +34,15 @@ dependencies = [
     "matplotlib",
     "wget",
     "pyworld",
-    
     # --- Audio Processing ---
     "sounddevice",
     "webrtcvad",
     "opuslib>=3.0.1",
-    
     # --- Daily.co SDK ---
     "daily-python>=0.10.1",
-    
     # --- LiveKit SDK ---
     "livekit-api>=0.5.0",
     "livekit-agents>=0.5.0",
-    
     # --- Utilities ---
     "python-dotenv>=1.0.0",
 ]

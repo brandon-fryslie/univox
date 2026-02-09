@@ -869,7 +869,7 @@ dependencies = [
     { name = "omegaconf" },
     { name = "openai" },
     { name = "opuslib" },
-    { name = "pipecat-ai", extra = ["daily", "livekit", "local"] },
+    { name = "pipecat-ai", extra = ["daily", "livekit", "local", "silero"] },
     { name = "python-dotenv" },
     { name = "pyworld" },
     { name = "rich" },
@@ -905,7 +905,7 @@ requires-dist = [
     { name = "omegaconf" },
     { name = "openai", specifier = ">=1.0.0" },
     { name = "opuslib", specifier = ">=3.0.1" },
-    { name = "pipecat-ai", extras = ["local", "daily", "livekit"], specifier = ">=0.0.101" },
+    { name = "pipecat-ai", extras = ["daily", "livekit", "local", "silero"], specifier = ">=0.0.101" },
     { name = "python-dotenv", specifier = ">=1.0.0" },
     { name = "pyworld" },
     { name = "rich" },
@@ -2037,6 +2037,24 @@ wheels = [
 ]
 
 [[package]]
+name = "onnxruntime"
+version = "1.24.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "flatbuffers" },
+    { name = "numpy" },
+    { name = "packaging" },
+    { name = "protobuf" },
+    { name = "sympy" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d2/88/d9757c62a0f96b5193f8d447a141eefd14498c404cc5caf1a6f3233cf102/onnxruntime-1.24.1-cp311-cp311-macosx_14_0_arm64.whl", hash = "sha256:79b3119ab9f4f3817062e6dbe7f4a44937de93905e3a31ba34313d18cb49e7be", size = 17212018, upload-time = "2026-02-05T17:32:13.986Z" },
+    { url = "https://files.pythonhosted.org/packages/7b/61/b3305c39144e19dbe8791802076b29b4b592b09de03d0e340c1314bfd408/onnxruntime-1.24.1-cp311-cp311-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:86bc43e922b1f581b3de26a3dc402149c70e5542fceb5bec6b3a85542dbeb164", size = 15018703, upload-time = "2026-02-05T17:30:53.846Z" },
+    { url = "https://files.pythonhosted.org/packages/94/d6/d273b75fe7825ea3feed321dd540aef33d8a1380ddd8ac3bb70a8ed000fe/onnxruntime-1.24.1-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:1cabe71ca14dcfbf812d312aab0a704507ac909c137ee6e89e4908755d0fc60e", size = 17096352, upload-time = "2026-02-05T17:31:29.057Z" },
+    { url = "https://files.pythonhosted.org/packages/21/3f/0616101a3938bfe2918ea60b581a9bbba61ffc255c63388abb0885f7ce18/onnxruntime-1.24.1-cp311-cp311-win_amd64.whl", hash = "sha256:3273c330f5802b64b4103e87b5bbc334c0355fff1b8935d8910b0004ce2f20c8", size = 12493235, upload-time = "2026-02-05T17:32:04.451Z" },
+]
+
+[[package]]
 name = "onnxruntime-gpu"
 version = "1.23.2"
 source = { registry = "https://pypi.org/simple" }
@@ -2395,6 +2413,9 @@ livekit = [
 ]
 local = [
     { name = "pyaudio" },
+]
+silero = [
+    { name = "onnxruntime" },
 ]
 
 [[package]]

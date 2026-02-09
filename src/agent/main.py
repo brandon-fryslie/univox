@@ -3,6 +3,7 @@ import os
 import sys
 import warnings
 import httpx
+from typing import AsyncGenerator
 from loguru import logger
 from dotenv import load_dotenv
 
@@ -46,17 +47,29 @@ class MyCosyVoiceTTS(TTSService):
         logger.debug(f"🔍 TTS observed frame: {type(frame).__name__}")
         await super().process_frame(frame, direction)
 
-    async def run_tts(self, text: str):
-        logger.success(f"🗣️ TTS Received Text: {text}")
-        # Placeholder: Generate 1 second of silence
-        dummy_audio = bytes([0] * 16000) 
-        yield OutputAudioRawFrame(audio=dummy_audio, sample_rate=16000, num_channels=1)
+    async def run_tts(self, text: str) -> AsyncGenerator[Frame, None]:
+        """
+        Convert text to speech and yield audio frames.
+        
+        Args:
+            text: The text to convert to speech
+            
+        Returns:
+            AsyncGenerator[Frame, None]: An async generator that yields audio frames
+        """
+        async def _generator():
+            logger.success(f"🗣️ TTS Received Text: {text}")
+            # Placeholder: Generate 1 second of silence
+            dummy_audio = bytes([0] * 16000)
+            yield OutputAudioRawFrame(audio=dummy_audio, sample_rate=16000, num_channels=1)
+        
+        return _generator()
 
 async def main():
     # 1. LIVEKIT SETUP
-    livekit_url = os.getenv("LIVEKIT_URL") or "ws://univox-livekit:7880"
-    api_key = os.getenv("LIVEKIT_API_KEY") or "devkey"
-    api_secret = os.getenv("LIVEKIT_API_SECRET") or "secret"
+    livekit_url = os.getenv("LIVEKIT_URL", "ws://univox-livekit:7880")
+    api_key = os.getenv("LIVEKIT_API_KEY", "devkey")
+    api_secret = os.getenv("LIVEKIT_API_SECRET", "secret")
     
     grant = VideoGrants(room_join=True, room="univox-room", agent=True)
     token = AccessToken(api_key, api_secret) \
@@ -80,15 +93,10 @@ async def main():
         api_key="dummy",
         base_url="http://172.17.0.1:8888/v1",
         model="qwen2.5-coder-14b",
-        client=patient_client 
+        client=patient_client
     )
-    llm._started = True
-
-    # ✅ THIS IS THE HANDSHAKE
-    stt.set_llm_service(llm)
 
     tts = MyCosyVoiceTTS()
-    tts._started = True
 
     # 3. PIPELINE
     pipeline = Pipeline([transport.input(), stt, tts, transport.output()])
