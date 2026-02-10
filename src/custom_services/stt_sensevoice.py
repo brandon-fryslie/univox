@@ -20,6 +20,8 @@ from pipecat.frames.frames import (
     UserStartedSpeakingFrame, UserStoppedSpeakingFrame,
     TranscriptionFrame, LLMMessagesUpdateFrame
 )
+# Look for your FrameProcessor import and update it like this:
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 logger = logging.getLogger(__name__)
 
@@ -90,20 +92,37 @@ class SenseVoiceSTTService(FrameProcessor):
         finally:
             termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
 
-    async def process_frame(self, frame: Frame, direction):
-        if isinstance(frame, StartFrame):
-            logger.info("[SenseVoiceSTT] StartFrame received")
-            if self.ptt_enabled and not self.is_headless:
-                self.kb_thread = threading.Thread(target=self._keyboard_listener, daemon=True)
-                self.kb_thread.start()
-            
-            await super().process_frame(frame, direction)
-            await self.push_frame(frame, direction)
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        frame_type = type(frame).__name__
+
+        # 1. SWALLOW TRANSPORT VAD & STOP SIGNALS
+        # We ignore these because we want our Energy VAD to control the timing
+        if "VAD" in frame_type or frame_type == "UserStoppedSpeakingFrame":
+            logger.info(f"🎬 Captured and disregard {frame_type}.")
             return
 
-        if isinstance(frame, AudioRawFrame):
-            if self._speaking_state.get("is_speaking", False): return
+        # 2. HANDLE STARTFRAME (Initialization)
+        if isinstance(frame, StartFrame):
+            logger.info("[SenseVoiceSTT] StartFrame received")
             
+            # MUST call super() to set self._started = True
+            await super().process_frame(frame, direction)
+            
+            if self.ptt_enabled and not self.is_headless:
+                if not self.kb_thread or not self.kb_thread.is_alive():
+                    self.kb_thread = threading.Thread(target=self._keyboard_listener, daemon=True)
+                    self.kb_thread.start()
+            
+            logger.info("🎬 STT: Pipeline initialized and StartFrame forwarded.")
+            return
+
+        # 3. HANDLE AUDIO
+        if isinstance(frame, AudioRawFrame):
+            # Prevent processing if already speaking (interruption handling)
+            if self._speaking_state.get("is_speaking", False):
+                return
+            
+            # Handle manual flushes
             if self.flush_requested:
                 self.flush_requested = False
                 if len(self.audio_buffer) > 0:
@@ -112,14 +131,18 @@ class SenseVoiceSTTService(FrameProcessor):
                     self.is_speaking = False
                 return
 
+            # PTT Reset logic
             if self.ptt_enabled and self.is_recording != self._was_recording:
                 if self.is_recording:
                     logger.info("🔄 PTT Pressed: Resetting context")
-                    await self.push_frame(ConversationResetFrame(), direction)
+                    # Ensure ConversationResetFrame is imported or use CancelFrame()
+                    await self.push_frame(CancelFrame(), direction) 
                 self._was_recording = self.is_recording
 
-            if not self.is_recording: return 
+            if not self.is_recording:
+                return 
 
+            # Energy VAD Logic
             data_s16 = np.frombuffer(frame.audio, dtype=np.int16)
             rms = np.sqrt(np.mean(data_s16.astype(np.float32)**2))
             
@@ -136,11 +159,23 @@ class SenseVoiceSTTService(FrameProcessor):
                 if self.silence_frames > self.SILENCE_LIMIT:
                     logger.info(f"🔴 Energy VAD: Stop ({len(self.audio_buffer)} bytes)")
                     self.is_speaking = False
+                    
+                    # Transcribe pushes the TranscriptionFrame
                     await self._transcribe_audio_buffer(direction)
-                    await self.push_frame(UserStoppedSpeakingFrame(), direction)
+
+                    # Push the trigger signal to the Aggregator
+                    try:
+                        logger.debug("Attempting to trigger LLM via UserStoppedSpeakingFrame...")
+                        await self.push_frame(UserStoppedSpeakingFrame(), direction)
+                        logger.debug("✅ UserStoppedSpeakingFrame successfully pushed downstream.")
+                    except Exception as e:
+                        logger.error(f"❌ PIPELINE ERROR during stop trigger: {e}")
+                    
                     self.audio_buffer = bytearray()
-        else:
-            await super().process_frame(frame, direction)
+            return
+
+        # 4. PASSTHROUGH (For all other frames: EndFrame, etc.)
+        await super().process_frame(frame, direction)
 
     async def _transcribe_audio_buffer(self, direction):
         MIN_AUDIO_BYTES = 4000
@@ -156,7 +191,14 @@ class SenseVoiceSTTService(FrameProcessor):
                     
                     if text:
                         logger.info(f"🎤 SenseVoice STT Result: '{text}'")
-                        await self.push_frame(TranscriptionFrame(text, "", ""), direction)
+                        # 1. Provide the content. 
+                        # Use user_id="user" to match the default Aggregator expectation.
+                        await self.push_frame(TranscriptionFrame(text=text, user_id="user", timestamp=""), direction)
+                        # 2. Provide the trigger.
+                        # This MUST come after the TranscriptionFrame.
+                        await self.push_frame(UserStoppedSpeakingFrame(), direction)
+                        return
+                    
             except Exception as e:
                 logger.error(f"❌ SenseVoice STT Error: {e}")
         
