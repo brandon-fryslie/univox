@@ -31,8 +31,5 @@ RUN uv sync --frozen --no-dev || uv pip install --system --no-cache -r pyproject
 # Copy source code
 COPY src/ /app/src/
 
-# Expose port
-EXPOSE 8000
-
 # Default command
 CMD ["uvicorn", "src.api.main:app", "--host", "0.0.0.0", "--port", "8000"]

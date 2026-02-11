@@ -1,34 +1,29 @@
-# worker.py
 import asyncio
 import os
 from loguru import logger
-from livekit.agents import WorkerOptions, cli, JobContext
-from livekit import api
+from pipecat.runner.livekit import configure
+from pipecat.pipeline.runner import PipelineRunner
+from pipecat.pipeline.task import PipelineTask
 
-# ✅ Import your agent's main function
+# Import your agent logic
 from agent import run_agent
 
-async def entrypoint(ctx: JobContext):
-    logger.info(f"🚀 Agent dispatched to room: {ctx.room.name}")
-    
-    # 🟢 MANDATORY: Acknowledge the job to stop the 10s timeout warning
-    await ctx.connect() 
-    
-    # Generate token for Pipecat (keep your current logic)
-    token = api.AccessToken(os.getenv("LIVEKIT_API_KEY"), os.getenv("LIVEKIT_API_SECRET"))
-    token.with_identity("pipecat-agent").with_grants(api.VideoGrants(room_join=True, room=ctx.room.name))
-    agent_token = token.to_jwt()
+async def main():
+    # 1. 🟢 The "Runner" Logic: "Automatically" gets URL, Token, and Room
+    # Ensure LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET are set in .env
+    try:
+        url, token, room_name = await configure()
+    except Exception as e:
+        logger.error(f"❌ Configuration failed: {e}")
+        return
 
-    livekit_url = os.getenv("LIVEKIT_URL")
-    if not livekit_url:
-        raise ValueError("LIVEKIT_URL environment variable is not set")
-    
-    await run_agent(url=livekit_url, token=agent_token, room_name=ctx.room.name)
+    # 2. 🟢 Initialize the PipelineRunner
+    # This is the object that manages the execution of your agent
+    runner = PipelineRunner()
+
+    # 3. 🟢 Hand off to your agent logic
+    # We pass the url/token/room directly into your agent setup
+    await run_agent(runner, url, token, room_name)
 
 if __name__ == "__main__":
-    cli.run_app(
-        WorkerOptions(
-            entrypoint_fnc=entrypoint,
-            agent_name="pipecat-agent"
-        )
-    )
+    asyncio.run(main())

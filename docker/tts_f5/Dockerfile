@@ -37,5 +37,4 @@ COPY server.py .
 RUN (find /app/F5-TTS -name "*.wav" | head -n 1 | xargs -I {} cp {} /app/ref_fallback.wav) || \
     wget -O /app/ref_fallback.wav https://www2.cs.uic.edu/~i101/SoundFiles/preamble10.wav
 
-EXPOSE 9090
 CMD ["python", "server.py"]

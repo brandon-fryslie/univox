@@ -20,18 +20,10 @@ from abc import ABC, abstractmethod
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, WebSocket
 from typing import Optional, List
-import logging
-
-# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-# 📝 LOGGING STRATEGY
-# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
-logging.basicConfig(
-    format="%(asctime)s.%(msecs)03d [%(levelname)s] %(message)s",
-    level=getattr(logging, LOG_LEVEL),
-    datefmt="%H:%M:%S"
-)
-logger = logging.getLogger("CosyVoice")
+from loguru import logger
+from dotenv import load_dotenv
+# Load .env file
+load_dotenv()
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 🔧 CONFIGURATION & SYSTEM INFO
@@ -238,14 +230,14 @@ async def lifespan(app: FastAPI):
     # 📝 UPDATED STARTUP LOGS WITH ICONS
     print("="*60)
     print(f"🗣️  UNIVOX COSYVOICE SERVER STARTING")
-    print(f"   📂 Model Path:    {MODEL_DIR}")
-    print(f"   🎧 Default Codec: {TTS_DEFAULT_CODEC.upper()}")
-    print(f"   🌊 Streaming:     {TTS_MODEL_STREAMING}")
-    print(f"   🔊 Volume Gain:   {int(VOLUME_GAIN * 100)}%")
-    print(f"   🎼 Output Rate:   {GLOBAL_CODEC.get_sample_rate()} Hz")
+    print(f"📂 Model Path:    {MODEL_DIR}")
+    print(f"🎧 Default Codec: {TTS_DEFAULT_CODEC.upper()}")
+    print(f"🌊 Streaming:     {TTS_MODEL_STREAMING}")
+    print(f"🔊 Volume Gain:   {int(VOLUME_GAIN * 100)}%")
+    print(f"🎼 Output Rate:   {GLOBAL_CODEC.get_sample_rate()} Hz")
     if torch.cuda.is_available():
-        print(f"   🎮 GPU:           {torch.cuda.get_device_name(0)}")
-        print(f"   💾 VRAM:          {torch.cuda.get_device_properties(0).total_memory / 1e9:.2f} GB")
+        print(f"🎮 GPU:    {torch.cuda.get_device_name(0)}")
+        print(f"💾 VRAM:   {torch.cuda.get_device_properties(0).total_memory / 1e9:.2f} GB")
     else:
         print(f"   ⚙️  Device:        CPU (Warning: Slow)")
     print("="*60)
@@ -386,7 +378,7 @@ async def websocket_speech_stream(websocket: WebSocket):
                 for packet in encoded_packets:
                     metrics["chunks"] += 1
                     metrics["bytes_sent"] += len(packet)
-                    if all_chunks_debug is not None: all_chunks_debug.append(packet)
+                    if all_chunks_debug != None: all_chunks_debug.append(packet)
                     await websocket.send_bytes(packet)
 
         total_time = time.time() - start_time

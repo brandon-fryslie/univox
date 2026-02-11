@@ -95,29 +95,6 @@ VOLUME ["/tmp", "/models"]
 # Switch to non-root user
 USER univox
 
-# Environment variables - PORT 9000 to match docker-compose.yml
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    PYTHONFAULTHANDLER=1 \
-    PORT=9000 \
-    MODEL_DIR=/models \
-    MODEL_PATH=/models \
-    DEVICE=cpu \
-    LOG_LEVEL=INFO \
-    MAX_AUDIO_DURATION=300 \
-    BATCH_SIZE=1 \
-    WORKERS=1 \
-    STT_USE_VAD=true \
-    STT_MAX_SEGMENT_MS=30000 \
-    STT_MIN_SEGMENT_MS=100
-
-# Health check - updated to port 9000
-HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:9000/health')" || exit 1
-
-# Expose port 9000 to match docker-compose.yml
-EXPOSE 9000
-
 # Labels for image metadata and compliance
 LABEL org.opencontainers.image.title="UNIVOX STT Server" \
       org.opencontainers.image.description="SenseVoice-based Speech-to-Text with FastAPI" \

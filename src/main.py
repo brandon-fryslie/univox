@@ -4,7 +4,7 @@ import sys
 import signal
 import asyncio
 import termios
-import logging
+from loguru import logger
 from dotenv import load_dotenv
 
 from pipecat.pipeline.pipeline import Pipeline
@@ -16,10 +16,6 @@ from pipecat.transports.local.audio import LocalAudioTransport, LocalAudioTransp
 from src.pipeline_factory import create_services
 
 load_dotenv(override=True)
-
-# Configure Logging
-logging.basicConfig(level=logging.INFO, format='%(asctime)s | %(levelname)s | %(message)s')
-logger = logging.getLogger("univox_local")
 
 def restore_terminal():
     """Helper to restore terminal state on exit."""

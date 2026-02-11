@@ -1,15 +1,20 @@
 import os
-import sys  # <--- THIS WAS MISSING
+import sys
 import re
 import torch
 import numpy as np
 import uvicorn
+from dotenv import load_dotenv
+load_dotenv()  # ← reads .env file and puts it into os environment
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from funasr import AutoModel
 
 # --- GLOBAL VARIABLES ---
 model = None
+
+host_port = int(os.getenv("STT_LOCAL_SERVER_PORT", "9090"))
+print(f" ⚡ HOST PORT       : {host_port}")
 
 # --- LIFESPAN (STARTUP & SHUTDOWN) ---
 @asynccontextmanager
@@ -98,4 +103,4 @@ async def websocket_endpoint(websocket: WebSocket):
         print(f"❌ WebSocket Error: {e}")
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=9000)
+    uvicorn.run(app, host="0.0.0.0", port=host_port)

@@ -11,18 +11,35 @@ import numpy as np
 import threading
 import queue
 import wave
-import logging
+from loguru import logger
+from dotenv import load_dotenv
+# Load .env file
+load_dotenv()
 from abc import ABC, abstractmethod
 from datetime import datetime
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.frames.frames import (
-    Frame, TextFrame, StartFrame, LLMFullResponseEndFrame, TTSStartedFrame, TTSStoppedFrame
+    Frame,
+    StartFrame,
+    StopFrame,
+    AudioRawFrame,
+    UserAudioRawFrame,
+    TranscriptionFrame,
+    TextFrame,
+    CancelFrame,
+    InterruptionFrame,
+    UserStartedSpeakingFrame,
+    UserStoppedSpeakingFrame,
+    LLMMessagesFrame,
+    VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
+    OutputTransportMessageUrgentFrame,
+    LLMFullResponseEndFrame,
+    TTSStartedFrame,
+    TTSStoppedFrame
 )
-from .stt_sensevoice import ConversationResetFrame
-
-logger = logging.getLogger(__name__)
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 🔧 CONFIGURATION
@@ -32,8 +49,6 @@ TTS_USE_WEBSOCKET = os.getenv("TTS_USE_WEBSOCKET", "true").lower() == "true"
 TTS_CLIENT_DEBUG_WRITE_AUDIO = os.getenv("TTS_CLIENT_DEBUG_WRITE_AUDIO", "false").lower() == "true"
 TTS_DEFAULT_CODEC = os.getenv("TTS_DEFAULT_CODEC", "opus").lower() # 'opus' or 'pcm'
 JITTER_BUFFER_TARGET_BYTES = int(os.getenv("TTS_JITTER_BUFFER_BYTES", "4096"))
-
-
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # 📦 CODEC STRATEGIES
@@ -157,9 +172,9 @@ class CosyVoiceTTSService(FrameProcessor):
             self.decoder = get_decoder("pcm")
             
         logger.info(f"✅ [TTS] Service Configured")
-        logger.info(f"   🔗 Endpoint: {api_url}")
-        logger.info(f"   🎧 Codec:    {self.codec_name.upper()}")
-        logger.info(f"   🎼 Rate:     {self.decoder.get_sample_rate()}")
+        logger.info(f"🔗 Endpoint: {api_url}")
+        logger.info(f"🎧 Codec:    {self.codec_name.upper()}")
+        logger.info(f"🎼 Rate:     {self.decoder.get_sample_rate()}")
 
     async def _ensure_session(self) -> aiohttp.ClientSession:
         """Ensure the HTTP session exists and is not closed. Creates a new session if needed."""
@@ -213,7 +228,7 @@ class CosyVoiceTTSService(FrameProcessor):
         buffered_samples = 0
         start_t = time.time()
         
-        logger.debug(f"🔌 [TTS] Connecting WS...")
+        logger.info(f"🔌 [TTS] Connecting {url}")
         
         try:
             async with websockets.connect(url) as ws:
@@ -234,7 +249,7 @@ class CosyVoiceTTSService(FrameProcessor):
                                 logger.info(f"✅ [TTS] Stream Complete. Audio: {dur:.2f}s")
                                 break
                         else: 
-                            if full_session_audio is not None: full_session_audio.extend(msg)
+                            if full_session_audio != None: full_session_audio.extend(msg)
                             
                             audio_chunk = self.decoder.decode(msg)
                             if len(audio_chunk) == 0: continue
@@ -281,7 +296,7 @@ class CosyVoiceTTSService(FrameProcessor):
     async def process_frame(self, frame: Frame, direction):
         if isinstance(frame, StartFrame):
             await self.start(frame)
-        elif isinstance(frame, ConversationResetFrame):
+        elif isinstance(frame, CancelFrame):
             self._buffer.reset()
             if self.session and not self.session.closed:
                 await self.session.close()

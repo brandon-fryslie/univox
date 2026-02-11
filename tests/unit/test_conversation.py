@@ -19,7 +19,7 @@ class TestConversationTurn:
         turn = ConversationTurn(role="user", content="Hello")
         assert turn.role == "user"
         assert turn.content == "Hello"
-        assert turn.timestamp is not None
+        assert turn.timestamp != None
         assert turn.metadata == {}
     
     def test_turn_to_message(self):

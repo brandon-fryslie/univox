@@ -12,11 +12,13 @@ import time
 import json
 import io
 import re
+from dotenv import load_dotenv
+load_dotenv()  # ← reads .env file and puts it into os environment
+from loguru import logger
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Optional, List, Dict, Any, AsyncGenerator, Callable
 from enum import Enum
-import logging
 from pathlib import Path
 
 import torch
@@ -26,13 +28,6 @@ from fastapi import FastAPI, File, UploadFile, WebSocket, WebSocketDisconnect, H
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, ConfigDict
-
-# Configure structured logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger("univox-stt")
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Pydantic Models
@@ -680,11 +675,11 @@ async def transcribe_batch(
 if __name__ == "__main__":
     import uvicorn
     
-    port = int(os.getenv("PORT", "9000"))
+    host_port = int(os.getenv("STT_LOCAL_SERVER_PORT", "9090"))
     host = os.getenv("HOST", "0.0.0.0")
     workers = 1  # Force single worker to avoid module import issues
     
-    logger.info(f"🚀 Starting server on {host}:{port}")
+    logger.info(f"🚀 Starting server on {host}:{host_port}")
     logger.info(f"   Workers: {workers}")
     logger.info(f"   Model path: {os.getenv('MODEL_PATH', '/models')}")
     logger.info(f"   Device: {os.getenv('DEVICE', 'auto')}")
@@ -692,7 +687,7 @@ if __name__ == "__main__":
     uvicorn.run(
         "server:app",
         host=host,
-        port=port,
+        port=host_port,
         workers=workers,
         log_level=os.getenv("LOG_LEVEL", "info").lower(),
         access_log=os.getenv("ACCESS_LOG", "true").lower() == "true"

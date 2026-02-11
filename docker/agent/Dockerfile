@@ -27,6 +27,4 @@ RUN uv sync --frozen --no-dev || uv pip install --system --no-cache -r pyproject
 # Copy source code
 COPY src/ /app/src/
 
-EXPOSE 8000
-
 CMD ["python3", "src/agent/main.py"]

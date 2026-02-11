@@ -55,7 +55,7 @@ class PipecatBackend(BaseVoiceBackend):
         
     async def connect(self) -> None:
         """Establish connection to Pipecat service"""
-        if self._session is not None:
+        if self._session != None:
             return
             
         headers = {}
