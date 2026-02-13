@@ -25,7 +25,7 @@ def is_host_available(url: str, timeout: int = 3) -> bool:
     except (socket.timeout, socket.error):
         return False
     
-def create_services(speaking_state=None):
+def create_services(speaking_state=None, enable_local_tts_playback=False):
     if speaking_state is None:
         speaking_state = {}
 
@@ -88,7 +88,11 @@ def create_services(speaking_state=None):
 
     # Initialize Services
     stt = SenseVoiceSTTService(url=stt_url, speaking_state=speaking_state)
-    tts = CosyVoiceTTSService(api_url=tts_url, speaking_state=speaking_state)
+    tts = CosyVoiceTTSService(
+        api_url=tts_url,
+        speaking_state=speaking_state,
+        enable_local_playback=enable_local_tts_playback
+    )
     
     llm = OpenAILLMService(
         api_key=llm_api_key,

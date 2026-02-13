@@ -1,18 +1,40 @@
 port: 7880
 bind_addresses:
-    - ""
+    - "0.0.0.0"
 rtc:
     tcp_port: 7881
     port_range_start: 10000
     port_range_end: 10200
-    use_external_ip: true
-    # ✅ NEW: Add Public STUN Servers (Fixes connectivity issues)
+    # 🛑 CRITICAL: Run 'hostname -I' on your Ubuntu host. 
+    # Use the first IP address listed here (e.g., 192.168.1.245).
+    # Do NOT use 127.0.0.1 or localhost here.
+    node_ip: "192.168.1.245"
+    # 🛑 CHANGE THIS: For local dev, 'true' often breaks NAT loopback
+    use_external_ip: false
     stun_servers:
         - stun.l.google.com:19302
 redis:
     address: univox-redis:6379
 keys:
     devkey: secret
+
+
+
+# port: 7880
+# bind_addresses:
+#     - ""
+# rtc:
+#     tcp_port: 7881
+#     port_range_start: 10000
+#     port_range_end: 10200
+#     use_external_ip: true
+#     # ✅ NEW: Add Public STUN Servers (Fixes connectivity issues)
+#     stun_servers:
+#         - stun.l.google.com:19302
+# redis:
+#     address: univox-redis:6379
+# keys:
+#     devkey: secret
 
 # The standard self-hosted LiveKit Server (local version) 
 # does not have a built-in "Rules Engine" to automatically dispatch agents based on room prefixes.

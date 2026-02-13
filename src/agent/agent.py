@@ -9,7 +9,7 @@ import socket
 from urllib.parse import urlparse
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.runner import PipelineRunner
-from pipecat.pipeline.task import PipelineTask
+from pipecat.pipeline.task import PipelineParams, PipelineTask
 from pipecat.transports.livekit.transport import LiveKitTransport, LiveKitParams
 
 from pipecat.audio.vad.silero import SileroVADAnalyzer
@@ -49,7 +49,9 @@ from pipecat.frames.frames import (
     LLMMessagesFrame,
     VADUserStartedSpeakingFrame,
     VADUserStoppedSpeakingFrame,
-    OutputTransportMessageUrgentFrame
+    OutputTransportMessageUrgentFrame,
+    LLMFullResponseStartFrame,
+    LLMFullResponseEndFrame
 )
 
 # Add the parent directory to Python path
@@ -59,43 +61,6 @@ from custom_services import stt_sensevoice, tts_cosyvoice
 # Or import specific functions/classes
 from custom_services.stt_sensevoice import SenseVoiceSTTService
 from custom_services.tts_cosyvoice import CosyVoiceTTSService
-
-class CheckpointLogger(FrameProcessor):
-    async def process_frame(self, frame, direction):
-        f_name = type(frame).__name__
-        try:
-            # 🟢 This is the "Golden Frame" - if you see this, the LLM is being called
-            if f_name in ["LLMMessagesFrame", "LLMContextFrame"]:
-                messages = getattr(frame, 'messages', [])
-                logger.warning(f"🤖 [AGGREGATOR -> LLM] Calling model with {len(messages)} messages")
-
-            elif isinstance(frame, TranscriptionFrame):
-                logger.info(f"📄 [====STT -> AGGREGATOR] Text detected: '{frame.text}'")
-
-            elif isinstance(frame, UserStartedSpeakingFrame):
-                logger.info(f"🟢 [====USER START SPEAKING] ID: {id(frame)}")
-
-            elif isinstance(frame, UserStoppedSpeakingFrame):
-                logger.info(f"🛑 [====USER STOP SPEAKING] ID: {id(frame)}")
-
-            elif isinstance(frame, StartFrame):
-                logger.info(f"🟢 [====START FRAME] ID: {id(frame)}")
-
-            elif isinstance(frame, StopFrame):
-                logger.info(f"🛑 [====STOP FRAME] ID: {id(frame)}")
-
-            elif isinstance(frame, UserAudioRawFrame):
-                pass
-
-            elif isinstance(frame, OutputTransportMessageUrgentFrame):
-                pass
-            
-            else:
-                messages = getattr(frame, 'messages', [])
-                logger.info(f"🟢 [====WHOSE FRAME] : {f_name} with {len(messages)} messages")
-        except Exception as e:
-            # We don't want the logger to ever crash the main pipeline
-            logger.error(f"❌ Logger internal error: {e}")
 
 def is_host_available(url: str, timeout: int = 3) -> bool:
     try:
@@ -113,6 +78,7 @@ async def run_agent(runner, url, token, room_name):
     """
     Main Pipecat agent function.
     """
+    logger.info(f"🚀 Starting Agent | LiveKit URL: {url} | Room: {room_name}")
 
     # 1. Get your service URLs from environment
     # Get host IP (works on Linux)
@@ -163,7 +129,11 @@ async def run_agent(runner, url, token, room_name):
     speaking_state = {"speaking": False}
 
     # 3. Initialize your custom services
-    stt = SenseVoiceSTTService(url=stt_url, speaking_state=speaking_state)
+    stt = SenseVoiceSTTService(
+        url=stt_url,
+        speaking_state=speaking_state
+    )
+
     # Try adding explicit timeout and retry settings
     llm = OpenAILLMService(
         base_url=llm_url,
@@ -172,11 +142,18 @@ async def run_agent(runner, url, token, room_name):
         timeout=30.0,  # Add timeout
         max_retries=3  # Add retries
     )
-    tts = CosyVoiceTTSService(api_url=tts_url, speaking_state=speaking_state)
+
+    # Enable local playback for troubleshooting even in remote mode
+    enable_local_playback = os.getenv("TTS_ENABLE_LOCAL_PLAYBACK", "true").lower() == "true"
+    tts = CosyVoiceTTSService(
+        api_url=tts_url,
+        speaking_state=speaking_state,
+        enable_local_playback=enable_local_playback
+    )
 
     # 4. VAD Configuration (choose based on your needs)
+    # --- 🎙️ VAD PRESETS ---
     environment = os.getenv("VAD_PROFILE", "balanced")  # balanced, sensitive, strict
-
     vad_presets = {
         "balanced": VADParams(
             confidence=0.7,
@@ -204,20 +181,10 @@ async def run_agent(runner, url, token, room_name):
         ),
     }
 
-    # --- 🎙️ VAD PRESETS ---
+    # --- 🎙️ VAD Params For SileroVADAnalyzer---
     vad_params = vad_presets.get(environment, vad_presets["balanced"])
     logger.info(f"🎙️ VAD Profile: {environment}")
     
-    # Create the VAD Analyzer with your preset
-    vad_analyzer = SileroVADAnalyzer(
-        sample_rate=16000,
-        params=vad_params
-    )
-    
-    # Create the VAD Processor (This replaces the aggregator param)
-    # This processor monitors the audio and tells the aggregators when to start/stop
-    vad_processor = VADProcessor(vad_analyzer=vad_analyzer)
-
     # 5. Create the Universal Context and Pair
     context = LLMContext([{"role": "system", "content": "You are Univox."}])
     context_aggregators = LLMContextAggregatorPair(context)
@@ -243,7 +210,7 @@ async def run_agent(runner, url, token, room_name):
             
             # Voice Activity Detection
             vad_enabled=False,
-            vad_analyzer=SileroVADAnalyzer(params=vad_params),
+            vad_analyzer=SileroVADAnalyzer(params=vad_params), # Use the presets 
             vad_audio_passthrough=True,
 
             # # Add a buffer to ensure pipeline is ready
@@ -260,39 +227,27 @@ async def run_agent(runner, url, token, room_name):
 
     # 7. Define the Pipeline
     pipeline = Pipeline([
-        transport.input(),
+        transport.input(),         # Transport user input (with SileroVADAnalyzer preset params)
         stt,
-        user_aggregator,        # Receives TranscriptionFrame + UserStoppedSpeakingFrame
-        llm,                     # Receives formatted messages
+        user_aggregator,           #   User responses
+        llm,                       # Receives formatted messages
         tts,
+        assistant_aggregator,      # 🟢   # Transport agent output
         transport.output(),
-        assistant_aggregator,        # 🟢 Tracks what the bot actually finished saying
-        CheckpointLogger()
     ])
 
     # 8. Create a PipelineTask to run the pipeline
     task = PipelineTask(pipeline)
     runner = PipelineRunner()
 
-    @llm.event_handler("on_llm_response_start")
-    async def on_llm_start(service, frame):
-        logger.info("🚀 LLM has started generating a response!")
+    # LiveKit participant events - participant_id is a string
+    @transport.event_handler("on_participant_connected")
+    async def on_participant_connected(transport, participant_id: str):
+        logger.info(f"👥 >>>>>>>>>>>>>>>>>> [Remote] Participant CONNECTED: {participant_id}")
 
-    # OR a more generic one that works for most OpenAI-based services in 0.0.101:
-    @llm.event_handler("on_llm_messages_update")
-    async def on_messages(service, messages):
-        logger.info(f"📨 LLM received {len(messages)} messages. Last: {messages[-1]['content']}")
-
-    # VAD event handlers - must be registered after transport is created
-    @transport.event_handler("on_user_started_speaking")
-    async def on_user_started_speaking():
-        speaking_state["speaking"] = True
-        logger.info("👤 User started speaking")
-
-    @transport.event_handler("on_user_stopped_speaking")
-    async def on_user_stopped_speaking():
-        speaking_state["speaking"] = False
-        logger.info("👤 User stopped speaking")
+    @transport.event_handler("on_participant_disconnected")
+    async def on_participant_disconnected(transport, participant_id: str):
+        logger.info(f"👥 >>>>>>>>>>>>>>>>>> [Remote] Participant DISCONNECTED: {participant_id}")
 
     try:
         logger.info("▶️ Starting pipeline...")

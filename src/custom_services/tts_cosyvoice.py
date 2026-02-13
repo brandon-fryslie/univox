@@ -38,7 +38,8 @@ from pipecat.frames.frames import (
     OutputTransportMessageUrgentFrame,
     LLMFullResponseEndFrame,
     TTSStartedFrame,
-    TTSStoppedFrame
+    TTSStoppedFrame,
+    TTSAudioRawFrame
 )
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -152,11 +153,12 @@ class DirectAudioPlayer:
                 logger.warning(f"⚠️  [Audio] Write error: {e}")
 
 class CosyVoiceTTSService(FrameProcessor):
-    def __init__(self, api_url, speaking_state=None, **kwargs):
+    def __init__(self, api_url, speaking_state=None, enable_local_playback=False, **kwargs):
         super().__init__(**kwargs)
         self.api_url = api_url
         self._buffer = TextBufferManager()
         self._player = DirectAudioPlayer()
+        self._enable_local_playback = enable_local_playback
         self._speaking = speaking_state if speaking_state else {}
         self._lock = asyncio.Lock()
         self._session_lock = asyncio.Lock()
@@ -185,7 +187,8 @@ class CosyVoiceTTSService(FrameProcessor):
 
     async def start(self, frame: StartFrame):
         await self._ensure_session()
-        await self._player.initialize(self.decoder.get_sample_rate())
+        if self._enable_local_playback:
+            await self._player.initialize(self.decoder.get_sample_rate())
 
     async def stop(self):
         await self._player.shutdown()
@@ -215,7 +218,19 @@ class CosyVoiceTTSService(FrameProcessor):
                 async for chunk in r.content.iter_chunked(4096):
                     if len(chunk) > 100:
                         data = np.frombuffer(chunk, dtype=np.int16)
-                        await self._player.play_audio(data)
+                        # 1. Pushing to pipeline (for Remote/Transport)
+                        logger.debug(f"📤 [TTS] Pushing {len(chunk)} bytes to pipeline")
+                        await self.push_frame(
+                            TTSAudioRawFrame(
+                                audio=chunk,
+                                sample_rate=self.decoder.get_sample_rate(),
+                                num_channels=1
+                            ),
+                            direction
+                        )
+                        # 2. Local Playback (for Troubleshooting)
+                        if self._enable_local_playback:
+                            await self._player.play_audio(data)
         except Exception as e:
             logger.error(f"❌ [TTS] HTTP Error: {e}")
 
@@ -232,8 +247,9 @@ class CosyVoiceTTSService(FrameProcessor):
         
         try:
             async with websockets.connect(url) as ws:
-                conn_time = (time.time() - start_t) * 1000
-                logger.info(f"✅ [TTS] WS Connected in {conn_time:.0f}ms")
+                # Log connection details
+                remote_addr = ws.remote_address
+                logger.info(f"✅ [TTS] WS Connected to {remote_addr} in {(time.time() - start_t) * 1000:.0f}ms")
                 
                 # Send codec so server knows we are ready for it (though server defaults to env)
                 await ws.send(json.dumps({"text": text, "codec": self.codec_name}))
@@ -244,15 +260,18 @@ class CosyVoiceTTSService(FrameProcessor):
                         msg = await ws.recv()
                         if isinstance(msg, str): 
                             d = json.loads(msg)
-                            if d.get("done"): 
+                            if d.get("done"):
                                 dur = d.get("duration_sec", 0)
-                                logger.info(f"✅ [TTS] Stream Complete. Audio: {dur:.2f}s")
+                                end_t = time.time()
+                                logger.info(f"✅ [TTS] Stream Complete | Audio: {dur:.2f}s | E2E Latency: {(end_t - gen_start)*1000:.0f}ms | Codec: {self.codec_name.upper()}")
                                 break
                         else: 
                             if full_session_audio != None: full_session_audio.extend(msg)
                             
                             audio_chunk = self.decoder.decode(msg)
-                            if len(audio_chunk) == 0: continue
+                            if len(audio_chunk) == 0:
+                                logger.warning("⚠️ [TTS] Received empty audio chunk from decoder")
+                                continue
 
                             if is_buffering:
                                 jitter_buffer.append(audio_chunk)
@@ -262,11 +281,32 @@ class CosyVoiceTTSService(FrameProcessor):
                                     lat = (time.time() - gen_start) * 1000
                                     logger.info(f"▶️  [Audio] Playback Started (Latency: {lat:.0f}ms)")
                                     for chunk in jitter_buffer:
-                                        await self._player.play_audio(chunk)
+                                        logger.debug(f"📤 [TTS] Pushing {len(chunk.tobytes())} bytes to pipeline (from jitter buffer) | RMS: {np.sqrt(np.mean(chunk.astype(np.float32)**2)):.2f}")
+                                        await self.push_frame(
+                                            TTSAudioRawFrame(
+                                                audio=chunk.tobytes(),
+                                                sample_rate=self.decoder.get_sample_rate(),
+                                                num_channels=1
+                                            ),
+                                            direction
+                                        )
+                                        if self._enable_local_playback:
+                                            await self._player.play_audio(chunk)
                                     jitter_buffer = []
                                     is_buffering = False
                             else:
-                                await self._player.play_audio(audio_chunk)
+                                # to-do: maybe collect states information
+                                # logger.debug(f"📤 [TTS] Pushing {len(audio_chunk.tobytes())} bytes to pipeline | RMS: {np.sqrt(np.mean(audio_chunk.astype(np.float32)**2)):.2f}")
+                                await self.push_frame(
+                                    TTSAudioRawFrame(
+                                        audio=audio_chunk.tobytes(),
+                                        sample_rate=self.decoder.get_sample_rate(),
+                                        num_channels=1
+                                    ),
+                                    direction
+                                )
+                                if self._enable_local_playback:
+                                    await self._player.play_audio(audio_chunk)
                                 
                     except websockets.exceptions.ConnectionClosed:
                         break
@@ -275,7 +315,16 @@ class CosyVoiceTTSService(FrameProcessor):
             await self._req_http(text, direction)
 
         for chunk in jitter_buffer:
-             await self._player.play_audio(chunk)
+             await self.push_frame(
+                 TTSAudioRawFrame(
+                     audio=chunk.tobytes(),
+                     sample_rate=self.decoder.get_sample_rate(),
+                     num_channels=1
+                 ),
+                 direction
+             )
+             if self._enable_local_playback:
+                 await self._player.play_audio(chunk)
 
         if full_session_audio:
             self._save_debug_wav(full_session_audio)
