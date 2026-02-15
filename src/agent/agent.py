@@ -2,6 +2,7 @@
 import os
 import sys
 import json
+import signal
 from loguru import logger
 from dotenv import load_dotenv
 # Load .env file
@@ -55,7 +56,8 @@ from pipecat.frames.frames import (
     OutputTransportMessageUrgentFrame,
     LLMFullResponseStartFrame,
     LLMFullResponseEndFrame,
-    TTSSpeakFrame
+    TTSSpeakFrame,
+    TTSAudioRawFrame
 )
 
 # Add the parent directory to Python path
@@ -68,13 +70,16 @@ from custom_services.tts_cosyvoice import CosyVoiceTTSService
 
 
 class TransportMonitor(FrameProcessor):
+    def __init__(self):
+        super().__init__()
+        logger.error("🔍 [TransportMonitor] Initialized and ready (VERIFY_RELOAD)")
+
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         # Log every single frame that enters the monitor
-        logger.debug(f"🔍 88888888888888[MONITOR_IN] Type: {type(frame).__name__} | Dir: {direction}")
+        logger.error(f"🔍 88888888888888[MONITOR_IN] Type: {type(frame).__name__} | Dir: {direction}")
         
-        from pipecat.frames.frames import AudioRawFrame, TTSAudioRawFrame
         if isinstance(frame, (AudioRawFrame, TTSAudioRawFrame)):
-            logger.debug(f"🔊 666666666666666666666666... [MONITOR_AUDIO] {len(frame.audio)} bytes")
+            logger.error(f"🔊 666666666666666666666666... [MONITOR_AUDIO] {len(frame.audio)} bytes")
             
         await super().process_frame(frame, direction)
 
@@ -95,6 +100,8 @@ async def run_agent(runner, url, token, room_name):
     Main Pipecat agent function.
     """
     logger.info(f"🚀 Starting Agent | LiveKit URL: {url} | Room: {room_name}")
+
+    running_task = asyncio.current_task()
 
     # 1. Get your service URLs from environment
     # Get host IP (works on Linux)
@@ -335,7 +342,28 @@ async def run_agent(runner, url, token, room_name):
     async def on_participant_disconnected(transport, participant):
         p_id = participant if isinstance(participant, str) else getattr(participant, "identity", "N/A")
         p_name = getattr(participant, "name", "N/A")
-        logger.info(f"🤝 >>>>>>>>>>>>>>> [PARTICIPANT DISCONNECTED] Participant: {p_id} | Name: {p_name} has left the room.")
+        logger.info(f"🤝 >>>>>>>>>>>>>>> [PARTICIPANT DISCONNECTED] Participant: {p_id} | Name: {p_name} has left the room.")# Use the internal dictionary to see who is left
+        # In 0.0.101, this is where the 'Source of Truth' lives
+        remaining_count = len(getattr(transport, "_remote_participants", {}))
+        logger.info(f"🏃 Participant left. Remaining: {remaining_count}")
+        if remaining_count == 0:
+            logger.info("🚪 >>>>>>>>>>>>>>> ROOM EMPTY. FORCING SHUTDOWN. <<<")
+            # 1. Force LiveKit to drop the connection immediately
+            # This kills the 'Zombie' session on the server
+            await transport.set_metadata(json.dumps({}))
+            if hasattr(transport, "_client") and transport._client.room:
+                await transport._client.room.disconnect()
+            # 2. Kill the running_task we captured at the top
+            # This stops the "audio not received" loop instantly
+            if running_task:
+                running_task.cancel()
+            # 3. Await the task cancellation (Crucial in 0.0.101)
+            await task.cancel()
+            # 3. THE NUCLEAR OPTION:
+            # This stops EVERYTHING. No more "audio not received" warnings.
+            # The process exits, the container stops, and the room is 100% clean.
+            logger.info("💀 Finalizing process exit...")
+            os._exit(0)
 
     # Called when the first participant joins.
     @transport.event_handler("on_first_participant_joined")
@@ -357,7 +385,12 @@ async def run_agent(runner, url, token, room_name):
     # =================================================================================
     # Called when an audio track is subscribed.
     @transport.event_handler("on_audio_track_subscribed")
-    async def on_audio_track_subscribed(publication, participant):
+    async def on_audio_track_subscribed(transport, track, publication=None, participant=None):
+        # Now we know why these 4 exist!
+        # 1. transport (added by the event system)
+        # 2. track (from publication.track)
+        # 3. publication (from the loop)
+        # 4. participant (looked up via participant_id)
         # 🟢 This signature has exactly 4 positional arguments to match the 4 sent by the SDK.
         # Declare variables from the objects
         # t_id = getattr(track, "sid", "N/A")
@@ -367,19 +400,19 @@ async def run_agent(runner, url, token, room_name):
 
     # Called when an audio track is subscribed.
     @transport.event_handler("on_audio_track_unsubscribed")
-    async def on_audio_track_unsubscribed(publication, participant):
+    async def on_audio_track_unsubscribed(transport, track, publication=None, participant=None):
         p_id = participant if isinstance(participant, str) else getattr(participant, "identity", "N/A")
         logger.info(f"🔇 >>>>>>>>>>>>>>> [AUDIO UNSUBSCRIBED] From: {p_id}")
 
     # Called when an audio track is subscribed.
     @transport.event_handler("on_video_track_subscribed")
-    async def on_video_track_subscribed(publication, participant):
+    async def on_video_track_subscribed(transport, track, publication=None, participant=None):
         p_id = participant if isinstance(participant, str) else getattr(participant, "identity", "N/A")
         logger.info(f"👀 >>>>>>>>>>>>>>> [VIDEO SUBSCRIBED] From: {p_id}")
 
     # Called when an audio track is unsubscribed.
     @transport.event_handler("on_video_track_unsubscribed")
-    async def on_video_track_unsubscribed(transport, track, publication, participant):
+    async def on_video_track_unsubscribed(transport, track, publication=None, participant=None):
         p_id = participant if isinstance(participant, str) else getattr(participant, "identity", "N/A")
         logger.info(f"🙈 >>>>>>>>>>>>>>> [VIDEO UNSUBSCRIBED] Lost camera from: {p_id}")
 
@@ -437,10 +470,11 @@ async def run_agent(runner, url, token, room_name):
         user_aggregator,           # 3. User Text -> History
         llm,                       # 4. Generate Response
         tts,                       # 5. Text -> Audio (Real-time Paced)
-        # TransportMonitor(),        # ✅ Add this to see if data is actually flowing
+        TransportMonitor(),        # ✅ Add this to see if data is actually flowing
         transport.output(),        # 6. Send Audio to LiveKit
         assistant_aggregator,      # 7. ✅ Move here! Bot Text -> History
     ])
+    logger.info(f"🔗 Pipeline constructed with processors: {pipeline.processors}")
 
     # 8. Create a PipelineTask to run the pipeline
     task = PipelineTask(
@@ -449,20 +483,23 @@ async def run_agent(runner, url, token, room_name):
             enable_metrics=True,
             enable_usage_metrics=True,
         ),
-        # idle_timeout_secs=runner.pipeline_idle_timeout_secs,
+        # 🟢 Increase this! Default is often too short.
+        # 0 means it will never time out while waiting.
+        idle_timeout_secs=0,
     )
-
-    # 2. Queue the StartFrame
-    # This is the 'Handshake' signal. The task will hold this frame 
-    # and deliver it to the transport the moment it connects. Gemini suggested!!
-    # await task.queue_frame(StartFrame())
-
-    runner = PipelineRunner()
     try:
+        # By queuing the StartFrame BEFORE we run, the Transport initializes 
+        # its media tracks immediately. This prevents the "Idle Media" timeout 
+        # that is causing the 18-second disconnect.
+        await task.queue_frame(StartFrame())
         logger.info("▶️ Starting pipeline...")
         return await runner.run(task)
+    except asyncio.CancelledError:
+        logger.info("🔌 Agent task was cancelled. Room cleared.")
     except Exception as e:
         logger.error(f"❌ Pipeline error: {e}")
         raise
     finally:
+        # We already have os._exit(0) in the handler, 
+        # but this is for unexpected crashes.
         logger.info("🧹 Agent shutting down")

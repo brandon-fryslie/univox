@@ -326,10 +326,13 @@ class CosyVoiceTTSService(FrameProcessor):
                 self._save_debug_wav(full_session_audio)
 
     async def push_frame(self, frame, direction=FrameDirection.DOWNSTREAM):
-        # Log the ACTUAL direction and whether a next processor exists
-        if not isinstance(frame, AudioRawFrame):   # Don't print all audio raw frames
-            logger.debug(f"📤 7777777777777777 [TTS_EXIT] Pushing {type(frame).__name__} | Direction: {direction} ")
+        if direction == FrameDirection.DOWNSTREAM:
+            next_proc = getattr(self, "_next", getattr(self, "_next_processor", "Unknown"))
+        else:
+            next_proc = getattr(self, "_prev", getattr(self, "_prev_processor", "Unknown"))
+        logger.debug(f"📤 [TTS_PUSH] 7777777777777777 Pre-pushing {type(frame).__name__} | Dir: {direction} | Next: {next_proc}")
         await super().push_frame(frame, direction)
+        logger.debug(f"✅ [TTS_PUSH] 7777777777777777 Post-pushed {type(frame).__name__} | Dir: {direction} | Next: {next_proc}")
 
     async def _push_audio_to_pipeline(self, chunk: np.ndarray, direction):
             """Resamples, chunks, and paces audio for WebRTC compatibility."""
