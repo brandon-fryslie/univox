@@ -1,11 +1,13 @@
 # agent.py
 import os
 import sys
+import json
 from loguru import logger
 from dotenv import load_dotenv
 # Load .env file
 load_dotenv()
 import socket
+import asyncio
 from urllib.parse import urlparse
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.runner import PipelineRunner
@@ -19,6 +21,7 @@ from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response import LLMUserAggregatorParams
+from pipecat.processors.frame_processor import FrameDirection
 try:
     # In cas pipecat <= 0.0.100
     from pipecat.processors.aggregators.llm_response import LLMContextAggregatorPair
@@ -51,7 +54,8 @@ from pipecat.frames.frames import (
     VADUserStoppedSpeakingFrame,
     OutputTransportMessageUrgentFrame,
     LLMFullResponseStartFrame,
-    LLMFullResponseEndFrame
+    LLMFullResponseEndFrame,
+    TTSSpeakFrame
 )
 
 # Add the parent directory to Python path
@@ -61,6 +65,18 @@ from custom_services import stt_sensevoice, tts_cosyvoice
 # Or import specific functions/classes
 from custom_services.stt_sensevoice import SenseVoiceSTTService
 from custom_services.tts_cosyvoice import CosyVoiceTTSService
+
+
+class TransportMonitor(FrameProcessor):
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        # Log every single frame that enters the monitor
+        logger.debug(f"🔍 88888888888888[MONITOR_IN] Type: {type(frame).__name__} | Dir: {direction}")
+        
+        from pipecat.frames.frames import AudioRawFrame, TTSAudioRawFrame
+        if isinstance(frame, (AudioRawFrame, TTSAudioRawFrame)):
+            logger.debug(f"🔊 666666666666666666666666... [MONITOR_AUDIO] {len(frame.audio)} bytes")
+            
+        await super().process_frame(frame, direction)
 
 def is_host_available(url: str, timeout: int = 3) -> bool:
     try:
@@ -186,9 +202,25 @@ async def run_agent(runner, url, token, room_name):
     logger.info(f"🎙️ VAD Profile: {environment}")
     
     # 5. Create the Universal Context and Pair
-    context = LLMContext([{"role": "system", "content": "You are Univox."}])
-    context_aggregators = LLMContextAggregatorPair(context)
 
+    messages = [
+        {
+            "role": "system",
+            "content": "You are a helpful LLM in a WebRTC call. "
+            "Your goal is to demonstrate your capabilities in a succinct way. "
+            "Your output will be spoken aloud, so avoid special characters that can't easily be spoken, such as emojis or bullet points. "
+            "Respond to what the user said in a creative and helpful way.",
+        },
+    ]
+
+    context = LLMContext([{
+        "role": "system",
+        "content": "Univox, you are a helpful LLM in a WebRTC call. "
+        "Your goal is to demonstrate your capabilities in a succinct way. "
+        "Your output will be spoken aloud, so avoid special characters that can't easily be spoken, such as emojis or bullet points. "
+        "Respond to what the user said in a creative and helpful way.",
+    }])
+    context_aggregators = LLMContextAggregatorPair(context)
     user_aggregator = context_aggregators.user()
     assistant_aggregator = context_aggregators.assistant()
 
@@ -202,53 +234,230 @@ async def run_agent(runner, url, token, room_name):
             audio_in_enabled=True,
             audio_in_sample_rate=16000,      # Match your STT requirements
             audio_in_channels=1,
-            
+            audio_in_passthrough = True,
+            # audio_in_filter = None,
+            # audio_in_stream_on_start = True,
+
             # Audio Output
             audio_out_enabled=True,
-            audio_out_sample_rate=24000,     # Match your TTS output (CosyVoice)
+            audio_out_sample_rate=48000,     # Match your TTS output (CosyVoice)
             audio_out_channels=1,
-            
+            # audio_out_bitrate = 96000,
+            # audio_out_10ms_chunks = 4,
+            # audio_out_mixer =None,
+            # audio_out_destinations = None,
+            # audio_out_end_silence_secs = 2,
+
+            # 🟢 Add this to force the standard audio format
+            # not available ??
+            # audio_out_codec=AudioCodec.OPUS if 'AudioCodec' in globals() else "OPUS",
+
+            # Video Input
+
+            # Video Output
+            # video_out_enabled = False,
+            # video_out_is_live = False,
+            # video_out_width = 1024,
+            # video_out_height = 768,
+            # video_out_bitrate = 800000,
+            # video_out_framerate = 30,
+            # video_out_color_format = 'RGB',
+            # video_out_codec = None,
+            # video_out_destinations = None,
+            # video_out_end_silence_secs = 2
+
+            # Camera Input
+            # camera_in_enabled = False,
+            # camera_in_width = 1024,
+            # camera_in_height = 768,
+            # camera_in_bitrate = 800000,
+            # camera_in_framerate = 30,
+            # camera_in_color_format = 'RGB',
+
+            # Camera Output
+            # camera_out_enabled = False,
+            # camera_out_is_live = False,
+            # camera_out_width = 1024,
+            # camera_out_height = 768,
+            # camera_out_bitrate = 800000,
+            # camera_out_framerate = 30,
+            # camera_out_color_format = 'RGB',
+
             # Voice Activity Detection
             vad_enabled=False,
+            # vad_audio_passthrough=True,
             vad_analyzer=SileroVADAnalyzer(params=vad_params), # Use the presets 
-            vad_audio_passthrough=True,
-
-            # # Add a buffer to ensure pipeline is ready
-            # audio_in_buffer_size=1024,  # Small buffer
-            # audio_in_delay=0.1,  # 100ms delay
-            
-            # Optional: Transcription
-            # transcription_enabled=True,
+            # turn_analyzer = None,
         )
     )
 
-    # Log LLM model info
-    logger.info(f"✅ LLM Model in use: {llm.model_name}")
+    # =================================================================================
+    # Callback for the Agent
+    @transport.event_handler("on_connected")
+    async def on_connected(transport):
+        p_id = getattr(transport, "participant", "Agent")
+        logger.info(f" 🤖🤖🤖🤖🤖🤖 >>>>>>>>>>>>>>> [CONNECTED] Agent: {p_id} has joined the room.")
+        await transport.set_metadata(json.dumps({
+            "is_bot": True,
+            "role": "assistant",
+            "can_speak": True,
+            "features": ["audio", "transcription"]
+        }))
+        # await transport.unmute_participant(p_id)
+
+    # Callback for the Agent
+    @transport.event_handler("on_disconnected")
+    async def on_disconnected(transport):
+        p_id = getattr(transport, "participant", "Agent")
+        logger.info(f"🔌 🤖🤖🤖🤖🤖🤖 >>>>>>>>>>>>>>> [DISCONNECTED] gent: {p_id} has left the room.")
+
+    # =================================================================================
+    # Called when a participant joins the room.
+    @transport.event_handler("on_participant_connected")
+    async def on_participant_connected(transport, participant):
+        p_id = participant if isinstance(participant, str) else getattr(participant, "identity", "N/A")
+        remote_participants = getattr(transport, "_remote_participants", {})
+        p_obj = remote_participants.get(p_id)# Since we only have a string, we have to find the Name in the cache
+        p_name = "N/A"
+        remote_ps = getattr(transport, "_remote_participants", {})
+        if p_id in remote_ps:
+            p_name = getattr(remote_ps[p_id], "name", "N/A")
+        logger.info(f"🤝 >>>>>>>>>>>>>>> [PARTICIPANT CONNECTED] Participant: {p_id}, Name: {p_name} has join the room.")
+        # nudge the metadata
+        try:
+            await transport.set_metadata(json.dumps({"is_bot": True, "role": "assistant"}))
+            logger.info(f"🟢 >>>>>>>>>>>>>>> Successfully set metadata for {p_id}")
+        except Exception as e:
+            logger.info(f"⚠️ >>>>>>>>>>>>>>> Failed to set metadata for {p_id}: {e}")
+
+    # Called when a participant leaves the room.
+    @transport.event_handler("on_participant_disconnected")
+    async def on_participant_disconnected(transport, participant):
+        p_id = participant if isinstance(participant, str) else getattr(participant, "identity", "N/A")
+        p_name = getattr(participant, "name", "N/A")
+        logger.info(f"🤝 >>>>>>>>>>>>>>> [PARTICIPANT DISCONNECTED] Participant: {p_id} | Name: {p_name} has left the room.")
+
+    # Called when the first participant joins.
+    @transport.event_handler("on_first_participant_joined")
+    async def on_first_participant_joined(transport, participant, *args):
+
+        # This fires only for the very first human
+        p_id = participant if isinstance(participant, str) else getattr(participant, "identity", "N/A")
+        p_name = getattr(participant, "name", "N/A")
+        logger.info(f"🥇 >>>>>>>>>>>>>>> [FIRST JOINED] First Participant ID: {p_id} has joined the room.")
+        await asyncio.sleep(1)
+        await transport.unmute_participant(p_id)
+        # 🟢 GREETING TRIGGER
+        # We push a TextFrame into the pipeline. 
+        # This flows: TextFrame -> LLM (optional) -> TTS -> User's Ears
+        # If you haven't published your audio track yet, this is the final 'Kick'
+        await task.queue_frame(StartFrame())
+        await task.queue_frame(TextFrame("Hello! I am Univox. How can I help you today?"))
+
+    # =================================================================================
+    # Called when an audio track is subscribed.
+    @transport.event_handler("on_audio_track_subscribed")
+    async def on_audio_track_subscribed(publication, participant):
+        # 🟢 This signature has exactly 4 positional arguments to match the 4 sent by the SDK.
+        # Declare variables from the objects
+        # t_id = getattr(track, "sid", "N/A")
+        p_id = participant if isinstance(participant, str) else getattr(participant, "identity", "N/A")
+        p_name = getattr(participant, "name", "N/A")
+        logger.info(f"👂 >>>>>>>>>>>>>>> [AUDIO SUBSCRIBED] From: {p_id}")
+
+    # Called when an audio track is subscribed.
+    @transport.event_handler("on_audio_track_unsubscribed")
+    async def on_audio_track_unsubscribed(publication, participant):
+        p_id = participant if isinstance(participant, str) else getattr(participant, "identity", "N/A")
+        logger.info(f"🔇 >>>>>>>>>>>>>>> [AUDIO UNSUBSCRIBED] From: {p_id}")
+
+    # Called when an audio track is subscribed.
+    @transport.event_handler("on_video_track_subscribed")
+    async def on_video_track_subscribed(publication, participant):
+        p_id = participant if isinstance(participant, str) else getattr(participant, "identity", "N/A")
+        logger.info(f"👀 >>>>>>>>>>>>>>> [VIDEO SUBSCRIBED] From: {p_id}")
+
+    # Called when an audio track is unsubscribed.
+    @transport.event_handler("on_video_track_unsubscribed")
+    async def on_video_track_unsubscribed(transport, track, publication, participant):
+        p_id = participant if isinstance(participant, str) else getattr(participant, "identity", "N/A")
+        logger.info(f"🙈 >>>>>>>>>>>>>>> [VIDEO UNSUBSCRIBED] Lost camera from: {p_id}")
+
+    # Register an event handler to receive data from the participant via text chat
+    # in the LiveKit room. This will be used to as transcription frames and
+    # interrupt the bot and pass it to llm for processing and
+    # then pass back to the participant as audio output.
+    @transport.event_handler("on_data_received")
+    async def on_data_received(transport, data, participant):
+        p_id = participant if isinstance(participant, str) else getattr(participant, "identity", "N/A")
+        # Attempting to decode the bytes payload
+        try:
+            content = data.decode('utf-8') if isinstance(data, bytes) else str(data)
+        except:
+            content = "[Binary Data]"
+            
+        logger.info(f"📨 >>>>>>>>>>>>>>> [DATA RECEIVED] From: {p_id} | Content: {content}")
+        
+        # 2. Extract the payload
+        try:
+            # data usually arrives as bytes in 0.0.101
+            payload = data.decode('utf-8') if isinstance(data, bytes) else data
+            json_data = json.loads(payload)
+            
+            logger.info(f"📨 [DATA] Processing message from {p_id}: {json_data.get('message', '')}")
+
+            # 3. Queue the sequence of frames
+            # We use a list with queue_frames (plural) for atomic delivery
+            await task.queue_frames(
+                [
+                    # Stops the bot if it's currently talking
+                    InterruptionFrame(), 
+                    # Signals the VAD/State machine that 'speech' has begun
+                    UserStartedSpeakingFrame(),
+                    # Injects the actual text for the LLM/Context to 'see'
+                    TranscriptionFrame(
+                        user_id=p_id,
+                        timestamp=json_data.get("timestamp", ""),
+                        text=json_data.get("message", ""),
+                    ),
+                    # Signals that the 'speech' turn is over
+                    UserStoppedSpeakingFrame(),
+                ],
+            )
+            
+        except json.JSONDecodeError:
+            logger.error(f"❌ Failed to parse JSON data from {p_id}: {data}")
+        except Exception as e:
+            logger.error(f"❌ Error in on_data_received: {e}")
 
     # 7. Define the Pipeline
     pipeline = Pipeline([
-        transport.input(),         # Transport user input (with SileroVADAnalyzer preset params)
-        stt,
-        user_aggregator,           #   User responses
-        llm,                       # Receives formatted messages
-        tts,
-        assistant_aggregator,      # 🟢   # Transport agent output
-        transport.output(),
+        transport.input(),         # 1. Listen to User
+        stt,                       # 2. Audio -> Text
+        user_aggregator,           # 3. User Text -> History
+        llm,                       # 4. Generate Response
+        tts,                       # 5. Text -> Audio (Real-time Paced)
+        # TransportMonitor(),        # ✅ Add this to see if data is actually flowing
+        transport.output(),        # 6. Send Audio to LiveKit
+        assistant_aggregator,      # 7. ✅ Move here! Bot Text -> History
     ])
 
     # 8. Create a PipelineTask to run the pipeline
-    task = PipelineTask(pipeline)
+    task = PipelineTask(
+        pipeline,
+        params=PipelineParams(
+            enable_metrics=True,
+            enable_usage_metrics=True,
+        ),
+        # idle_timeout_secs=runner.pipeline_idle_timeout_secs,
+    )
+
+    # 2. Queue the StartFrame
+    # This is the 'Handshake' signal. The task will hold this frame 
+    # and deliver it to the transport the moment it connects. Gemini suggested!!
+    # await task.queue_frame(StartFrame())
+
     runner = PipelineRunner()
-
-    # LiveKit participant events - participant_id is a string
-    @transport.event_handler("on_participant_connected")
-    async def on_participant_connected(transport, participant_id: str):
-        logger.info(f"👥 >>>>>>>>>>>>>>>>>> [Remote] Participant CONNECTED: {participant_id}")
-
-    @transport.event_handler("on_participant_disconnected")
-    async def on_participant_disconnected(transport, participant_id: str):
-        logger.info(f"👥 >>>>>>>>>>>>>>>>>> [Remote] Participant DISCONNECTED: {participant_id}")
-
     try:
         logger.info("▶️ Starting pipeline...")
         return await runner.run(task)

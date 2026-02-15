@@ -20,7 +20,9 @@ from abc import ABC, abstractmethod
 from datetime import datetime
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
+from pipecat.services.tts_service import TTSService
 from pipecat.processors.frame_processor import FrameProcessor
+from pipecat.processors.frame_processor import FrameDirection
 from pipecat.frames.frames import (
     Frame,
     StartFrame,
@@ -62,8 +64,11 @@ class CodecDecoder(ABC):
     def get_sample_rate(self) -> int: pass
 
 class PcmDecoder(CodecDecoder):
-    def get_sample_rate(self): return 22050
+    def get_sample_rate(self): return 22050 # Confirm this matches your CosyVoice config
     def decode(self, chunk: bytes) -> np.ndarray:
+        # Safety: Ensure we have an even number of bytes for int16
+        if len(chunk) % 2 != 0:
+            chunk = chunk[:-1]
         return np.frombuffer(chunk, dtype=np.int16)
 
 class OpusDecoder(CodecDecoder):
@@ -236,99 +241,137 @@ class CosyVoiceTTSService(FrameProcessor):
             logger.error(f"❌ [TTS] HTTP Error: {e}")
 
     async def _stream_ws(self, text, direction):
-        url = self.api_url.replace('http', 'ws').replace('/v1/audio/speech', '/v1/audio/speech/stream')
-        jitter_buffer = [] 
-        full_session_audio = bytearray() if TTS_CLIENT_DEBUG_WRITE_AUDIO else None
-        
-        is_buffering = True
-        buffered_samples = 0
-        start_t = time.time()
-        
-        logger.info(f"🔌 [TTS] Connecting {url}")
-        
-        try:
-            async with websockets.connect(url) as ws:
-                # Log connection details
-                remote_addr = ws.remote_address
-                logger.info(f"✅ [TTS] WS Connected to {remote_addr} in {(time.time() - start_t) * 1000:.0f}ms")
-                
-                # Send codec so server knows we are ready for it (though server defaults to env)
-                await ws.send(json.dumps({"text": text, "codec": self.codec_name}))
-                gen_start = time.time()
-                
-                while True:
-                    try:
-                        msg = await ws.recv()
-                        if isinstance(msg, str): 
-                            d = json.loads(msg)
-                            if d.get("done"):
-                                dur = d.get("duration_sec", 0)
-                                end_t = time.time()
-                                logger.info(f"✅ [TTS] Stream Complete | Audio: {dur:.2f}s | E2E Latency: {(end_t - gen_start)*1000:.0f}ms | Codec: {self.codec_name.upper()}")
-                                break
-                        else: 
-                            if full_session_audio != None: full_session_audio.extend(msg)
+            if not self.api_url:
+                logger.error("❌ [TTS] api_url is empty! Check your .env file.")
+                return
+
+            # Prepare the WebSocket URL
+            url = self.api_url.replace('http', 'ws').replace('/v1/audio/speech', '/v1/audio/speech/stream')
+            
+            jitter_buffer = [] 
+            full_session_audio = bytearray() if TTS_CLIENT_DEBUG_WRITE_AUDIO else None
+            is_buffering = True
+            buffered_samples = 0
+            gen_start = time.time()
+            
+            logger.info(f"🔌 [TTS] Connecting: {url}")
+            
+            try:
+                async with websockets.connect(url, open_timeout=5) as ws:
+                    logger.info(f"✅ [TTS] WS Connected")
+                    
+                    # Send the synthesis request
+                    await ws.send(json.dumps({"text": text, "codec": self.codec_name}))
+                    
+                    while True:
+                        try:
+                            msg = await ws.recv()
                             
-                            audio_chunk = self.decoder.decode(msg)
-                            if len(audio_chunk) == 0:
-                                logger.warning("⚠️ [TTS] Received empty audio chunk from decoder")
-                                continue
-
-                            if is_buffering:
-                                jitter_buffer.append(audio_chunk)
-                                buffered_samples += len(audio_chunk)
-                                # Use env var for Jitter Buffer Size
-                                if (buffered_samples * 2) >= JITTER_BUFFER_TARGET_BYTES:
-                                    lat = (time.time() - gen_start) * 1000
-                                    logger.info(f"▶️  [Audio] Playback Started (Latency: {lat:.0f}ms)")
-                                    for chunk in jitter_buffer:
-                                        logger.debug(f"📤 [TTS] Pushing {len(chunk.tobytes())} bytes to pipeline (from jitter buffer) | RMS: {np.sqrt(np.mean(chunk.astype(np.float32)**2)):.2f}")
-                                        await self.push_frame(
-                                            TTSAudioRawFrame(
-                                                audio=chunk.tobytes(),
-                                                sample_rate=self.decoder.get_sample_rate(),
-                                                num_channels=1
-                                            ),
-                                            direction
-                                        )
-                                        if self._enable_local_playback:
-                                            await self._player.play_audio(chunk)
-                                    jitter_buffer = []
-                                    is_buffering = False
-                            else:
-                                # to-do: maybe collect states information
-                                # logger.debug(f"📤 [TTS] Pushing {len(audio_chunk.tobytes())} bytes to pipeline | RMS: {np.sqrt(np.mean(audio_chunk.astype(np.float32)**2)):.2f}")
-                                await self.push_frame(
-                                    TTSAudioRawFrame(
-                                        audio=audio_chunk.tobytes(),
-                                        sample_rate=self.decoder.get_sample_rate(),
-                                        num_channels=1
-                                    ),
-                                    direction
-                                )
-                                if self._enable_local_playback:
-                                    await self._player.play_audio(audio_chunk)
+                            # 1. Handle JSON Control Messages (Done signal)
+                            if isinstance(msg, str): 
+                                d = json.loads(msg)
+                                if d.get("done"):
+                                    dur = d.get("duration_sec", 0)
+                                    logger.info(f"✅ [TTS] Stream Complete | Audio: {dur:.2f}s")
+                                    break
+                            
+                            # 2. Handle Raw Audio Binary Data
+                            else: 
+                                if full_session_audio is not None: 
+                                    full_session_audio.extend(msg)
                                 
-                    except websockets.exceptions.ConnectionClosed:
-                        break
-        except Exception as e:
-            logger.error(f"❌ [TTS] WS Error: {e}")
-            await self._req_http(text, direction)
+                                audio_chunk = self.decoder.decode(msg)
+                                if len(audio_chunk) == 0: 
+                                    continue
 
-        for chunk in jitter_buffer:
-             await self.push_frame(
-                 TTSAudioRawFrame(
-                     audio=chunk.tobytes(),
-                     sample_rate=self.decoder.get_sample_rate(),
-                     num_channels=1
-                 ),
-                 direction
-             )
-             if self._enable_local_playback:
-                 await self._player.play_audio(chunk)
+                                if is_buffering:
+                                    jitter_buffer.append(audio_chunk)
+                                    buffered_samples += len(audio_chunk)
+                                    
+                                    # Check if we've buffered enough to start (e.g., 4096 bytes)
+                                    if (buffered_samples * 2) >= JITTER_BUFFER_TARGET_BYTES:
+                                        logger.info(f"▶️  [Audio] Buffer target met. Starting paced playback...")
+                                        for chunk in jitter_buffer:
+                                            await self._push_audio_to_pipeline(chunk, direction)
+                                            # PACER 1: Paced flush of the initial buffer
+                                            await asyncio.sleep(len(chunk) / self.decoder.get_sample_rate())
+                                        
+                                        jitter_buffer = []
+                                        is_buffering = False
+                                else:
+                                    # PACER 2: Real-time pacing for continuous incoming stream
+                                    chunk_dur = len(audio_chunk) / self.decoder.get_sample_rate()
+                                    await self._push_audio_to_pipeline(audio_chunk, direction)
+                                    # 0.95 keeps us slightly ahead of real-time to prevent gaps
+                                    await asyncio.sleep(chunk_dur * 0.95) 
+                                    
+                        except websockets.exceptions.ConnectionClosed:
+                            logger.warning("⚠️ [TTS] WebSocket closed unexpectedly")
+                            break
+                            
+            except Exception as e:
+                logger.error(f"❌ [TTS] WS Error: {e}")
+                # Fallback to standard HTTP if WebSocket fails
+                await self._req_http(text, direction)
 
-        if full_session_audio:
-            self._save_debug_wav(full_session_audio)
+            # PACER 3: Final cleanup for leftover chunks (or very short responses)
+            if jitter_buffer:
+                logger.info(f"🧹 [TTS] Flushing remaining {len(jitter_buffer)} chunks")
+                for chunk in jitter_buffer:
+                    await self._push_audio_to_pipeline(chunk, direction)
+                    await asyncio.sleep(len(chunk) / self.decoder.get_sample_rate())
+
+            # Debugging: Write to disk if configured
+            if full_session_audio:
+                self._save_debug_wav(full_session_audio)
+
+    async def push_frame(self, frame, direction=FrameDirection.DOWNSTREAM):
+        # Log the ACTUAL direction and whether a next processor exists
+        if not isinstance(frame, AudioRawFrame):   # Don't print all audio raw frames
+            logger.debug(f"📤 7777777777777777 [TTS_EXIT] Pushing {type(frame).__name__} | Direction: {direction} ")
+        await super().push_frame(frame, direction)
+
+    async def _push_audio_to_pipeline(self, chunk: np.ndarray, direction):
+            """Resamples, chunks, and paces audio for WebRTC compatibility."""
+            from scipy import signal
+            
+            # 1. Resample to the Transport's expected 48000Hz
+            target_sr = 48000
+            source_sr = self.decoder.get_sample_rate()
+            num_samples = int(len(chunk) * target_sr / source_sr)
+            resampled_chunk = signal.resample(chunk, num_samples).astype(np.int16)
+            
+            # 2. Define the 'Legal' WebRTC chunk size (20ms @ 48kHz = 960 samples)
+            samples_per_frame = 960
+            chunk_duration = samples_per_frame / target_sr # exactly 0.02s
+            
+            # 3. Loop through and push small frames
+            pushed_count = 0
+            for i in range(0, len(resampled_chunk), samples_per_frame):
+                frame_data = resampled_chunk[i : i + samples_per_frame]
+                
+                # Pad the final chunk with zeros if it's too short
+                if len(frame_data) < samples_per_frame:
+                    frame_data = np.pad(frame_data, (0, samples_per_frame - len(frame_data)))
+
+                # We use AudioRawFrame to be as generic as possible for the transport
+                 # ✅ FIX: Change AudioRawFrame to TTSAudioRawFrame
+                await self.push_frame(
+                    TTSAudioRawFrame(
+                        audio=frame_data.tobytes(),
+                        sample_rate=48000,
+                        num_channels=1
+                    ),
+                    FrameDirection.DOWNSTREAM # ✅ Explicitly tell it to go to the Transport
+                )
+                pushed_count += 1
+                
+                # ✅ CRITICAL: The Pacer
+                # We must wait 20ms between frames so we don't 'Burst' the network
+                # We use 0.018 to stay slightly ahead and keep the jitter buffer happy
+                await asyncio.sleep(0.018)
+
+            logger.debug(f"📤 [TTS] Dispatched {pushed_count} WebRTC frames (20ms each)")
 
     def _save_debug_wav(self, raw_bytes: bytearray):
         if self.codec_name != "pcm": return
