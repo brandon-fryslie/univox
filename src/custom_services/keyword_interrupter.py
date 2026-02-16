@@ -11,17 +11,29 @@ Features:
     - Configurable detection threshold (default: 0.8)
     - Automatic resampling from 24kHz to 16kHz if needed
     - Buffering for OpenWakeWord's 1280-sample chunk requirement
-    - Configurable keyword models
+    - Configurable keyword models (built-in or custom .onnx files)
+    - Background processing for simultaneous TTS output and wake word detection
 
 Architecture:
-    AudioRawFrame → Buffer (1280 samples) → OpenWakeWord → Keyword Detection
-                                                                  ↓
-                                                    InterruptionFrame (if prob > 0.8)
+    User Audio Input (from transport.input())
+         |
+         v
+    +---------------------+
+    | KeywordInterrupter  |  <-- Runs in pipeline, processes audio frames
+    | (Background Task)  |      simultaneously with TTS output
+    +---------------------+
+         |
+         v
+    OpenWakeWord Detection (probability > threshold)
+         |
+         v
+    InterruptionFrame --> Stops TTS immediately
 
 Configuration (via .env):
     KEYWORD_BARGE_IN_ENABLED: Enable/disable the feature (default: true)
     KEYWORD_DETECTION_THRESHOLD: Probability threshold for detection (default: 0.8)
     KEYWORD_MODELS: Comma-separated list of keyword models to load
+    HOST_WAKE_MODELS: Path to custom wake word models directory
     KEYWORD_DEBUG_LOGGING: Enable verbose debug logging (default: false)
 """
 
@@ -29,8 +41,13 @@ Configuration (via .env):
 # Standard Library Imports
 # =============================================================================
 import os
+import asyncio
 import time
-from typing import Optional, List, Set
+import threading
+from pathlib import Path
+from typing import Optional, List, Set, Dict, Any
+from queue import Queue
+from concurrent.futures import ThreadPoolExecutor
 
 # =============================================================================
 # Third-Party Imports
@@ -38,7 +55,23 @@ from typing import Optional, List, Set
 import numpy as np
 from dotenv import load_dotenv
 from loguru import logger
-from scipy import signal as scipy_signal
+
+# Optional imports for keyword detection (requires Python 3.11 for tflite-runtime)
+# If these fail to import, the KeywordInterrupter will be disabled
+try:
+    from scipy import signal as scipy_signal
+    SCIPY_AVAILABLE = True
+except ImportError:
+    SCIPY_AVAILABLE = False
+    logger.warning("[KeywordInterrupter] scipy not available - keyword detection disabled")
+
+try:
+    from openwakeword import Model
+    OPENWAKEWORD_AVAILABLE = True
+except ImportError:
+    OPENWAKEWORD_AVAILABLE = False
+    logger.warning("[KeywordInterrupter] openwakeword not available - keyword detection disabled. "
+                   "Install with: pip install openwakeword>=0.6.0 (requires Python 3.11)")
 
 # =============================================================================
 # Pipecat Framework Imports
@@ -50,6 +83,8 @@ from pipecat.frames.frames import (
     StartFrame,
     StopFrame,
     UserStartedSpeakingFrame,
+    TTSAudioRawFrame,
+    TTSSpeakFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
@@ -69,12 +104,29 @@ KEYWORD_BARGE_IN_ENABLED = os.getenv("KEYWORD_BARGE_IN_ENABLED", "true").lower()
 KEYWORD_DETECTION_THRESHOLD = float(os.getenv("KEYWORD_DETECTION_THRESHOLD", "0.8"))
 
 # Keyword models to load (comma-separated)
-# Available: hey_jarvis, hey_mycroft, alexa, stop, hey_rhasspy, etc.
+# Available built-in models from OpenWakeWord:
+#   - hey_jarvis: Detects "hey jarvis"
+#   - hey_mycroft: Detects "hey mycroft"  
+#   - alexa: Detects "alexa"
+#   - hey_rhasspy: Detects "hey rhasspy"
+# Note: "stop" is NOT a built-in model - you need a custom .onnx model for that
 # See: https://github.com/dscripka/openWakeWord#available-models
 KEYWORD_MODELS = os.getenv(
     "KEYWORD_MODELS",
-    "stop"  # Default to 'stop' keyword
+    "hey_jarvis"  # Default to 'hey jarvis' (valid built-in model)
 ).split(",")
+
+# Built-in models cache directory (models are auto-downloaded here on first use)
+# Inside Docker, this maps to a volume for persistence
+HOST_WAKE_MODELS_BUILTIN = os.getenv("HOST_WAKE_MODELS_BUILTIN", "")
+
+# Custom model path (for custom .onnx wake word models)
+# Set HOST_WAKE_MODELS_CUSTOM in .env to use custom models
+# Custom models are optional - if not provided, only built-in models are used
+HOST_WAKE_MODELS_CUSTOM = os.getenv("HOST_WAKE_MODELS_CUSTOM", "")
+
+# Legacy support for HOST_WAKE_MODELS (maps to custom models)
+HOST_WAKE_MODELS = os.getenv("HOST_WAKE_MODELS", "")
 
 # Debug logging: Enable verbose logging for troubleshooting
 KEYWORD_DEBUG_LOGGING = os.getenv("KEYWORD_DEBUG_LOGGING", "false").lower() == "true"
@@ -88,6 +140,9 @@ OWW_CHUNK_SIZE = 1280
 # Cooldown period between detections (in seconds) to prevent rapid-fire interruptions
 KEYWORD_COOLDOWN_SECS = float(os.getenv("KEYWORD_COOLDOWN_SECS", "1.0"))
 
+# Audio queue max size (for background processing)
+AUDIO_QUEUE_MAX_SIZE = 100
+
 
 # =============================================================================
 # KeywordInterrupter FrameProcessor
@@ -98,33 +153,46 @@ class KeywordInterrupter(FrameProcessor):
     A Pipecat FrameProcessor that detects keywords using OpenWakeWord
     and triggers immediate TTS interruption for low-latency barge-in.
     
-    This processor:
-        1. Ingests AudioRawFrames from the pipeline
-        2. Buffers audio to meet OpenWakeWord's 1280-sample requirement
-        3. Resamples from 24kHz to 16kHz if necessary
-        4. Runs keyword detection on each chunk
-        5. Pushes InterruptionFrame when keyword detected (prob > threshold)
+    This processor runs keyword detection in a background thread, allowing
+    simultaneous TTS output and wake word detection. When a keyword is detected,
+    it immediately pushes an InterruptionFrame to stop the TTS.
+    
+    Architecture:
+        1. Audio frames flow through the pipeline (from transport.input())
+        2. This processor receives AudioRawFrame and queues them for detection
+        3. A background thread processes the queue and runs OpenWakeWord inference
+        4. When a keyword is detected, an InterruptionFrame is pushed downstream
+        5. The TTS service receives the InterruptionFrame and stops playback
+    
+    This design ensures:
+        - TTS output can continue while wake word detection runs
+        - Low-latency interruption when keyword is detected
+        - No blocking of the main pipeline
     
     Attributes:
         _enabled: Whether the processor is enabled
         _threshold: Detection probability threshold
         _models: List of keyword models to detect
+        _model_paths: Paths to custom .onnx models (if any)
         _audio_buffer: Buffer for accumulating audio samples
         _input_sample_rate: Sample rate of incoming audio
         _oww_model: OpenWakeWord model instance
         _last_detection_time: Timestamp of last detection (for cooldown)
         _detected_keywords: Set of keywords detected in current session
+        _audio_queue: Queue for background processing
+        _detection_thread: Background thread for wake word detection
+        _running: Flag to control background thread
     
     Example:
         >>> interrupter = KeywordInterrupter(input_sample_rate=16000)
-        >>> # Add to pipeline before LLM/Context Aggregator
+        >>> # Add to pipeline - processes audio while TTS plays
         >>> pipeline = Pipeline([
         ...     transport.input(),
-        ...     interrupter,  # <-- Add here
+        ...     interrupter,  # <-- Detects keywords from user audio
         ...     stt,
         ...     user_agg,
         ...     llm,
-        ...     tts,
+        ...     tts,          # <-- TTS plays while interrupter listens
         ...     transport.output(),
         ... ])
     """
@@ -135,6 +203,7 @@ class KeywordInterrupter(FrameProcessor):
         enabled: Optional[bool] = None,
         threshold: Optional[float] = None,
         keywords: Optional[List[str]] = None,
+        model_paths: Optional[List[str]] = None,
         **kwargs
     ):
         """
@@ -145,6 +214,7 @@ class KeywordInterrupter(FrameProcessor):
             enabled: Override the KEYWORD_BARGE_IN_ENABLED env var
             threshold: Override the KEYWORD_DETECTION_THRESHOLD env var
             keywords: Override the KEYWORD_MODELS env var
+            model_paths: Override the HOST_WAKE_MODELS env var (custom .onnx paths)
             **kwargs: Additional arguments passed to FrameProcessor
         """
         super().__init__(**kwargs)
@@ -154,6 +224,9 @@ class KeywordInterrupter(FrameProcessor):
         self._threshold = threshold if threshold is not None else KEYWORD_DETECTION_THRESHOLD
         self._keywords = [k.strip() for k in keywords] if keywords else [k.strip() for k in KEYWORD_MODELS]
         
+        # Custom model paths
+        self._model_paths = model_paths if model_paths else self._resolve_model_paths()
+        
         # Audio processing state
         self._audio_buffer: np.ndarray = np.array([], dtype=np.float32)
         self._input_sample_rate = input_sample_rate
@@ -161,27 +234,93 @@ class KeywordInterrupter(FrameProcessor):
         # OpenWakeWord model (lazy-loaded)
         self._oww_model = None
         self._oww_initialized = False
+        self._oww_lock = threading.Lock()
         
         # Detection state
         self._last_detection_time: float = 0.0
         self._detected_keywords: Set[str] = set()
         
+        # Background processing (for simultaneous TTS and wake word detection)
+        self._audio_queue: Queue = Queue(maxsize=AUDIO_QUEUE_MAX_SIZE)
+        self._detection_thread: Optional[threading.Thread] = None
+        self._running = False
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        
+        # Frame counter for debugging
+        self._frame_count = 0
+        
         # Log initialization
         self._log_initialization()
     
+    def _resolve_model_paths(self) -> List[str]:
+        """
+        Resolve model paths from HOST_WAKE_MODELS_CUSTOM and HOST_WAKE_MODELS environment variables.
+        
+        Priority:
+            1. HOST_WAKE_MODELS_CUSTOM (new preferred)
+            2. HOST_WAKE_MODELS (legacy support)
+        
+        Supports:
+            - Directory path: All .onnx files in the directory are loaded
+            - Single file path: The specific .onnx file is loaded
+            - Comma-separated paths: Multiple paths are supported
+        
+        Returns:
+            List of paths to .onnx model files (empty if no custom models)
+        """
+        paths = []
+        
+        # Check custom models path (preferred)
+        custom_path = HOST_WAKE_MODELS_CUSTOM or HOST_WAKE_MODELS
+        if not custom_path:
+            logger.info("CUSTOM [KeywordInterrupter] No custom models path configured")
+            return paths
+        
+        # Split by comma for multiple paths
+        raw_paths = [p.strip() for p in custom_path.split(",")]
+        
+        for raw_path in raw_paths:
+            path = Path(raw_path)
+            
+            if not path.exists():
+                logger.warning(f"WARN [KeywordInterrupter] Custom model path does not exist: {raw_path}")
+                continue
+            
+            if path.is_dir():
+                # Directory: find all .onnx files
+                onnx_files = list(path.glob("*.onnx"))
+                paths.extend([str(f) for f in onnx_files])
+                if onnx_files:
+                    logger.info(f"DIR [KeywordInterrupter] Found {len(onnx_files)} custom models in {raw_path}")
+            elif path.suffix == ".onnx":
+                # Single .onnx file
+                paths.append(str(path))
+                logger.info(f"FILE [KeywordInterrupter] Found custom model: {raw_path}")
+        
+        return paths
+    
     def _log_initialization(self) -> None:
         """Log the processor configuration at initialization."""
+        logger.info("=" * 60)
+        logger.info("INIT [KeywordInterrupter] Initialization Check")
+        logger.info(f"DEPENDENCIES [KeywordInterrupter] OPENWAKEWORD_AVAILABLE={OPENWAKEWORD_AVAILABLE}")
+        logger.info(f"DEPENDENCIES [KeywordInterrupter] SCIPY_AVAILABLE={SCIPY_AVAILABLE}")
+        logger.info(f"CONFIG [KeywordInterrupter] KEYWORD_BARGE_IN_ENABLED={KEYWORD_BARGE_IN_ENABLED}")
+        
         if not self._enabled:
-            logger.info("🔇 [KeywordInterrupter] DISABLED via configuration")
+            logger.info("DISABLED [KeywordInterrupter] DISABLED via configuration or missing dependencies")
+            logger.info("=" * 60)
             return
         
         logger.info("=" * 60)
-        logger.info("✅ [KeywordInterrupter] Initialized")
-        logger.info(f"🎯 Keywords: {self._keywords}")
-        logger.info(f"📊 Threshold: {self._threshold}")
-        logger.info(f"🎵 Input Sample Rate: {self._input_sample_rate}Hz")
-        logger.info(f"⏱️ Cooldown: {KEYWORD_COOLDOWN_SECS}s")
-        logger.info(f"🔧 Debug Logging: {KEYWORD_DEBUG_LOGGING}")
+        logger.info("INIT [KeywordInterrupter] Initialized")
+        logger.info(f"KEYWORDS [KeywordInterrupter] Keywords: {self._keywords}")
+        logger.info(f"THRESHOLD [KeywordInterrupter] Threshold: {self._threshold}")
+        logger.info(f"RATE [KeywordInterrupter] Input Sample Rate: {self._input_sample_rate}Hz")
+        logger.info(f"COOLDOWN [KeywordInterrupter] Cooldown: {KEYWORD_COOLDOWN_SECS}s")
+        logger.info(f"DEBUG [KeywordInterrupter] Debug Logging: {KEYWORD_DEBUG_LOGGING}")
+        if self._model_paths:
+            logger.info(f"MODELS [KeywordInterrupter] Custom Models: {self._model_paths}")
         logger.info("=" * 60)
     
     def _initialize_openwakeword(self) -> bool:
@@ -189,7 +328,11 @@ class KeywordInterrupter(FrameProcessor):
         Lazy-initialize the OpenWakeWord model.
         
         This is called on first audio frame to avoid loading models
-        during pipeline construction.
+        during pipeline construction. Supports both built-in models
+        and custom .onnx model files.
+        
+        Built-in models are auto-downloaded on first use. Custom models
+        are loaded from HOST_WAKE_MODELS_CUSTOM if provided.
         
         Returns:
             True if initialization successful, False otherwise
@@ -199,42 +342,208 @@ class KeywordInterrupter(FrameProcessor):
         
         self._oww_initialized = True
         
+        # Check if dependencies are available
+        if not OPENWAKEWORD_AVAILABLE:
+            logger.warning(
+                "WARN [KeywordInterrupter] OpenWakeWord not installed. "
+                "Keyword detection disabled. Pipeline will continue normally. "
+                "Install with: pip install openwakeword>=0.6.0 onnxruntime>=1.16.0"
+            )
+            self._enabled = False
+            return False
+        
+        if not SCIPY_AVAILABLE:
+            logger.warning(
+                "WARN [KeywordInterrupter] scipy not installed. "
+                "Keyword detection disabled. Pipeline will continue normally. "
+                "Install with: pip install scipy>=1.10.0"
+            )
+            self._enabled = False
+            return False
+        
         try:
-            from openwakeword import Model
+            logger.info("LOAD [KeywordInterrupter] Loading OpenWakeWord models...")
             
-            logger.info("🔄 [KeywordInterrupter] Loading OpenWakeWord models...")
+            # Set custom model download path if configured
+            model_path = None
+            if HOST_WAKE_MODELS_BUILTIN:
+                model_path = HOST_WAKE_MODELS_BUILTIN
+                logger.info(f"CACHE [KeywordInterrupter] Using built-in models cache: {model_path}")
             
-            # Build model paths for specified keywords
-            # OpenWakeWord includes built-in models for common keywords
-            model_paths = []
-            for keyword in self._keywords:
-                keyword_lower = keyword.lower().replace(" ", "_")
-                # OpenWakeWord has built-in models; we can also load custom .onnx files
-                # For now, use built-in models by passing model names
-                pass
+            # Prepare model configuration
+            wakeword_models = []
+            
+            # Add custom model paths if available (takes priority)
+            if self._model_paths:
+                wakeword_models = self._model_paths
+                logger.info(f"CUSTOM [KeywordInterrupter] Loading custom models: {self._model_paths}")
+            else:
+                # Use built-in models by name (will auto-download on first use)
+                wakeword_models = self._keywords
+                logger.info(f"BUILTIN [KeywordInterrupter] Loading built-in models: {self._keywords}")
+                logger.info("INFO [KeywordInterrupter] Built-in models will be auto-downloaded on first use")
             
             # Initialize OpenWakeWord with specified models
-            # The Model class will automatically load built-in models by name
             self._oww_model = Model(
-                wakeword_models=self._keywords,  # Load specified keyword models
+                wakeword_models=wakeword_models,
                 inference_framework="onnx",  # Use ONNX for CPU efficiency
             )
             
-            logger.info(f"✅ [KeywordInterrupter] OpenWakeWord loaded: {self._keywords}")
+            logger.info(f"READY [KeywordInterrupter] OpenWakeWord loaded successfully")
             return True
             
-        except ImportError as e:
-            logger.error(
-                f"❌ [KeywordInterrupter] OpenWakeWord not installed. "
-                f"Install with: pip install openwakeword"
-            )
-            self._enabled = False
-            return False
-            
         except Exception as e:
-            logger.error(f"❌ [KeywordInterrupter] Failed to load OpenWakeWord: {e}")
+            logger.warning(f"WARN [KeywordInterrupter] Failed to load OpenWakeWord: {e}")
+            logger.warning("WARN [KeywordInterrupter] Keyword detection disabled. Pipeline will continue normally.")
+            logger.info("HINT [KeywordInterrupter] Built-in models are auto-downloaded on first use.")
+            logger.info("HINT [KeywordInterrupter] Ensure the container has internet access for model download.")
             self._enabled = False
+            self._oww_model = None
             return False
+    
+    def _start_background_detection(self) -> None:
+        """
+        Start the background detection thread.
+        
+        This thread processes audio from the queue and runs OpenWakeWord
+        inference, allowing simultaneous TTS output and wake word detection.
+        """
+        if self._detection_thread and self._detection_thread.is_alive():
+            return
+        
+        self._running = True
+        self._detection_thread = threading.Thread(
+            target=self._detection_loop,
+            daemon=True,
+            name="KeywordInterrupter-Detection"
+        )
+        self._detection_thread.start()
+        logger.debug("START [KeywordInterrupter] Background detection thread started")
+    
+    def _stop_background_detection(self) -> None:
+        """Stop the background detection thread."""
+        self._running = False
+        
+        # Clear queue to unblock the thread
+        while not self._audio_queue.empty():
+            try:
+                self._audio_queue.get_nowait()
+            except:
+                break
+        
+        if self._detection_thread:
+            self._detection_thread.join(timeout=2.0)
+            self._detection_thread = None
+        
+        logger.debug("STOP [KeywordInterrupter] Background detection thread stopped")
+    
+    def _detection_loop(self) -> None:
+        """
+        Background thread loop for wake word detection.
+        
+        Continuously processes audio from the queue and runs OpenWakeWord
+        inference. When a keyword is detected, schedules an InterruptionFrame
+        to be pushed to the main pipeline.
+        """
+        logger.debug("LOOP [KeywordInterrupter] Detection loop started")
+        
+        while self._running:
+            try:
+                # Get audio chunk from queue (blocking with timeout)
+                try:
+                    chunk = self._audio_queue.get(timeout=0.1)
+                except:
+                    continue
+                
+                if chunk is None:
+                    continue
+                
+                # Run detection
+                self._run_detection(chunk)
+                
+            except Exception as e:
+                logger.error(f"ERROR [KeywordInterrupter] Detection loop error: {e}")
+        
+        logger.debug("LOOP [KeywordInterrupter] Detection loop ended")
+    
+    def _run_detection(self, chunk: np.ndarray) -> None:
+        """
+        Run OpenWakeWord detection on an audio chunk.
+        
+        This is called from the background thread. If a keyword is detected,
+        it schedules an InterruptionFrame to be pushed to the pipeline.
+        
+        Args:
+            chunk: Audio chunk (1280 float32 samples at 16kHz)
+        """
+        if not self._oww_model:
+            return
+        
+        try:
+            with self._oww_lock:
+                # Run OpenWakeWord inference
+                predictions = self._oww_model.predict(chunk)
+            
+            # Check each keyword for detection
+            for keyword, probability in predictions.items():
+                if probability >= self._threshold:
+                    self._handle_keyword_detection_sync(keyword, probability)
+                    
+        except Exception as e:
+            logger.error(f"ERROR [KeywordInterrupter] Detection error: {e}")
+    
+    def _handle_keyword_detection_sync(self, keyword: str, probability: float) -> None:
+        """
+        Handle a keyword detection from the background thread.
+        
+        This method is called from the detection thread and schedules
+        the InterruptionFrame to be pushed to the async pipeline.
+        
+        Args:
+            keyword: The detected keyword
+            probability: Detection probability (0.0 - 1.0)
+        """
+        current_time = time.time()
+        
+        # Check cooldown
+        if current_time - self._last_detection_time < KEYWORD_COOLDOWN_SECS:
+            if KEYWORD_DEBUG_LOGGING:
+                logger.debug(
+                    f"COOLDOWN [KeywordInterrupter] Cooldown active, "
+                    f"skipping '{keyword}' ({probability:.2f})"
+                )
+            return
+        
+        # Update detection state
+        self._last_detection_time = current_time
+        self._detected_keywords.add(keyword)
+        
+        # Log the detection
+        logger.info(
+            f"DETECTED [KeywordInterrupter] DETECTED: '{keyword}' "
+            f"(probability: {probability:.2f}, threshold: {self._threshold})"
+        )
+        
+        # Schedule interruption frame to be pushed from async context
+        if self._loop:
+            asyncio.run_coroutine_threadsafe(
+                self._push_interruption_frames(),
+                self._loop
+            )
+    
+    async def _push_interruption_frames(self) -> None:
+        """
+        Push InterruptionFrame to stop TTS.
+        
+        This is called from the async context when a keyword is detected.
+        """
+        logger.info("INTERRUPT [KeywordInterrupter] Pushing InterruptionFrame to stop TTS")
+        
+        # Push InterruptionFrame to stop TTS immediately
+        await self.push_frame(InterruptionFrame())
+        
+        # Push UserStartedSpeakingFrame to signal the pipeline
+        await self.push_frame(UserStartedSpeakingFrame())
     
     # -------------------------------------------------------------------------
     # Frame Processing
@@ -245,9 +554,9 @@ class KeywordInterrupter(FrameProcessor):
         Process incoming frames from the pipeline.
         
         Handles:
-            - StartFrame: Initialize OpenWakeWord model
-            - AudioRawFrame: Process audio for keyword detection
-            - StopFrame: Cleanup resources
+            - StartFrame: Initialize OpenWakeWord model and start background thread
+            - AudioRawFrame: Queue audio for background detection
+            - StopFrame: Cleanup resources and stop background thread
         
         Args:
             frame: The incoming frame to process
@@ -270,32 +579,54 @@ class KeywordInterrupter(FrameProcessor):
     
     async def _handle_start_frame(self, frame: StartFrame, direction: FrameDirection) -> None:
         """
-        Handle StartFrame to initialize the OpenWakeWord model.
+        Handle StartFrame to initialize the OpenWakeWord model and start background processing.
         
         Args:
             frame: The StartFrame instance
             direction: The frame direction
         """
-        logger.debug("🎬 [KeywordInterrupter] Pipeline started")
+        logger.debug("START [KeywordInterrupter] Pipeline started")
+        
+        # Store the event loop for scheduling async tasks from background thread
+        self._loop = asyncio.get_event_loop()
+        
+        # Initialize OpenWakeWord model
         self._initialize_openwakeword()
+        
+        # Start background detection thread
+        self._start_background_detection()
     
     async def _handle_audio_frame(self, frame: AudioRawFrame, direction: FrameDirection) -> None:
         """
         Process audio frames for keyword detection.
         
-        This method:
-            1. Converts audio bytes to float32 numpy array
-            2. Resamples from input rate to 16kHz if needed
-            3. Buffers audio to meet 1280-sample chunk requirement
-            4. Runs OpenWakeWord detection on each chunk
-            5. Triggers interruption if keyword detected above threshold
+        This method queues audio for background processing, allowing
+        simultaneous TTS output and wake word detection.
+        
+        The audio is:
+            1. Converted from bytes to float32 numpy array
+            2. Resampled from input rate to 16kHz if needed
+            3. Buffered to meet 1280-sample chunk requirement
+            4. Queued for background OpenWakeWord detection
         
         Args:
             frame: The AudioRawFrame containing audio data
             direction: The frame direction
         """
-        # Skip if OpenWakeWord not initialized
-        if not self._oww_model:
+        # Always log first few frames to confirm audio is flowing
+        if self._frame_count < 5:
+            logger.info(f"AUDIO [KeywordInterrupter] Received audio frame #{self._frame_count}: {len(frame.audio)} bytes")
+            self._frame_count += 1
+        
+        # Debug: Log that we received an audio frame
+        if KEYWORD_DEBUG_LOGGING:
+            logger.debug(f"AUDIO [KeywordInterrupter] Received audio frame: {len(frame.audio)} bytes")
+        
+        # Skip if OpenWakeWord not initialized or not running
+        if not self._oww_model or not self._running:
+            if self._frame_count <= 5:  # Log first few skips
+                logger.warning(f"SKIP [KeywordInterrupter] oww_model={self._oww_model is not None}, running={self._running}")
+            return
             return
         
         try:
@@ -316,11 +647,21 @@ class KeywordInterrupter(FrameProcessor):
             # Add to buffer
             self._audio_buffer = np.concatenate([self._audio_buffer, audio_float32])
             
-            # Process complete chunks (1280 samples each)
-            await self._process_audio_chunks(direction)
+            # Extract complete chunks and queue for background processing
+            while len(self._audio_buffer) >= OWW_CHUNK_SIZE:
+                chunk = self._audio_buffer[:OWW_CHUNK_SIZE]
+                self._audio_buffer = self._audio_buffer[OWW_CHUNK_SIZE:]
+                
+                # Queue for background detection (non-blocking)
+                try:
+                    self._audio_queue.put_nowait(chunk)
+                except:
+                    # Queue full, drop oldest chunk
+                    if KEYWORD_DEBUG_LOGGING:
+                        logger.debug("QUEUE [KeywordInterrupter] Audio queue full, dropping chunk")
             
         except Exception as e:
-            logger.error(f"❌ [KeywordInterrupter] Audio processing error: {e}")
+            logger.error(f"ERROR [KeywordInterrupter] Audio processing error: {e}")
     
     async def _handle_stop_frame(self, frame: StopFrame, direction: FrameDirection) -> None:
         """
@@ -330,7 +671,12 @@ class KeywordInterrupter(FrameProcessor):
             frame: The StopFrame instance
             direction: The frame direction
         """
-        logger.debug("🛑 [KeywordInterrupter] Pipeline stopped")
+        logger.debug("STOP [KeywordInterrupter] Pipeline stopped")
+        
+        # Stop background detection thread
+        self._stop_background_detection()
+        
+        # Clear audio buffer
         self._audio_buffer = np.array([], dtype=np.float32)
     
     # -------------------------------------------------------------------------
@@ -367,101 +713,12 @@ class KeywordInterrupter(FrameProcessor):
         
         if KEYWORD_DEBUG_LOGGING:
             logger.debug(
-                f"🔄 [KeywordInterrupter] Resampled: "
-                f"{len(audio)} samples @ {from_rate}Hz → "
+                f"RESAMPLE [KeywordInterrupter] Resampled: "
+                f"{len(audio)} samples @ {from_rate}Hz -> "
                 f"{len(resampled)} samples @ {to_rate}Hz"
             )
         
         return resampled.astype(np.float32)
-    
-    async def _process_audio_chunks(self, direction: FrameDirection) -> None:
-        """
-        Process buffered audio in 1280-sample chunks for OpenWakeWord.
-        
-        OpenWakeWord requires exactly 1280 samples (80ms at 16kHz) per inference.
-        This method extracts complete chunks from the buffer and runs detection.
-        
-        Args:
-            direction: The frame direction for pushing interruption frames
-        """
-        while len(self._audio_buffer) >= OWW_CHUNK_SIZE:
-            # Extract one chunk
-            chunk = self._audio_buffer[:OWW_CHUNK_SIZE]
-            self._audio_buffer = self._audio_buffer[OWW_CHUNK_SIZE:]
-            
-            # Run keyword detection
-            await self._detect_keyword(chunk, direction)
-    
-    async def _detect_keyword(self, chunk: np.ndarray, direction: FrameDirection) -> None:
-        """
-        Run keyword detection on an audio chunk.
-        
-        Uses OpenWakeWord to detect keywords and triggers interruption
-        if probability exceeds threshold and cooldown has elapsed.
-        
-        Args:
-            chunk: Audio chunk (1280 float32 samples at 16kHz)
-            direction: The frame direction for pushing interruption frames
-        """
-        try:
-            # Run OpenWakeWord inference
-            # Returns dict like {'stop': 0.85, 'hey_jarvis': 0.12, ...}
-            predictions = self._oww_model.predict(chunk)
-            
-            # Check each keyword for detection
-            for keyword, probability in predictions.items():
-                if probability >= self._threshold:
-                    await self._handle_keyword_detection(keyword, probability, direction)
-                    
-        except Exception as e:
-            logger.error(f"❌ [KeywordInterrupter] Detection error: {e}")
-    
-    async def _handle_keyword_detection(
-        self,
-        keyword: str,
-        probability: float,
-        direction: FrameDirection
-    ) -> None:
-        """
-        Handle a keyword detection event.
-        
-        Triggers interruption if cooldown has elapsed since last detection.
-        
-        Args:
-            keyword: The detected keyword
-            probability: Detection probability (0.0 - 1.0)
-            direction: The frame direction for pushing frames
-        """
-        current_time = time.time()
-        
-        # Check cooldown
-        if current_time - self._last_detection_time < KEYWORD_COOLDOWN_SECS:
-            if KEYWORD_DEBUG_LOGGING:
-                logger.debug(
-                    f"⏳ [KeywordInterrupter] Cooldown active, "
-                    f"skipping '{keyword}' ({probability:.2f})"
-                )
-            return
-        
-        # Update detection state
-        self._last_detection_time = current_time
-        self._detected_keywords.add(keyword)
-        
-        # Log the detection
-        logger.info(
-            f"🎯 [KeywordInterrupter] DETECTED: '{keyword}' "
-            f"(probability: {probability:.2f}, threshold: {self._threshold})"
-        )
-        
-        # Push interruption frames downstream
-        # 1. InterruptionFrame stops TTS immediately
-        # 2. UserStartedSpeakingFrame signals the pipeline that user is speaking
-        logger.info(f"🔴 [KeywordInterrupter] Pushing InterruptionFrame to stop TTS")
-        await self.push_frame(InterruptionFrame(), direction)
-        
-        # Optionally push UserStartedSpeakingFrame to signal VAD
-        # This helps the pipeline understand why we're interrupting
-        await self.push_frame(UserStartedSpeakingFrame(), direction)
     
     # -------------------------------------------------------------------------
     # Public API
@@ -476,7 +733,7 @@ class KeywordInterrupter(FrameProcessor):
     def enabled(self, value: bool) -> None:
         """Enable or disable the processor."""
         self._enabled = value
-        logger.info(f"🔧 [KeywordInterrupter] {'ENABLED' if value else 'DISABLED'}")
+        logger.info(f"CONFIG [KeywordInterrupter] {'ENABLED' if value else 'DISABLED'}")
     
     @property
     def detected_keywords(self) -> Set[str]:
@@ -488,7 +745,7 @@ class KeywordInterrupter(FrameProcessor):
         self._detected_keywords.clear()
         self._last_detection_time = 0.0
         self._audio_buffer = np.array([], dtype=np.float32)
-        logger.debug("🔄 [KeywordInterrupter] Detection state reset")
+        logger.debug("RESET [KeywordInterrupter] Detection state reset")
     
     def get_detection_stats(self) -> dict:
         """
@@ -501,7 +758,10 @@ class KeywordInterrupter(FrameProcessor):
             "enabled": self._enabled,
             "threshold": self._threshold,
             "keywords": self._keywords,
+            "model_paths": self._model_paths,
             "detected_keywords": list(self._detected_keywords),
             "last_detection_time": self._last_detection_time,
             "buffer_size": len(self._audio_buffer),
+            "queue_size": self._audio_queue.qsize(),
+            "running": self._running,
         }

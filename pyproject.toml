@@ -38,6 +38,7 @@ dependencies = [
     "sounddevice",
     "webrtcvad",
     "opuslib>=3.0.1",
+    "scipy>=1.10.0",  # Required for audio resampling in KeywordInterrupter
     # --- Daily.co SDK ---
     "daily-python>=0.10.1",
     # --- LiveKit SDK ---
@@ -46,7 +47,10 @@ dependencies = [
     # --- Utilities ---
     "python-dotenv>=1.0.0",
     # --- Keyword Detection (Barge-In) ---
-    "openwakeword>=0.6.0",
+    # Note: openwakeword is installed separately to avoid tflite-runtime dependency.
+    # To enable keyword detection, run:
+    #   pip install openwakeword>=0.6.0 onnxruntime>=1.16.0
+    # The KeywordInterrupter will gracefully disable itself if openwakeword is not available.
 ]
 
 [project.scripts]

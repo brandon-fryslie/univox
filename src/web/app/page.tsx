@@ -17,6 +17,8 @@
  * The wake word functionality depends on the standard barge-in function.
  */
 
+/// <reference path="../types/speech.d.ts" />
+
 import { useEffect, useState, useCallback, useRef } from "react";
 import {
   LiveKitRoom,
@@ -26,7 +28,7 @@ import {
   useLocalParticipant,
   useRoomContext,
 } from "@livekit/components-react";
-import { Room, DataPacket_Kind } from "livekit-client";
+import { Room } from "livekit-client";
 import "@livekit/components-styles";
 
 // =============================================================================
@@ -202,8 +204,8 @@ function CustomControlBar({ onDisconnect }: { onDisconnect: () => void }) {
   const [isListeningForWakeWord, setIsListeningForWakeWord] = useState(false);
   const [lastWakeWordDetected, setLastWakeWordDetected] = useState<string | null>(null);
 
-  // Refs for wake word detection
-  const recognitionRef = useRef<SpeechRecognition | null>(null);
+  // Refs for wake word detection - using 'any' for browser compatibility
+  const recognitionRef = useRef<any>(null);
   const wakeWordTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // ---------------------------------------------------------------------------
@@ -239,7 +241,8 @@ function CustomControlBar({ onDisconnect }: { onDisconnect: () => void }) {
       const encoder = new TextEncoder();
       const data = encoder.encode(payload);
 
-      await room.localParticipant.publishData(data, DataPacket_Kind.RELIABLE);
+      // LiveKit SDK expects an options object with 'reliable' property
+      await room.localParticipant.publishData(data, { reliable: true });
 
       console.log("[BargeIn] Signal sent successfully");
       setLastWakeWordDetected("Manual Barge-In");
@@ -278,7 +281,7 @@ function CustomControlBar({ onDisconnect }: { onDisconnect: () => void }) {
     recognition.lang = "en-US"; // English language
 
     // Handle results
-    recognition.onresult = (event: SpeechRecognitionEvent) => {
+    recognition.onresult = (event: any) => {
       const results = event.results;
       const lastResult = results[results.length - 1];
       const transcript = lastResult[0].transcript.toLowerCase().trim();
@@ -305,7 +308,7 @@ function CustomControlBar({ onDisconnect }: { onDisconnect: () => void }) {
       }
     };
 
-    recognition.onerror = (event: SpeechRecognitionErrorEvent) => {
+    recognition.onerror = (event: any) => {
       console.error("[WakeWord] Recognition error:", event.error);
       // Restart if not manually stopped
       if (wakeWordEnabled && event.error !== "aborted") {

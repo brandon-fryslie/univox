@@ -2,7 +2,7 @@
 name = "univox-agent"
 version = "0.1.0"
 description = "Univox AI Agent"
-requires-python = ">=3.11"
+requires-python = ">=3.10,<3.12"
 dependencies = [
     "pipecat-ai[livekit,openai,silero]>=0.0.101",
     "aiohttp>=3.9.0",
@@ -18,7 +18,8 @@ dependencies = [
     # --- Daily.co SDK ---
     "daily-python>=0.10.1",
     # --- Keyword Detection (Barge-In) ---
-    "openwakeword>=0.6.0",  # Local keyword detection for barge-in
+    # Note: openwakeword is installed separately in the Dockerfile
+    # with ONNX runtime instead of tflite-runtime for Python 3.12 compatibility
     # --- Utilities ---
     "python-dotenv>=1.0.0",
     "loguru>=0.7.0",
@@ -27,3 +28,7 @@ dependencies = [
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+# Agent runs from /app, source files copied from src/
+[tool.hatch.build.targets.wheel]
+packages = ["src"]
