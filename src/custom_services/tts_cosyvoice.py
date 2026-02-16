@@ -53,7 +53,9 @@ from pipecat.frames.frames import (
     StartFrame,
     CancelFrame,
     TTSAudioRawFrame,
+    InterruptionFrame,
 )
+from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.tts_service import TTSService
 
 # =============================================================================
@@ -521,25 +523,59 @@ class CosyVoiceTTSService(TTSService):
         await super().stop(frame)
         logger.debug("🛑 [CosyVoice TTS] Service stopped")
     
-    async def cancel(self, frame: CancelFrame):
+    async def cancel(self, frame: Frame):
         """
         Cancel the TTS service.
         
-        Called when the pipeline is cancelled. Resets the HTTP session
-        for potential reuse.
+        Called when the pipeline is cancelled or interrupted.
+        Resets the HTTP session for potential reuse.
         
         Args:
-            frame: The CancelFrame from the pipeline
+            frame: The frame that triggered cancellation (CancelFrame or InterruptionFrame)
         """
+        logger.info("🚫 [CosyVoice TTS] Cancelling speech synthesis")
+        
         # Close existing session
         if self._session and not self._session.closed:
             await self._session.close()
             self._session = None
         
+        # Clear speaking state immediately
+        async with self._lock:
+            self._speaking["is_speaking"] = False
+        
         # Create fresh session for potential reuse
         await self._ensure_session()
-        await super().cancel(frame)
+        if isinstance(frame, CancelFrame):
+            await super().cancel(frame)
         logger.debug("❌ [CosyVoice TTS] Service cancelled")
+    
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        """
+        Process incoming frames from the pipeline.
+        
+        This method handles:
+        - StartFrame: Initialize HTTP session and local playback
+        - CancelFrame: Cancel current synthesis
+        - InterruptionFrame: Handle barge-in - stop current TTS playback
+        
+        Args:
+            frame: The incoming frame
+            direction: Frame direction (upstream/downstream)
+        """
+        if isinstance(frame, StartFrame):
+            await self.start(frame)
+        elif isinstance(frame, CancelFrame):
+            await self.cancel(frame)
+        elif isinstance(frame, InterruptionFrame):
+            enable_barge_in = os.getenv("TTS_ENABLE_BARGE_IN", "true").lower() == "true"
+            if enable_barge_in:
+                logger.info("🔴 [CosyVoice TTS] Barge-in received - stopping speech synthesis")
+                await self.cancel(frame)
+            else:
+                logger.debug("🔇 [CosyVoice TTS] Barge-in disabled - ignoring InterruptionFrame")
+        
+        await super().process_frame(frame, direction)
     
     # -------------------------------------------------------------------------
     # Core TTS Implementation (Abstract Method)

@@ -441,7 +441,7 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     stt_url, llm_url, tts_url = initialize_services()
     
     # Shared state for interruption coordination
-    speaking_state = {"speaking": False}
+    speaking_state = {"is_speaking": False}
     
     # STT Service
     stt = SenseVoiceSTTService(

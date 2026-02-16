@@ -276,7 +276,10 @@ class SenseVoiceSTTService(STTService):
 
     async def _handle_speech_detected(self, frame: AudioRawFrame, direction: FrameDirection) -> None:
         """
-        Handle speech detection event.
+        Handle speech detection event with barge-in support.
+        
+        When speech is detected while the assistant is currently speaking,
+        this will send an InterruptionFrame to stop the current TTS playback.
         
         Args:
             frame: The audio frame containing speech.
@@ -285,6 +288,17 @@ class SenseVoiceSTTService(STTService):
         if not self.is_speaking:
             logger.debug("🟢 [SenseVoice] VAD → Speech started")
             self.is_speaking = True
+            
+            # Check if barge-in is enabled and assistant is currently speaking
+            enable_barge_in = os.getenv("TTS_ENABLE_BARGE_IN", "true").lower() == "true"
+            is_assistant_speaking = False
+            if self._speaking_state:
+                is_assistant_speaking = self._speaking_state.get("is_speaking", False)
+            
+            if enable_barge_in and is_assistant_speaking:
+                logger.info("🔴 [SenseVoice] Barge-in detected - interrupting assistant")
+                await self.push_frame(InterruptionFrame(), direction)
+            
             await self.push_frame(UserStartedSpeakingFrame(), direction)
 
         self.silence_frames = 0
@@ -353,7 +367,7 @@ class SenseVoiceSTTService(STTService):
     # -------------------------------------------------------------------------
     # Abstract Method Implementation
     # -------------------------------------------------------------------------
-    async def run_stt(self, audio: bytes):
+    async def run_stt(self, audio: bytes):  # type: ignore
         """
         Run STT on audio data (abstract method implementation).
         
