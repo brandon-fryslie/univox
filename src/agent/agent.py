@@ -165,11 +165,11 @@ class TransportMonitor(FrameProcessor):
 # EVENT HANDLERS
 # =============================================================================
 
-def register_event_handlers(transport, task, running_task):
+def register_event_handlers(transport, task, running_task, tts=None):
     """
     Register all LiveKit transport event handlers.
     
-    Event handlers are registered as closures to capture transport, task, and running_task.
+    Event handlers are registered as closures to capture transport, task, running_task, and tts.
     """
     # Track shutdown task to cancel if participant reconnects
     # Using dict as mutable container for the task reference
@@ -200,6 +200,18 @@ def register_event_handlers(transport, task, running_task):
         p_id = get_participant_id(participant)
         p_name = get_participant_name(participant, transport)
         logger.info(f"🤝 [Participant] Connected: {p_id} ({p_name})")
+        
+        # Read participant metadata to get preferred codec
+        try:
+            metadata = getattr(participant, "metadata", None)
+            if metadata and tts is not None:
+                metadata_dict = json.loads(metadata) if isinstance(metadata, str) else metadata
+                preferred_codec = metadata_dict.get("preferred_codec", None)
+                if preferred_codec:
+                    logger.info(f"🎧 [Participant] Preferred codec: {preferred_codec}")
+                    tts.set_codec(preferred_codec)
+        except Exception as e:
+            logger.warning(f"⚠️ [Participant] Failed to read metadata: {e}")
         
         # Cancel any pending shutdown since participant reconnected
         if shutdown_task_ref["task"] and not shutdown_task_ref["task"].done():
@@ -516,7 +528,7 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     # -------------------------------------------------------------------------
     # Register Event Handlers
     # -------------------------------------------------------------------------
-    register_event_handlers(transport, task, running_task)
+    register_event_handlers(transport, task, running_task, tts)
     
     # -------------------------------------------------------------------------
     # Run Pipeline

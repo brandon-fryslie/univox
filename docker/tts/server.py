@@ -32,7 +32,15 @@ load_dotenv()
 MODEL_DIR = os.getenv("MODEL_DIR", "/models")
 TTS_MODEL_STREAMING = os.getenv("TTS_MODEL_STREAMING", "true").lower() == "true"
 TTS_SERVER_DEBUG_WRITE_AUDIO = os.getenv("TTS_SERVER_DEBUG_WRITE_AUDIO", "false").lower() == "true"
-TTS_DEFAULT_CODEC = os.getenv("TTS_DEFAULT_CODEC", "opus").lower() # 'opus' or 'pcm'
+
+# Codec Configuration
+# Supported codecs (comma-separated list, e.g., "opus,pcm")
+TTS_SUPPORTED_CODECS = [c.strip().lower() for c in os.getenv("TTS_SUPPORTED_CODECS", "opus,pcm").split(",")]
+TTS_DEFAULT_CODEC = os.getenv("TTS_DEFAULT_CODEC", "opus").lower()
+# Validate default codec is in supported list
+if TTS_DEFAULT_CODEC not in TTS_SUPPORTED_CODECS:
+    logger.warning(f"⚠️ TTS_DEFAULT_CODEC '{TTS_DEFAULT_CODEC}' not in supported codecs {TTS_SUPPORTED_CODECS}, falling back to '{TTS_SUPPORTED_CODECS[0]}'")
+    TTS_DEFAULT_CODEC = TTS_SUPPORTED_CODECS[0]
 
 # Audio Constants
 MODEL_SAMPLE_RATE = 22050
@@ -231,6 +239,7 @@ async def lifespan(app: FastAPI):
     print("="*60)
     print(f"🗣️  UNIVOX COSYVOICE SERVER STARTING")
     print(f"📂 Model Path:    {MODEL_DIR}")
+    print(f"🎧 Supported Codecs: {', '.join(c.upper() for c in TTS_SUPPORTED_CODECS)}")
     print(f"🎧 Default Codec: {TTS_DEFAULT_CODEC.upper()}")
     print(f"🌊 Streaming:     {TTS_MODEL_STREAMING}")
     print(f"🔊 Volume Gain:   {int(VOLUME_GAIN * 100)}%")
@@ -292,7 +301,8 @@ async def health():
     if not model_manager.model: raise HTTPException(status_code=503)
     return {
         "status": "healthy",
-        "codec": TTS_DEFAULT_CODEC,
+        "default_codec": TTS_DEFAULT_CODEC,
+        "supported_codecs": TTS_SUPPORTED_CODECS,
         "device": model_manager.device
     }
 
@@ -306,6 +316,20 @@ async def websocket_speech_stream(websocket: WebSocket):
         
         data = await websocket.receive_json()
         raw_text = data.get("text", "")
+        requested_codec = data.get("codec", TTS_DEFAULT_CODEC).lower()
+        
+        # Validate codec against supported list
+        if requested_codec not in TTS_SUPPORTED_CODECS:
+            logger.warning(f"⚠️ [{req_id}] Unsupported codec '{requested_codec}', falling back to {TTS_DEFAULT_CODEC}")
+            requested_codec = TTS_DEFAULT_CODEC
+        
+        # Create fresh codec instance for each request to avoid buffer state issues
+        if requested_codec == "opus":
+            codec = OpusCodec()
+        else:
+            codec = PcmCodec()
+        
+        logger.info(f"🎧 [{req_id}] Using codec: {requested_codec.upper()}")
         
         if not raw_text:
             await websocket.close(code=1000)
@@ -365,8 +389,8 @@ async def websocket_speech_stream(websocket: WebSocket):
                     logger.warning(f"⚠️ [{req_id}] Loop detected. Stopping stream.")
                     break 
 
-                # Process using Global Codec (Opus/PCM)
-                encoded_packets = GLOBAL_CODEC.process(audio_tensor)
+                # Process using selected Codec (Opus/PCM)
+                encoded_packets = codec.process(audio_tensor)
                 
                 metrics["samples"] += len(raw_np)
                 

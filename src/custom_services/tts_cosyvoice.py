@@ -463,6 +463,32 @@ class CosyVoiceTTSService(TTSService):
         logger.info(f"🔊 Audio Gain: {TTS_AUDIO_GAIN}x")
         logger.info("=" * 60)
     
+    def set_codec(self, codec_name: str) -> bool:
+        """
+        Change the audio codec dynamically.
+        
+        This allows the codec to be changed based on client preference
+        received from participant metadata.
+        
+        Args:
+            codec_name: The codec to use ('opus' or 'pcm')
+        
+        Returns:
+            True if codec was changed, False if codec was already set
+        """
+        codec_name = codec_name.lower()
+        if codec_name == self.codec_name:
+            return False
+        
+        try:
+            self._decoder = get_decoder(codec_name)
+            self.codec_name = codec_name
+            logger.info(f"🎧 [CosyVoice TTS] Codec changed to: {codec_name.upper()}")
+            return True
+        except Exception as e:
+            logger.warning(f"⚠️ [CosyVoice TTS] Failed to change codec to {codec_name}: {e}")
+            return False
+    
     # -------------------------------------------------------------------------
     # Session Management
     # -------------------------------------------------------------------------

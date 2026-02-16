@@ -12,10 +12,17 @@ import {
 import { Track } from "livekit-client";
 import "@livekit/components-styles";
 
+// Available audio codecs for TTS
+const AUDIO_CODECS = [
+  { value: "opus", label: "Opus (Compressed)", description: "Lower bandwidth, good quality" },
+  { value: "pcm", label: "PCM (Uncompressed)", description: "Higher bandwidth, best quality" },
+] as const;
+
 export default function Home() {
   const [token, setToken] = useState<string>("");
   const [isMounted, setIsMounted] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [selectedCodec, setSelectedCodec] = useState<string>("opus");
 
   useEffect(() => {
     setIsMounted(true);
@@ -28,7 +35,7 @@ export default function Home() {
       // Change '192.168.1.245' to match your 'hostname -I' result
       const hostIp = "192.168.1.245"; 
       const resp = await fetch(
-        `http://${hostIp}:8080/token?room=univox-room&username=${username}`
+        `http://${hostIp}:8080/token?room=univox-room&username=${username}&codec=${selectedCodec}`
       );
       if (!resp.ok) throw new Error("Token server unreachable");
       const data = await resp.json();
@@ -39,7 +46,7 @@ export default function Home() {
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [selectedCodec]);
 
   if (!isMounted) return null;
 
@@ -48,6 +55,30 @@ export default function Home() {
     return (
       <div className="flex flex-col items-center justify-center min-h-screen bg-[#050505] text-white p-6">
         <h1 className="text-7xl font-black mb-4 italic text-blue-500">UNIVOX</h1>
+        
+        {/* Codec Selection */}
+        <div className="mb-8 w-full max-w-md">
+          <label className="block text-sm font-bold text-zinc-400 uppercase tracking-widest mb-3 text-center">
+            Audio Codec
+          </label>
+          <div className="flex gap-4 justify-center">
+            {AUDIO_CODECS.map((codec) => (
+              <button
+                key={codec.value}
+                onClick={() => setSelectedCodec(codec.value)}
+                className={`px-6 py-3 rounded-lg border-2 transition-all ${
+                  selectedCodec === codec.value
+                    ? "border-blue-500 bg-blue-500/20 text-blue-400"
+                    : "border-zinc-700 bg-zinc-900 text-zinc-400 hover:border-zinc-500"
+                }`}
+              >
+                <div className="font-bold text-sm">{codec.label}</div>
+                <div className="text-xs opacity-70 mt-1">{codec.description}</div>
+              </button>
+            ))}
+          </div>
+        </div>
+        
         <button
           onClick={handleConnect}
           disabled={isLoading}

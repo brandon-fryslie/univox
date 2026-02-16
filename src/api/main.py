@@ -1,4 +1,5 @@
 import os
+import json
 import datetime  # <--- NEW IMPORT
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,7 +23,7 @@ async def root():
     return {"status": "Univox API Online"}
 
 @app.get("/token")
-async def get_token(room: str = "univox-room", username: str = "guest"):
+async def get_token(room: str = "univox-room", username: str = "guest", codec: str = "opus"):
     api_key = os.getenv("LIVEKIT_API_KEY") or "devkey"
     api_secret = os.getenv("LIVEKIT_API_SECRET") or "secret"
 
@@ -31,11 +32,15 @@ async def get_token(room: str = "univox-room", username: str = "guest"):
         room=room,
     )
 
+    # Store codec preference in participant metadata so agent can read it
+    metadata = json.dumps({"preferred_codec": codec.lower()})
+
     # Create the Token
     token = livekit.api.AccessToken(api_key, api_secret) \
         .with_identity(username) \
         .with_name(username) \
         .with_grants(grant) \
+        .with_metadata(metadata) \
         .with_ttl(datetime.timedelta(hours=1))  # <--- FIX: Use timedelta, not int
     
     return {"token": token.to_jwt()}
