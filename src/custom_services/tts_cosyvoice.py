@@ -131,6 +131,10 @@ TTS_RESAMPLE_QUALITY = int(_get_profile_value(
     "80"
 ))
 
+# Audio gain factor - multiply volume by this value
+# Default: 3.0 (triple the volume)
+TTS_AUDIO_GAIN = float(os.getenv("TTS_AUDIO_GAIN", "3.0"))
+
 # =============================================================================
 # WebRTC Audio Constants (Fixed for Compatibility)
 # =============================================================================
@@ -154,6 +158,7 @@ def _log_profile_configuration():
     logger.info(f"📊 [CosyVoice TTS] WS Chunk Size: {WS_CHUNK_SIZE} bytes")
     logger.info(f"📊 [CosyVoice TTS] Pacing Delay: {TTS_PACING_DELAY}s")
     logger.info(f"📊 [CosyVoice TTS] Resample Quality: {TTS_RESAMPLE_QUALITY}")
+    logger.info(f"📊 [CosyVoice TTS] Audio Gain: {TTS_AUDIO_GAIN}x")
 
 
 # Log profile configuration at module load
@@ -453,6 +458,7 @@ class CosyVoiceTTSService(TTSService):
         logger.info(f"📊 Profile: {COSYVOICE_PROFILE.upper()}")
         logger.info(f"📦 Jitter Buffer: {JITTER_BUFFER_TARGET_BYTES} bytes")
         logger.info(f"⏱️ Pacing: {TTS_PACING_DELAY}s")
+        logger.info(f"🔊 Audio Gain: {TTS_AUDIO_GAIN}x")
         logger.info("=" * 60)
     
     # -------------------------------------------------------------------------
@@ -830,6 +836,13 @@ class CosyVoiceTTSService(TTSService):
         else:
             # If tuple, extract the first element (the resampled array)
             resampled = np.asarray(resampled_data[0]).astype(np.int16)
+        
+        # Increase audio volume by multiplying with gain factor
+        # Default: 2.0 (double the volume), configurable via TTS_AUDIO_GAIN
+        resampled = (resampled * TTS_AUDIO_GAIN).astype(np.int16)
+        
+        # Clamp values to int16 range (-32768 to 32767) to prevent clipping
+        np.clip(resampled, -32768, 32767, out=resampled)
         
         # Yield 20ms frames for WebRTC compatibility
         frame_count = 0
