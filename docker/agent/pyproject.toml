@@ -14,8 +14,11 @@ dependencies = [
     "sounddevice",
     "webrtcvad",
     "opuslib>=3.0.1",
+    "scipy>=1.10.0",  # Required for audio resampling in KeywordInterrupter
     # --- Daily.co SDK ---
     "daily-python>=0.10.1",
+    # --- Keyword Detection (Barge-In) ---
+    "openwakeword>=0.6.0",  # Local keyword detection for barge-in
     # --- Utilities ---
     "python-dotenv>=1.0.0",
     "loguru>=0.7.0",

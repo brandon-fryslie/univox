@@ -69,6 +69,7 @@ from pipecat.frames.frames import (
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from custom_services.stt_sensevoice import SenseVoiceSTTService
 from custom_services.tts_cosyvoice import CosyVoiceTTSService
+from custom_services.keyword_interrupter import KeywordInterrupter
 
 
 # =============================================================================
@@ -499,10 +500,43 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     transport = create_transport(url, token, room_name, vad_params)
     
     # -------------------------------------------------------------------------
+    # Create KeywordInterrupter (Barge-In)
+    # -------------------------------------------------------------------------
+    # KeywordInterrupter detects keywords like "stop" and triggers immediate
+    # TTS interruption for low-latency barge-in functionality.
+    # It's placed BEFORE STT in the pipeline for fastest response.
+    keyword_interrupter_enabled = os.getenv("KEYWORD_BARGE_IN_ENABLED", "true").lower() == "true"
+    keyword_interrupter = None
+    
+    if keyword_interrupter_enabled:
+        try:
+            keyword_interrupter = KeywordInterrupter(
+                input_sample_rate=16000,  # LiveKit transport uses 16kHz
+            )
+            logger.info("🎯 [KeywordInterrupter] Enabled - barge-in active")
+        except Exception as e:
+            logger.warning(f"⚠️ [KeywordInterrupter] Failed to initialize: {e}")
+            keyword_interrupter = None
+    else:
+        logger.info("🔇 [KeywordInterrupter] Disabled via configuration")
+    
+    # -------------------------------------------------------------------------
     # Build Pipeline
     # -------------------------------------------------------------------------
-    pipeline = Pipeline([
+    # Pipeline order:
+    #   Transport Input → KeywordInterrupter → STT → User Aggregator → LLM → TTS → Transport Output
+    # The KeywordInterrupter is placed BEFORE STT to enable low-latency barge-in
+    
+    pipeline_processors = [
         transport.input(),      # 1. Receive user audio
+    ]
+    
+    # Add KeywordInterrupter if enabled (before STT for low-latency barge-in)
+    if keyword_interrupter:
+        pipeline_processors.append(keyword_interrupter)
+    
+    # Add remaining processors
+    pipeline_processors.extend([
         stt,                    # 2. Speech-to-text
         user_aggregator,        # 3. Aggregate user text
         llm,                    # 4. Generate response
@@ -510,6 +544,8 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         transport.output(),     # 6. Send audio to user
         assistant_aggregator,   # 7. Aggregate assistant text
     ])
+    
+    pipeline = Pipeline(pipeline_processors)
     
     logger.debug(f"🔗 [Pipeline] Processors: {[type(p).__name__ for p in pipeline.processors]}")
     

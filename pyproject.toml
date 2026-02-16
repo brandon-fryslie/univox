@@ -45,6 +45,8 @@ dependencies = [
     "livekit-agents>=0.5.0",
     # --- Utilities ---
     "python-dotenv>=1.0.0",
+    # --- Keyword Detection (Barge-In) ---
+    "openwakeword>=0.6.0",
 ]
 
 [project.scripts]
