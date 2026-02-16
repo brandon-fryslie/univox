@@ -18,6 +18,27 @@ redis:
 keys:
     devkey: secret
 
+# =============================================================================
+# ROOM CONFIGURATION - Controls room lifecycle and timeouts
+# =============================================================================
+room:
+    # Auto-create rooms when clients connect
+    auto_create: true
+    
+    # Max participants per room
+    max_participants: 10
+    
+    # Empty room timeout (seconds) - How long to keep room alive after last participant leaves
+    # Set to 300 (5 minutes) to allow users to reconnect
+    empty_timeout: 300
+    
+    # Departure timeout (seconds) - How long to wait for participant reconnection
+    # This is the grace period before considering a participant fully departed
+    departure_timeout: 60
+    
+    # Enable room recording (optional)
+    # enable_recording: false
+
 
 
 # port: 7880

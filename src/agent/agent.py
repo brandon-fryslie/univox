@@ -171,6 +171,10 @@ def register_event_handlers(transport, task, running_task):
     
     Event handlers are registered as closures to capture transport, task, and running_task.
     """
+    # Track shutdown task to cancel if participant reconnects
+    # Using dict as mutable container for the task reference
+    import asyncio
+    shutdown_task_ref: dict = {"task": None}
     
     @transport.event_handler("on_connected")
     async def on_connected(transport):
@@ -197,6 +201,12 @@ def register_event_handlers(transport, task, running_task):
         p_name = get_participant_name(participant, transport)
         logger.info(f"🤝 [Participant] Connected: {p_id} ({p_name})")
         
+        # Cancel any pending shutdown since participant reconnected
+        if shutdown_task_ref["task"] and not shutdown_task_ref["task"].done():
+            logger.info(f"✅ [Shutdown] Cancelled - participant {p_id} reconnected")
+            shutdown_task_ref["task"].cancel()
+            shutdown_task_ref["task"] = None
+        
         try:
             await transport.set_metadata(json.dumps({"is_bot": True, "role": "assistant"}))
             logger.debug(f"✅ [Participant] Metadata set for {p_id}")
@@ -214,7 +224,12 @@ def register_event_handlers(transport, task, running_task):
         
         if remaining_count == 0:
             logger.info("🚪 [Room] Empty - initiating shutdown")
-            await _shutdown(transport, task, running_task)
+            # Read grace period from environment (default: 300 seconds)
+            grace_secs = int(os.getenv("AGENT_USER_RECONNECTION_GRACE_PERIOD_SECS", "300"))
+            # Start shutdown as background task (non-blocking)
+            shutdown_task_ref["task"] = asyncio.create_task(
+                _shutdown(transport, task, running_task, user_reconnection_grace_period_secs=grace_secs)
+            )
 
     @transport.event_handler("on_first_participant_joined")
     async def on_first_participant_joined(transport, participant, *args):
@@ -287,32 +302,61 @@ def register_event_handlers(transport, task, running_task):
             logger.error(f"❌ [Data] Error processing message: {e}")
 
 
-async def _shutdown(transport, task, running_task):
-    """Clean shutdown of the agent when room is empty."""
-    logger.info("💀 [Shutdown] Starting clean shutdown...")
+async def _shutdown(transport, task, running_task, user_reconnection_grace_period_secs: int = 300):
+    """
+    Clean shutdown of the agent when room is empty.
     
-    # Clear metadata to signal disconnect
+    Waits for a grace period to allow participants to reconnect before shutting down.
+    This prevents immediate shutdown when a user accidentally closes their browser.
+    
+    Args:
+        transport: The LiveKit transport
+        task: The pipeline task
+        running_task: The current asyncio task
+        user_reconnection_grace_period_secs: Seconds to wait before shutdown (default: 300)
+    """
+    logger.info(f"⏳ [Shutdown] Waiting {user_reconnection_grace_period_secs}s for reconnection...")
+    
     try:
-        await transport.set_metadata(json.dumps({}))
-    except Exception:
-        pass
-    
-    # Disconnect from LiveKit room
-    if hasattr(transport, "_client") and transport._client.room:
+        # Wait for grace period, checking if participants rejoin
+        for i in range(user_reconnection_grace_period_secs):
+            await asyncio.sleep(1)
+            remaining = len(getattr(transport, "_remote_participants", {}))
+            if remaining > 0:
+                logger.info(f"✅ [Shutdown] Cancelled - {remaining} participant(s) reconnected")
+                return  # Abort shutdown
+        
+        logger.info("💀 [Shutdown] Grace period elapsed - starting clean shutdown...")
+        
+        # Clear metadata to signal disconnect
         try:
-            await transport._client.room.disconnect()
+            await transport.set_metadata(json.dumps({}))
         except Exception:
             pass
-    
-    # Cancel the pipeline task
-    if running_task:
-        running_task.cancel()
-    
-    # Cancel the pipeline task
-    await task.cancel()
-    
-    logger.info("✅ [Shutdown] Complete")
-    os._exit(0)
+        
+        # Disconnect from LiveKit room
+        if hasattr(transport, "_client") and transport._client.room:
+            try:
+                await transport._client.room.disconnect()
+            except Exception:
+                pass
+        
+        # Cancel the pipeline task
+        if running_task:
+            running_task.cancel()
+        
+        # Cancel the pipeline task
+        try:
+            await task.cancel()
+        except Exception:
+            pass
+        
+        logger.info("✅ [Shutdown] Complete")
+        
+    except asyncio.CancelledError:
+        logger.info("✅ [Shutdown] Cancelled - participant reconnected")
+    except Exception as e:
+        logger.error(f"❌ [Shutdown] Error: {e}")
 
 
 # =============================================================================
