@@ -42,7 +42,8 @@ from pipecat.frames.frames import (
     LLMFullResponseEndFrame,
     TTSStartedFrame,
     TTSStoppedFrame,
-    TTSAudioRawFrame
+    TTSAudioRawFrame,
+    EndFrame
 )
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -330,9 +331,11 @@ class CosyVoiceTTSService(FrameProcessor):
             next_proc = getattr(self, "_next", getattr(self, "_next_processor", "Unknown"))
         else:
             next_proc = getattr(self, "_prev", getattr(self, "_prev_processor", "Unknown"))
-        logger.debug(f"📤 [TTS_PUSH] 7777777777777777 Pre-pushing {type(frame).__name__} | Dir: {direction} | Next: {next_proc}")
+        if isinstance(frame, (StartFrame, StopFrame, EndFrame)):
+            logger.debug(f"✅ [TTS_PUSH] 777777777777 Post-pushed {type(frame).__name__} | Dir: {direction} | Next: {next_proc}")
         await super().push_frame(frame, direction)
-        logger.debug(f"✅ [TTS_PUSH] 7777777777777777 Post-pushed {type(frame).__name__} | Dir: {direction} | Next: {next_proc}")
+        if isinstance(frame, (StartFrame, StopFrame, EndFrame)):
+            logger.debug(f"✅ [TTS_PUSH] 8888888888 Post-pushed {type(frame).__name__} | Dir: {direction} | Next: {next_proc}")
 
     async def _push_audio_to_pipeline(self, chunk: np.ndarray, direction):
             """Resamples, chunks, and paces audio for WebRTC compatibility."""
@@ -403,4 +406,11 @@ class CosyVoiceTTSService(FrameProcessor):
         elif isinstance(frame, LLMFullResponseEndFrame):
             text = self._buffer.flush_remaining()
             if text: await self._generate(text, direction)
+        
+        # IMPORTANT: In Pipecat 0.0.101, FrameProcessor.process_frame() does NOT
+        # automatically forward frames downstream. We must explicitly push frames
+        # to the next processor. Without this, StartFrame never reaches downstream
+        # processors like TransportMonitor, and their input tasks are never created,
+        # causing all subsequent frames to be queued but never processed.
         await super().process_frame(frame, direction)
+        await self.push_frame(frame, direction)

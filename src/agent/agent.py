@@ -57,7 +57,8 @@ from pipecat.frames.frames import (
     LLMFullResponseStartFrame,
     LLMFullResponseEndFrame,
     TTSSpeakFrame,
-    TTSAudioRawFrame
+    TTSAudioRawFrame,
+    EndFrame,
 )
 
 # Add the parent directory to Python path
@@ -72,15 +73,11 @@ from custom_services.tts_cosyvoice import CosyVoiceTTSService
 class TransportMonitor(FrameProcessor):
     def __init__(self):
         super().__init__()
-        logger.error("🔍 [TransportMonitor] Initialized and ready (VERIFY_RELOAD)")
+        logger.info("🔍 [TransportMonitor] Initialized and ready (VERIFY_RELOAD)")
 
-    async def process_frame(self, frame: Frame, direction: FrameDirection):
-        # Log every single frame that enters the monitor
-        logger.error(f"🔍 88888888888888[MONITOR_IN] Type: {type(frame).__name__} | Dir: {direction}")
-        
-        if isinstance(frame, (AudioRawFrame, TTSAudioRawFrame)):
-            logger.error(f"🔊 666666666666666666666666... [MONITOR_AUDIO] {len(frame.audio)} bytes")
-            
+    async def process_frame(self, frame: Frame, direction: FrameDirection):        
+        if isinstance(frame, (StartFrame, StopFrame, EndFrame)):
+            logger.info(f"🔍 88888888888 [MONITOR_IN] Type: {type(frame).__name__} | Dir: {direction}")
         await super().process_frame(frame, direction)
 
 def is_host_available(url: str, timeout: int = 3) -> bool:
@@ -470,7 +467,7 @@ async def run_agent(runner, url, token, room_name):
         user_aggregator,           # 3. User Text -> History
         llm,                       # 4. Generate Response
         tts,                       # 5. Text -> Audio (Real-time Paced)
-        TransportMonitor(),        # ✅ Add this to see if data is actually flowing
+        # TransportMonitor(),        # ✅ Add this to see if data is actually flowing. Remove it after monitoring otherwise Frames won't flow to transport.output.
         transport.output(),        # 6. Send Audio to LiveKit
         assistant_aggregator,      # 7. ✅ Move here! Bot Text -> History
     ])
