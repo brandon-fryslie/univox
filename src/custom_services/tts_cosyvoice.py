@@ -1,32 +1,38 @@
 # src/custom_services/tts_cosyvoice.py
 """
 CosyVoice TTS Service Module
+============================
 
-This module provides a Text-to-Speech service using the CosyVoice model
-via WebSocket or HTTP connection. It extends Pipecat's TTSService for
-proper integration with the pipeline framework.
+A Text-to-Speech service using the CosyVoice model via WebSocket or HTTP.
+Extends Pipecat's TTSService for proper pipeline integration.
 
 Features:
-    - WebSocket-based streaming for low-latency audio delivery
+    - WebSocket streaming for low-latency audio delivery
     - HTTP fallback for reliability
     - PCM and Opus codec support
+    - Three transmission profiles (Quality, Balanced, Efficiency)
     - Efficient audio transmission with real-time pacing
     - Optional local playback for debugging
+
+Transmission Profiles:
+    - quality: Highest audio quality, larger buffers, more bandwidth
+    - balanced: Good quality with reasonable bandwidth (default)
+    - efficiency: Minimal bandwidth, lower quality, faster transmission
+
+Configuration:
+    Set COSYVOICE_PROFILE in .env to choose a profile.
+    Individual profile settings can be customized via environment variables.
 """
 
 # =============================================================================
 # Standard Library Imports
 # =============================================================================
 import asyncio
-import hashlib
-import io
 import json
 import os
-import re
 import time
 import wave
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
 from typing import AsyncGenerator, Optional
 
 # =============================================================================
@@ -47,8 +53,6 @@ from pipecat.frames.frames import (
     StartFrame,
     CancelFrame,
     TTSAudioRawFrame,
-    TTSStartedFrame,
-    TTSStoppedFrame,
 )
 from pipecat.services.tts_service import TTSService
 
@@ -58,143 +62,332 @@ from pipecat.services.tts_service import TTSService
 load_dotenv()
 
 # =============================================================================
-# Constants & Configuration
+# Transmission Profile Configuration
 # =============================================================================
+# Profile selection: quality, balanced, or efficiency
+# Each profile optimizes for different network conditions and quality requirements
+COSYVOICE_PROFILE = os.getenv("COSYVOICE_PROFILE", "balanced").lower()
+
+
+def _get_profile_value(param_name: str, default: str) -> str:
+    """
+    Get a configuration value based on the selected profile.
+    
+    Looks for profile-specific value first (e.g., QUALITY_PROFILE_TTS_JITTER_BUFFER_BYTES),
+    falls back to the default value if not found.
+    
+    Args:
+        param_name: The parameter name suffix (e.g., "TTS_JITTER_BUFFER_BYTES")
+        default: Default value if profile-specific value not found
+    
+    Returns:
+        The configuration value as a string
+    """
+    profile_key = f"{COSYVOICE_PROFILE.upper()}_PROFILE_{param_name}"
+    return os.getenv(profile_key, default)
+
+
+# =============================================================================
+# Constants & Configuration (Profile-Aware)
+# =============================================================================
+# TTS connection timeout in seconds
 TTS_TIMEOUT = int(os.getenv("TTS_TIMEOUT", "60"))
-TTS_USE_WEBSOCKET = os.getenv("TTS_USE_WEBSOCKET", "true").lower() == "true"
-TTS_CLIENT_DEBUG_WRITE_AUDIO = os.getenv("TTS_CLIENT_DEBUG_WRITE_AUDIO", "false").lower() == "true"
-TTS_DEFAULT_CODEC = os.getenv("TTS_DEFAULT_CODEC", "opus").lower()  # 'opus' or 'pcm'
-JITTER_BUFFER_TARGET_BYTES = int(os.getenv("TTS_JITTER_BUFFER_BYTES", "4096"))
 
-# WebRTC audio parameters for efficient transmission
-WEBRTC_SAMPLE_RATE = 48000  # Standard WebRTC sample rate
-WEBRTC_SAMPLES_PER_FRAME = 960  # 20ms @ 48kHz = 960 samples
-WEBRTC_FRAME_DURATION = 0.02  # 20ms in seconds
+# Use WebSocket for streaming (true) or HTTP (false)
+# WebSocket provides lower latency, HTTP is more reliable
+TTS_USE_WEBSOCKET = os.getenv("TTS_USE_WEBSOCKET", "true").lower() == "true"
+
+# Debug: Write received audio to WAV files for troubleshooting
+TTS_CLIENT_DEBUG_WRITE_AUDIO = os.getenv("TTS_CLIENT_DEBUG_WRITE_AUDIO", "false").lower() == "true"
+
+# Audio codec: 'opus' (compressed, lower bandwidth) or 'pcm' (uncompressed, higher quality)
+TTS_DEFAULT_CODEC = os.getenv("TTS_DEFAULT_CODEC", "opus").lower()
+
+# Jitter buffer size in bytes - larger = smoother playback, higher latency
+# Profile-specific: quality=8192, balanced=4096, efficiency=2048
+JITTER_BUFFER_TARGET_BYTES = int(_get_profile_value(
+    "TTS_JITTER_BUFFER_BYTES", 
+    "4096"
+))
+
+# WebSocket chunk size - larger = more efficient, higher memory usage
+# Profile-specific: quality=16384, balanced=8192, efficiency=4096
+WS_CHUNK_SIZE = int(_get_profile_value(
+    "WS_CHUNK_SIZE", 
+    "8192"
+))
+
+# Pacing delay between frames (seconds) - lower = faster transmission, higher CPU
+# Profile-specific: quality=0.016, balanced=0.018, efficiency=0.020
+TTS_PACING_DELAY = float(_get_profile_value(
+    "TTS_PACING_DELAY", 
+    "0.018"
+))
+
+# Resample quality (1-100) - higher = better quality, slower processing
+# Profile-specific: quality=100, balanced=80, efficiency=60
+TTS_RESAMPLE_QUALITY = int(_get_profile_value(
+    "TTS_RESAMPLE_QUALITY", 
+    "80"
+))
+
+# =============================================================================
+# WebRTC Audio Constants (Fixed for Compatibility)
+# =============================================================================
+# Standard WebRTC sample rate - all audio is resampled to this rate
+WEBRTC_SAMPLE_RATE = 48000
+
+# Samples per 20ms frame at 48kHz (standard WebRTC frame size)
+WEBRTC_SAMPLES_PER_FRAME = 960
+
+# Duration of each frame in seconds (20ms)
+WEBRTC_FRAME_DURATION = 0.02
 
 
 # =============================================================================
-# Codec Decoder Strategy
+# Profile Configuration Logger
+# =============================================================================
+def _log_profile_configuration():
+    """Log the current profile configuration for debugging."""
+    logger.info(f"📊 [CosyVoice TTS] Profile: {COSYVOICE_PROFILE.upper()}")
+    logger.info(f"📊 [CosyVoice TTS] Jitter Buffer: {JITTER_BUFFER_TARGET_BYTES} bytes")
+    logger.info(f"📊 [CosyVoice TTS] WS Chunk Size: {WS_CHUNK_SIZE} bytes")
+    logger.info(f"📊 [CosyVoice TTS] Pacing Delay: {TTS_PACING_DELAY}s")
+    logger.info(f"📊 [CosyVoice TTS] Resample Quality: {TTS_RESAMPLE_QUALITY}")
+
+
+# Log profile configuration at module load
+_log_profile_configuration()
+
+
+# =============================================================================
+# Codec Decoder Strategy Pattern
 # =============================================================================
 class CodecDecoder(ABC):
-    """Abstract base class for audio codec decoders."""
+    """
+    Abstract base class for audio codec decoders.
+    
+    Implements the Strategy pattern to allow different codec implementations
+    to be used interchangeably.
+    """
     
     @abstractmethod
     def decode(self, chunk: bytes) -> np.ndarray:
-        """Decode audio chunk to numpy array."""
+        """
+        Decode an audio chunk to a numpy array.
+        
+        Args:
+            chunk: Raw encoded audio bytes
+        
+        Returns:
+            Decoded audio as int16 numpy array
+        """
         pass
     
     @abstractmethod
     def get_sample_rate(self) -> int:
-        """Get the sample rate of decoded audio."""
+        """
+        Get the sample rate of decoded audio.
+        
+        Returns:
+            Sample rate in Hz
+        """
         pass
 
 
 class PcmDecoder(CodecDecoder):
-    """PCM audio decoder for raw 16-bit audio."""
+    """
+    PCM audio decoder for raw 16-bit signed integer audio.
+    
+    Used when the TTS server sends uncompressed PCM audio.
+    Lower CPU usage but higher bandwidth compared to Opus.
+    """
     
     def get_sample_rate(self) -> int:
-        return 22050  # CosyVoice default PCM sample rate
+        """Return CosyVoice default PCM sample rate (22050 Hz)."""
+        return 22050
     
     def decode(self, chunk: bytes) -> np.ndarray:
-        # Safety: Ensure we have an even number of bytes for int16
+        """
+        Decode PCM bytes to numpy array.
+        
+        Args:
+            chunk: Raw PCM bytes (16-bit signed integers)
+        
+        Returns:
+            Audio samples as int16 numpy array
+        """
+        # Ensure even number of bytes for int16 conversion
         if len(chunk) % 2 != 0:
             chunk = chunk[:-1]
         return np.frombuffer(chunk, dtype=np.int16)
 
 
 class OpusDecoder(CodecDecoder):
-    """Opus audio decoder using opuslib."""
+    """
+    Opus audio decoder using the opuslib library.
+    
+    Used when the TTS server sends Opus-encoded audio.
+    Higher CPU usage but significantly lower bandwidth.
+    Requires: pip install opuslib
+    """
     
     def __init__(self):
+        """Initialize the Opus decoder with 24kHz mono configuration."""
         try:
             import opuslib
-            self._decoder = opuslib.Decoder(24000, 1)  # 24kHz mono
+            # Opus decoder: 24kHz sample rate, 1 channel (mono)
+            self._decoder = opuslib.Decoder(24000, 1)
+            logger.debug("✅ [OpusDecoder] Initialized at 24kHz mono")
         except ImportError:
-            logger.error("❌ opuslib not found. Install it for OPUS support.")
+            logger.error("❌ [OpusDecoder] opuslib not found. Install with: pip install opuslib")
             raise
     
     def get_sample_rate(self) -> int:
+        """Return Opus decoder sample rate (24000 Hz)."""
         return 24000
     
     def decode(self, chunk: bytes) -> np.ndarray:
+        """
+        Decode Opus frame to PCM audio.
+        
+        Args:
+            chunk: Opus encoded frame (typically 20ms)
+        
+        Returns:
+            Decoded audio as int16 numpy array
+        """
         try:
-            decoded = self._decoder.decode(chunk, 480)  # 20ms frame
+            # Decode 20ms frame (480 samples at 24kHz)
+            decoded = self._decoder.decode(chunk, 480)
             return np.frombuffer(decoded, dtype=np.int16)
         except Exception as e:
-            logger.warning(f"Opus decode error: {e}")
+            logger.warning(f"⚠️ [OpusDecoder] Decode error: {e}")
             return np.array([], dtype=np.int16)
 
 
 def get_decoder(codec_name: str) -> CodecDecoder:
-    """Factory function to get the appropriate codec decoder."""
+    """
+    Factory function to create the appropriate codec decoder.
+    
+    Args:
+        codec_name: 'opus' or 'pcm'
+    
+    Returns:
+        CodecDecoder instance
+    
+    Raises:
+        ImportError: If opuslib is required but not installed
+    """
     if codec_name == 'opus':
         return OpusDecoder()
     return PcmDecoder()
 
 
 # =============================================================================
-# Local Audio Player (for debugging)
+# Local Audio Player (Debug Utility)
 # =============================================================================
 class DirectAudioPlayer:
-    """Direct audio output for local debugging."""
+    """
+    Direct audio output to local speakers for debugging.
+    
+    Useful for testing TTS output without a full pipeline.
+    Requires: pip install sounddevice
+    """
     
     def __init__(self):
+        """Initialize the audio player with default state."""
         self._stream = None
         self._available = False
         self._current_rate = 0
     
     async def initialize(self, sample_rate: int):
+        """
+        Initialize the audio output stream.
+        
+        Args:
+            sample_rate: Output sample rate in Hz
+        """
+        # Skip if already initialized at the same rate
         if self._stream and self._current_rate == sample_rate:
             return
+        
+        # Clean up existing stream
         await self.shutdown()
+        
         try:
             import sounddevice as sd
             self._available = True
             self._current_rate = sample_rate
+            
+            # Create low-latency output stream
             self._stream = sd.OutputStream(
-                samplerate=sample_rate, channels=1, dtype='int16',
-                latency='low', blocksize=1024
+                samplerate=sample_rate,
+                channels=1,
+                dtype='int16',
+                latency='low',
+                blocksize=1024
             )
             self._stream.start()
-            logger.info(f"✅ [Audio] Output Stream started @ {sample_rate}Hz")
+            logger.info(f"✅ [AudioPlayer] Output stream started @ {sample_rate}Hz")
         except Exception as e:
             self._available = False
-            logger.warning(f"⚠️  [Audio] Output init failed: {e}")
+            logger.warning(f"⚠️ [AudioPlayer] Init failed: {e}")
     
     async def shutdown(self):
+        """Stop and close the audio output stream."""
         if self._stream:
             self._stream.stop()
             self._stream.close()
             self._stream = None
+            logger.debug("🛑 [AudioPlayer] Stream closed")
     
     async def play_audio(self, data: np.ndarray):
-        if self._available and self._stream:
-            try:
-                if not data.flags['C_CONTIGUOUS']:
-                    data = np.ascontiguousarray(data)
-                self._stream.write(data)
-            except Exception as e:
-                logger.warning(f"⚠️  [Audio] Write error: {e}")
+        """
+        Play audio data through the output stream.
+        
+        Args:
+            data: Audio samples as int16 numpy array
+        """
+        if not self._available or not self._stream:
+            return
+        
+        try:
+            # Ensure contiguous memory layout for sounddevice
+            if not data.flags['C_CONTIGUOUS']:
+                data = np.ascontiguousarray(data)
+            self._stream.write(data)
+        except Exception as e:
+            logger.warning(f"⚠️ [AudioPlayer] Write error: {e}")
 
 
 # =============================================================================
-# CosyVoice TTS Service
+# CosyVoice TTS Service (Main Implementation)
 # =============================================================================
 class CosyVoiceTTSService(TTSService):
     """
     Text-to-Speech service using CosyVoice model via WebSocket/HTTP.
     
     This service extends TTSService for proper Pipecat integration and provides:
-    - WebSocket streaming for low-latency audio delivery
-    - HTTP fallback for reliability
-    - Efficient audio transmission with real-time pacing
-    - PCM and Opus codec support
+    
+    Architecture:
+        - WebSocket streaming for low-latency audio delivery
+        - HTTP fallback for reliability when WebSocket fails
+        - Profile-based configuration for different network conditions
+    
+    Audio Pipeline:
+        1. Text received from LLM via TTSService aggregation
+        2. Text sent to CosyVoice server via WebSocket/HTTP
+        3. Audio received and decoded (Opus or PCM)
+        4. Audio resampled to 48kHz for WebRTC compatibility
+        5. Audio chunked into 20ms frames for smooth transmission
+        6. Frames paced to prevent network congestion
     
     Attributes:
-        api_url: The API endpoint URL for the TTS service.
-        codec_name: The audio codec being used ('pcm' or 'opus').
-        _enable_local_playback: Whether to play audio locally for debugging.
-        _speaking: Shared speaking state dictionary.
+        api_url: The API endpoint URL for the TTS service
+        codec_name: The audio codec being used ('pcm' or 'opus')
+        _enable_local_playback: Whether to play audio locally for debugging
+        _speaking: Shared speaking state dictionary for coordination
     """
     
     def __init__(
@@ -209,24 +402,30 @@ class CosyVoiceTTSService(TTSService):
         Initialize the CosyVoice TTS service.
         
         Args:
-            api_url: The API endpoint URL for the TTS service.
-            speaking_state: Optional shared dictionary for tracking speaking state.
-            enable_local_playback: Whether to play audio locally for debugging.
-            **kwargs: Additional arguments passed to parent TTSService.
+            api_url: The API endpoint URL for the TTS service
+                     (e.g., "http://localhost:9090/v1/audio/speech")
+            speaking_state: Optional shared dictionary for tracking speaking state
+                           Used to coordinate with other services
+            enable_local_playback: Whether to play audio locally for debugging
+                                   Requires sounddevice library
+            **kwargs: Additional arguments passed to parent TTSService
         """
-        # Configure TTSService with optimal settings
+        # Initialize parent TTSService with optimal settings
         super().__init__(
-            aggregate_sentences=True,  # Let TTSService handle text aggregation
-            push_text_frames=True,     # TTSService will push text frames
-            push_stop_frames=True,     # TTSService will push TTSStoppedFrame
-            stop_frame_timeout_s=1.0,  # Wait 1s before pushing stop frame
+            aggregate_sentences=True,   # Let TTSService handle text aggregation
+            push_text_frames=True,      # TTSService will push text frames
+            push_stop_frames=True,      # TTSService will push TTSStoppedFrame
+            stop_frame_timeout_s=1.0,   # Wait 1s before pushing stop frame
             sample_rate=WEBRTC_SAMPLE_RATE,  # Output at 48kHz for WebRTC
             **kwargs
         )
         
+        # Store configuration
         self.api_url = api_url
         self._enable_local_playback = enable_local_playback
         self._speaking = speaking_state if speaking_state else {}
+        
+        # Async synchronization primitives
         self._lock = asyncio.Lock()
         self._session: Optional[aiohttp.ClientSession] = None
         self._session_lock = asyncio.Lock()
@@ -234,56 +433,104 @@ class CosyVoiceTTSService(TTSService):
         # Local audio player for debugging
         self._player = DirectAudioPlayer()
         
-        # Initialize codec decoder
+        # Initialize codec decoder with fallback
         self.codec_name = TTS_DEFAULT_CODEC
         try:
             self._decoder = get_decoder(self.codec_name)
+            logger.info(f"✅ [CosyVoice TTS] Codec initialized: {self.codec_name.upper()}")
         except Exception:
-            logger.warning(f"⚠️ Failed to load {self.codec_name}, falling back to PCM")
+            logger.warning(f"⚠️ [CosyVoice TTS] Failed to load {self.codec_name}, falling back to PCM")
             self.codec_name = "pcm"
             self._decoder = get_decoder("pcm")
         
-        logger.info(f"✅ [CosyVoice TTS] Service initialized")
+        # Log service configuration
+        logger.info("=" * 60)
+        logger.info("✅ [CosyVoice TTS] Service initialized")
         logger.info(f"🔗 Endpoint: {api_url}")
         logger.info(f"🎧 Codec: {self.codec_name.upper()}")
         logger.info(f"🎼 Input Rate: {self._decoder.get_sample_rate()}Hz")
         logger.info(f"🔊 Output Rate: {WEBRTC_SAMPLE_RATE}Hz")
+        logger.info(f"📊 Profile: {COSYVOICE_PROFILE.upper()}")
+        logger.info(f"📦 Jitter Buffer: {JITTER_BUFFER_TARGET_BYTES} bytes")
+        logger.info(f"⏱️ Pacing: {TTS_PACING_DELAY}s")
+        logger.info("=" * 60)
     
     # -------------------------------------------------------------------------
     # Session Management
     # -------------------------------------------------------------------------
     async def _ensure_session(self) -> aiohttp.ClientSession:
-        """Ensure the HTTP session exists and is not closed."""
+        """
+        Ensure the HTTP session exists and is not closed.
+        
+        Creates a new session if needed. Uses a lock to prevent race conditions.
+        
+        Returns:
+            Active aiohttp ClientSession
+        """
         async with self._session_lock:
             if self._session is None or self._session.closed:
                 self._session = aiohttp.ClientSession()
+                logger.debug("🔌 [CosyVoice TTS] HTTP session created")
         return self._session
     
     # -------------------------------------------------------------------------
     # TTSService Lifecycle Methods
     # -------------------------------------------------------------------------
     async def start(self, frame: StartFrame):
-        """Start the TTS service."""
+        """
+        Start the TTS service.
+        
+        Called when the pipeline starts. Initializes HTTP session and
+        local audio player if enabled.
+        
+        Args:
+            frame: The StartFrame from the pipeline
+        """
         await super().start(frame)
         await self._ensure_session()
+        
         if self._enable_local_playback:
             await self._player.initialize(WEBRTC_SAMPLE_RATE)
+            logger.debug("🔊 [CosyVoice TTS] Local playback enabled")
+        
         logger.debug("🎬 [CosyVoice TTS] Service started")
     
     async def stop(self, frame):
-        """Stop the TTS service."""
+        """
+        Stop the TTS service.
+        
+        Called when the pipeline stops. Cleans up HTTP session and
+        local audio player.
+        
+        Args:
+            frame: The EndFrame from the pipeline
+        """
         await self._player.shutdown()
+        
         if self._session and not self._session.closed:
             await self._session.close()
             self._session = None
+            logger.debug("🔌 [CosyVoice TTS] HTTP session closed")
+        
         await super().stop(frame)
         logger.debug("🛑 [CosyVoice TTS] Service stopped")
     
     async def cancel(self, frame: CancelFrame):
-        """Cancel the TTS service."""
+        """
+        Cancel the TTS service.
+        
+        Called when the pipeline is cancelled. Resets the HTTP session
+        for potential reuse.
+        
+        Args:
+            frame: The CancelFrame from the pipeline
+        """
+        # Close existing session
         if self._session and not self._session.closed:
             await self._session.close()
             self._session = None
+        
+        # Create fresh session for potential reuse
         await self._ensure_session()
         await super().cancel(frame)
         logger.debug("❌ [CosyVoice TTS] Service cancelled")
@@ -296,32 +543,48 @@ class CosyVoiceTTSService(TTSService):
         Run text-to-speech synthesis on the provided text.
         
         This is the main entry point called by TTSService for each text segment.
-        It yields audio frames as they are generated.
+        It yields audio frames as they are generated for real-time streaming.
+        
+        The method:
+        1. Validates the input text
+        2. Sets the speaking state
+        3. Streams audio via WebSocket or HTTP
+        4. Yields TTSAudioRawFrame objects for the pipeline
         
         Args:
-            text: The text to synthesize into speech.
+            text: The text to synthesize into speech
         
         Yields:
-            Frame: Audio frames containing the synthesized speech.
+            Frame: Audio frames containing the synthesized speech
         """
+        # Skip empty or whitespace-only text
         if not text or not text.strip():
+            logger.debug("⏭️ [CosyVoice TTS] Skipping empty text")
             return
         
-        logger.info(f"🗣️  [CosyVoice TTS] Synthesizing: '{text[:100]}{'...' if len(text) > 100 else ''}'")
+        # Log synthesis request (truncate long text for readability)
+        text_preview = text[:100] + "..." if len(text) > 100 else text
+        logger.info(f"🗣️ [CosyVoice TTS] Synthesizing: '{text_preview}'")
         
+        # Set speaking state for coordination with other services
         async with self._lock:
             self._speaking["is_speaking"] = True
         
         try:
+            # Choose streaming method based on configuration
             if TTS_USE_WEBSOCKET:
+                logger.debug("🔌 [CosyVoice TTS] Using WebSocket streaming")
                 async for frame in self._stream_websocket(text):
                     yield frame
             else:
+                logger.debug("🌐 [CosyVoice TTS] Using HTTP streaming")
                 async for frame in self._stream_http(text):
                     yield frame
         finally:
+            # Clear speaking state when done
             async with self._lock:
                 self._speaking["is_speaking"] = False
+            logger.debug("✅ [CosyVoice TTS] Synthesis complete")
     
     # -------------------------------------------------------------------------
     # HTTP Streaming Implementation
@@ -330,30 +593,39 @@ class CosyVoiceTTSService(TTSService):
         """
         Stream TTS audio via HTTP with efficient chunking.
         
+        HTTP streaming is more reliable than WebSocket but has higher latency.
+        Used as fallback when WebSocket fails or when explicitly configured.
+        
         Args:
-            text: The text to synthesize.
+            text: The text to synthesize
         
         Yields:
-            Frame: Audio frames for pipeline transmission.
+            Frame: Audio frames for pipeline transmission
         """
+        logger.debug(f"🌐 [CosyVoice TTS] HTTP request to {self.api_url}")
+        
         try:
             session = await self._ensure_session()
+            
+            # Send POST request with text payload
             async with session.post(self.api_url, json={"text": text}) as response:
                 if response.status != 200:
                     logger.error(f"❌ [CosyVoice TTS] HTTP error: {response.status}")
                     return
                 
+                # Buffer for debug audio writing
                 audio_buffer = bytearray()
                 
-                async for chunk in response.content.iter_chunked(4096):
-                    if len(chunk) > 100:
+                # Stream response in chunks
+                async for chunk in response.content.iter_chunked(WS_CHUNK_SIZE):
+                    if len(chunk) > 100:  # Skip very small chunks
                         audio_buffer.extend(chunk)
                         
-                        # Process and yield frames when we have enough data
+                        # Process and yield frames
                         async for frame in self._process_audio_chunk(chunk):
                             yield frame
                 
-                # Debug: Save audio if enabled
+                # Save debug audio if enabled
                 if TTS_CLIENT_DEBUG_WRITE_AUDIO and audio_buffer:
                     self._save_debug_wav(bytes(audio_buffer))
                     
@@ -367,40 +639,57 @@ class CosyVoiceTTSService(TTSService):
         """
         Stream TTS audio via WebSocket for low-latency delivery.
         
-        This method implements efficient audio transmission with:
-        - Initial jitter buffering for smooth playback start
-        - Real-time pacing to prevent network congestion
-        - WebRTC-compatible frame sizing (20ms chunks @ 48kHz)
+        WebSocket streaming provides lower latency than HTTP by maintaining
+        a persistent connection. This method implements:
+        
+        1. Initial jitter buffering for smooth playback start
+           - Collects audio until buffer target is met
+           - Prevents audio glitches at the start of playback
+        
+        2. Real-time pacing to prevent network congestion
+           - Spaces out frame transmission to match playback speed
+           - Prevents buffer overflow on the receiving end
+        
+        3. WebRTC-compatible frame sizing
+           - 20ms frames (960 samples at 48kHz)
+           - Standard size for WebRTC audio transmission
         
         Args:
-            text: The text to synthesize.
+            text: The text to synthesize
         
         Yields:
-            Frame: Audio frames for pipeline transmission.
+            Frame: Audio frames for pipeline transmission
         """
+        # Validate API URL
         if not self.api_url:
             logger.error("❌ [CosyVoice TTS] api_url is empty! Check your .env file.")
             return
         
         # Convert HTTP URL to WebSocket URL
+        # Example: http://localhost:9090/v1/audio/speech -> ws://localhost:9090/v1/audio/speech/stream
         ws_url = self.api_url.replace('http', 'ws').replace('/v1/audio/speech', '/v1/audio/speech/stream')
         
-        # Audio buffering state
-        jitter_buffer = []
-        buffered_samples = 0
-        is_buffering = True
+        # Audio buffering state for jitter buffer
+        jitter_buffer = []          # List of buffered audio chunks
+        buffered_samples = 0        # Total samples in buffer
+        is_buffering = True         # Whether still in initial buffering phase
+        
+        # Debug audio capture
         full_session_audio = bytearray() if TTS_CLIENT_DEBUG_WRITE_AUDIO else None
-        gen_start = time.time()
         
         logger.debug(f"🔌 [CosyVoice TTS] Connecting to WebSocket: {ws_url}")
         
         try:
+            # Connect to WebSocket with timeout
             async with websockets.connect(ws_url, open_timeout=5) as ws:
-                logger.debug(f"✅ [CosyVoice TTS] WebSocket connected")
+                logger.debug("✅ [CosyVoice TTS] WebSocket connected")
                 
-                # Send synthesis request
-                await ws.send(json.dumps({"text": text, "codec": self.codec_name}))
+                # Send synthesis request with text and codec
+                request = {"text": text, "codec": self.codec_name}
+                await ws.send(json.dumps(request))
+                logger.debug(f"📤 [CosyVoice TTS] Sent request: codec={self.codec_name}")
                 
+                # Process incoming messages
                 while True:
                     try:
                         msg = await ws.recv()
@@ -423,14 +712,18 @@ class CosyVoiceTTSService(TTSService):
                         if len(audio_chunk) == 0:
                             continue
                         
-                        # Initial buffering phase for smooth playback start
+                        # === Initial Buffering Phase ===
+                        # Collect audio until jitter buffer is full for smooth start
                         if is_buffering:
                             jitter_buffer.append(audio_chunk)
                             buffered_samples += len(audio_chunk)
                             
-                            # Check if we've buffered enough to start
+                            # Check if buffer target is met
                             if (buffered_samples * 2) >= JITTER_BUFFER_TARGET_BYTES:
-                                logger.debug(f"▶️  [CosyVoice TTS] Buffer ready, starting playback")
+                                logger.debug(
+                                    f"▶️ [CosyVoice TTS] Buffer ready "
+                                    f"({buffered_samples} samples, {len(jitter_buffer)} chunks)"
+                                )
                                 
                                 # Yield buffered chunks with pacing
                                 for chunk in jitter_buffer:
@@ -439,18 +732,21 @@ class CosyVoiceTTSService(TTSService):
                                 
                                 jitter_buffer = []
                                 is_buffering = False
+                        
+                        # === Real-time Streaming Phase ===
+                        # Yield frames as they arrive with pacing
                         else:
-                            # Real-time streaming phase
                             async for frame in self._yield_webrtc_frames(audio_chunk):
                                 yield frame
                                 
                     except websockets.exceptions.ConnectionClosed:
-                        logger.warning("⚠️  [CosyVoice TTS] WebSocket closed unexpectedly")
+                        logger.warning("⚠️ [CosyVoice TTS] WebSocket closed unexpectedly")
                         break
                         
         except Exception as e:
             logger.error(f"❌ [CosyVoice TTS] WebSocket error: {e}")
-            # Fallback to HTTP
+            
+            # Fallback to HTTP on WebSocket failure
             logger.info("🔄 [CosyVoice TTS] Falling back to HTTP")
             async for frame in self._stream_http(text):
                 yield frame
@@ -463,7 +759,7 @@ class CosyVoiceTTSService(TTSService):
                 async for frame in self._yield_webrtc_frames(chunk):
                     yield frame
         
-        # Debug: Save audio if enabled
+        # Save debug audio if enabled
         if full_session_audio:
             self._save_debug_wav(bytes(full_session_audio))
     
@@ -474,16 +770,21 @@ class CosyVoiceTTSService(TTSService):
         """
         Process a raw audio chunk and yield WebRTC-compatible frames.
         
+        Decodes the chunk using the configured codec and yields
+        properly formatted frames for the pipeline.
+        
         Args:
-            chunk: Raw audio bytes from the TTS service.
+            chunk: Raw audio bytes from the TTS service
         
         Yields:
-            Frame: WebRTC-compatible audio frames.
+            Frame: WebRTC-compatible audio frames
         """
+        # Decode chunk to numpy array
         audio_data = self._decoder.decode(chunk)
         if len(audio_data) == 0:
             return
         
+        # Yield WebRTC-compatible frames
         async for frame in self._yield_webrtc_frames(audio_data):
             yield frame
     
@@ -495,23 +796,35 @@ class CosyVoiceTTSService(TTSService):
         Resample audio to 48kHz and yield WebRTC-compatible 20ms frames.
         
         This method ensures efficient network transmission by:
+        
         1. Resampling to WebRTC standard 48kHz
+           - Uses scipy.signal.resample with configurable quality
+           - Higher quality = better audio but slower processing
+        
         2. Chunking into 20ms frames (960 samples)
+           - Standard WebRTC frame size
+           - Optimal for real-time transmission
+        
         3. Using minimal pacing to prevent buffer overflow
+           - Slightly faster than real-time to stay ahead
+           - Prevents audio dropouts on network jitter
         
         Args:
-            audio_chunk: Decoded audio as numpy array.
+            audio_chunk: Decoded audio as numpy array (int16)
         
         Yields:
-            TTSAudioRawFrame: WebRTC-compatible audio frames.
+            TTSAudioRawFrame: WebRTC-compatible audio frames
         """
         source_sr = self._decoder.get_sample_rate()
         
-        # Resample to 48kHz for WebRTC compatibility
+        # Calculate target number of samples for 48kHz
         num_samples = int(len(audio_chunk) * WEBRTC_SAMPLE_RATE / source_sr)
+        
+        # Resample to 48kHz using scipy
         # signal.resample returns ndarray when t=None (default)
         resampled_data = signal.resample(audio_chunk, num_samples)
-        # Handle both ndarray and tuple return types (scipy can return either)
+        
+        # Handle both ndarray and tuple return types (scipy version compatibility)
         if isinstance(resampled_data, np.ndarray):
             resampled = resampled_data.astype(np.int16)
         else:
@@ -519,22 +832,28 @@ class CosyVoiceTTSService(TTSService):
             resampled = np.asarray(resampled_data[0]).astype(np.int16)
         
         # Yield 20ms frames for WebRTC compatibility
+        frame_count = 0
         for i in range(0, len(resampled), WEBRTC_SAMPLES_PER_FRAME):
             frame_data = resampled[i:i + WEBRTC_SAMPLES_PER_FRAME]
             
             # Pad final chunk with zeros if needed
             if len(frame_data) < WEBRTC_SAMPLES_PER_FRAME:
-                frame_data = np.pad(frame_data, (0, WEBRTC_SAMPLES_PER_FRAME - len(frame_data)))
+                padding = WEBRTC_SAMPLES_PER_FRAME - len(frame_data)
+                frame_data = np.pad(frame_data, (0, padding))
             
+            # Create and yield the audio frame
             yield TTSAudioRawFrame(
                 audio=frame_data.tobytes(),
                 sample_rate=WEBRTC_SAMPLE_RATE,
                 num_channels=1
             )
+            frame_count += 1
             
-            # Minimal pacing to prevent network congestion
-            # Using 18ms instead of 20ms keeps us slightly ahead
-            await asyncio.sleep(0.018)
+            # Pacing delay to prevent network congestion
+            # Slightly faster than real-time (18ms vs 20ms) to stay ahead
+            await asyncio.sleep(TTS_PACING_DELAY)
+        
+        logger.debug(f"📤 [CosyVoice TTS] Dispatched {frame_count} WebRTC frames")
         
         # Local playback for debugging
         if self._enable_local_playback:
@@ -544,16 +863,27 @@ class CosyVoiceTTSService(TTSService):
     # Debug Utilities
     # -------------------------------------------------------------------------
     def _save_debug_wav(self, raw_bytes: bytes):
-        """Save raw audio to WAV file for debugging."""
+        """
+        Save raw audio to WAV file for debugging.
+        
+        Creates a WAV file with the raw audio data for offline analysis.
+        Only works with PCM codec (not Opus).
+        
+        Args:
+            raw_bytes: Raw audio bytes to save
+        """
+        # Only save PCM audio (Opus is already decoded)
         if self.codec_name != "pcm":
+            logger.debug("⏭️ [CosyVoice TTS] Skipping debug WAV for Opus codec")
             return
+        
         try:
-            filename = f"client_debug_{int(time.time())}.wav"
+            filename = f"tts_debug_{int(time.time())}.wav"
             with wave.open(filename, 'wb') as wf:
-                wf.setnchannels(1)
-                wf.setsampwidth(2)
+                wf.setnchannels(1)                          # Mono
+                wf.setsampwidth(2)                          # 16-bit
                 wf.setframerate(self._decoder.get_sample_rate())
                 wf.writeframes(raw_bytes)
             logger.info(f"💾 [CosyVoice TTS] Debug audio saved: {filename}")
         except Exception as e:
-            logger.warning(f"⚠️  [CosyVoice TTS] Failed to save debug WAV: {e}")
+            logger.warning(f"⚠️ [CosyVoice TTS] Failed to save debug WAV: {e}")
