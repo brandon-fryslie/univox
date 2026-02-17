@@ -93,6 +93,21 @@ VAD_PRESETS = {
     "patient": VADParams(confidence=0.7, start_secs=0.2, stop_secs=1.2, min_volume=0.6),
 }
 
+# =============================================================================
+# Logs
+# =============================================================================
+
+# Get log level from .env (default to INFO)
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+
+logger.remove()
+logger.add(
+    sys.stderr,
+    level=LOG_LEVEL,
+    format="<green>{time:YYYY-MM-DD HH:mm:ss.SSS}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>",
+)
+
+logger.info(f"📝 Logger initialized at level: {LOG_LEVEL}")
 
 # =============================================================================
 # HELPER FUNCTIONS
@@ -154,11 +169,15 @@ class TransportMonitor(FrameProcessor):
     
     def __init__(self):
         super().__init__()
-        logger.debug("🔍 [TransportMonitor] Initialized")
+        logger.info("🔍 [TransportMonitor] Initialized")
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         if isinstance(frame, (StartFrame, StopFrame, EndFrame)):
-            logger.debug(f"🔍 [TransportMonitor] {type(frame).__name__} | Dir: {direction}")
+            logger.info(f"🔍 [TransportMonitor] {type(frame).__name__} | Dir: {direction}")
+        # For troubleshooting purpose
+        # elif isinstance(frame, AudioRawFrame):
+        #     # Log every 50th frame to avoid flooding, or just log "Audio"
+        #     logger.info(f"🔍 [TransportMonitor] AUDIO: {len(frame.audio)} bytes")
         await super().process_frame(frame, direction)
 
 
@@ -166,7 +185,7 @@ class TransportMonitor(FrameProcessor):
 # EVENT HANDLERS
 # =============================================================================
 
-def register_event_handlers(transport, task, running_task, tts=None):
+def register_event_handlers(transport, task, running_task, tts=None, keyword_interrupter=None):
     """
     Register all LiveKit transport event handlers.
     
@@ -295,8 +314,26 @@ def register_event_handlers(transport, task, running_task, tts=None):
             json_data = json.loads(payload)
             message = json_data.get("message", "")
             
-            logger.info(f"📨 [Data] Received from {p_id}: {message}")
-            
+            # Add a debug log here to prove it exists or is None
+            if keyword_interrupter is None:
+                logger.warning("⚠️ [Config] keyword_interrupter is NONE inside handler!")
+
+            # CASE A: Configuration Update (Wake Word Toggle)
+            if json_data.get("type") == "config_update":
+                feature = json_data.get("feature", "")
+                enabled = json_data.get("enabled", "")
+                
+                if feature == "wake_word" and keyword_interrupter:
+                    logger.info(f"⚙️ [Config] Updating KeywordInterrupter: {enabled}")
+                    # Here client sends enable/disable the service.
+                    # For some reason when keyword_interrupter is disable, SST, LLM is disable
+                    # keyword_interrupter.enabled = enabled
+                elif feature == "" or enabled == "":
+                    logger.info(f"⚙️ [Config] Client is not sending the correct data with feature and enabled flags")
+                
+                logger.info(f"📨 [Data] Received from {p_id}: message: {message}, json: {json_data}")
+                return
+
             # Queue frames to process the message through the pipeline
             await task.queue_frames([
                 InterruptionFrame(),           # Stop current TTS if playing
@@ -564,7 +601,7 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     # -------------------------------------------------------------------------
     # Register Event Handlers
     # -------------------------------------------------------------------------
-    register_event_handlers(transport, task, running_task, tts)
+    register_event_handlers(transport, task, running_task, tts, keyword_interrupter=keyword_interrupter)
     
     # -------------------------------------------------------------------------
     # Run Pipeline

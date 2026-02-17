@@ -418,7 +418,7 @@ class KeywordInterrupter(FrameProcessor):
             name="KeywordInterrupter-Detection"
         )
         self._detection_thread.start()
-        logger.debug("START [KeywordInterrupter] Background detection thread started")
+        logger.info("START [KeywordInterrupter] Background detection thread started")
     
     def _stop_background_detection(self) -> None:
         """Stop the background detection thread."""
@@ -557,14 +557,19 @@ class KeywordInterrupter(FrameProcessor):
             - StartFrame: Initialize OpenWakeWord model and start background thread
             - AudioRawFrame: Queue audio for background detection
             - StopFrame: Cleanup resources and stop background thread
-        
+            - CRITICAL: EXPLICITLY PUSH FRAME DOWNSTREAM
+                We use self.push_frame() instead of super().process_frame() 
+                to guarantee the STT service receives it immediately.
         Args:
             frame: The incoming frame to process
             direction: The direction of frame flow in the pipeline
         """
+
         # Pass frame to parent first for standard processing
+        # Do both fixes the missing START Frame
         await super().process_frame(frame, direction)
-        
+        await self.push_frame(frame, direction)
+
         # Skip if disabled
         if not self._enabled:
             return
@@ -585,20 +590,58 @@ class KeywordInterrupter(FrameProcessor):
             frame: The StartFrame instance
             direction: The frame direction
         """
+
         logger.debug("START [KeywordInterrupter] Pipeline started")
-        
-        # Store the event loop for scheduling async tasks from background thread
-        self._loop = asyncio.get_event_loop()
-        
-        # Initialize OpenWakeWord model
-        self._initialize_openwakeword()
-        
-        # Start background detection thread
-        self._start_background_detection()
+
+        try:
+        # 1. Capture the event loop (needed for thread callbacks)
+            try:
+                self._loop = asyncio.get_running_loop()
+            except RuntimeError:
+                # Fallback if no running loop (rare)
+                self._loop = asyncio.new_event_loop()
+            
+            # Initialize OpenWakeWord model
+            # 2. Initialize Model (This might block briefly for I/O)
+            # If this takes too long, it delays the 'StartFrame' processing for this node,
+            # but since we pushed the frame downstream FIRST in process_frame, 
+            # the STT should already be waking up!
+            self._initialize_openwakeword()
+            
+            # Start background detection thread
+            self._start_background_detection()
+
+        except Exception as e:
+            logger.error(f"ERROR [KeywordInterrupter] Startup failed: {e}")
+
     
     async def _handle_audio_frame(self, frame: AudioRawFrame, direction: FrameDirection) -> None:
         """
-        Process audio frames for keyword detection.
+        LIGHTWEIGHT SNIFFER: Just queue raw bytes. 
+        """
+        # Always log first few frames to confirm audio is flowing
+        if self._frame_count < 5:
+            logger.info(f"AUDIO [KeywordInterrupter] Received audio frame #{self._frame_count}: {len(frame.audio)} bytes")
+            self._frame_count += 1
+        
+        # 1. CHECK RUNNING: Only queue if the background consumer is alive.
+        if not self._running:
+            return
+
+        # 2. REMOVE MODEL CHECK: Don't check _oww_model here. 
+        #    The background thread handles the model. We just provide the data.
+        try:
+            # 3. PUSH RAW BYTES: Fast and non-blocking.
+            self._audio_queue.put_nowait(frame.audio)
+        except:
+            # If queue is full, drop the frame silently to preserve pipeline speed.
+            if KEYWORD_DEBUG_LOGGING:
+                logger.debug("QUEUE [KeywordInterrupter] Audio queue full, dropping frame")
+                
+    def _detection_loop(self) -> None:
+        """
+        Background thread loop for wake word detection.
+        Now handles ALL heavy audio processing (resampling/normalization).
         
         This method queues audio for background processing, allowing
         simultaneous TTS output and wake word detection.
@@ -613,56 +656,52 @@ class KeywordInterrupter(FrameProcessor):
             frame: The AudioRawFrame containing audio data
             direction: The frame direction
         """
-        # Always log first few frames to confirm audio is flowing
-        if self._frame_count < 5:
-            logger.info(f"AUDIO [KeywordInterrupter] Received audio frame #{self._frame_count}: {len(frame.audio)} bytes")
-            self._frame_count += 1
+
+        logger.debug("LOOP [KeywordInterrupter] Detection loop started")
         
-        # Debug: Log that we received an audio frame
-        if KEYWORD_DEBUG_LOGGING:
-            logger.debug(f"AUDIO [KeywordInterrupter] Received audio frame: {len(frame.audio)} bytes")
-        
-        # Skip if OpenWakeWord not initialized or not running
-        if not self._oww_model or not self._running:
-            if self._frame_count <= 5:  # Log first few skips
-                logger.warning(f"SKIP [KeywordInterrupter] oww_model={self._oww_model is not None}, running={self._running}")
-            return
-            return
-        
-        try:
-            # Convert audio bytes to numpy array (int16)
-            audio_int16 = np.frombuffer(frame.audio, dtype=np.int16)
-            
-            # Convert to float32 normalized to [-1.0, 1.0]
-            audio_float32 = audio_int16.astype(np.float32) / 32768.0
-            
-            # Resample if necessary (OpenWakeWord requires 16kHz)
-            if self._input_sample_rate != OWW_SAMPLE_RATE:
-                audio_float32 = self._resample_audio(
-                    audio_float32,
-                    self._input_sample_rate,
-                    OWW_SAMPLE_RATE
-                )
-            
-            # Add to buffer
-            self._audio_buffer = np.concatenate([self._audio_buffer, audio_float32])
-            
-            # Extract complete chunks and queue for background processing
-            while len(self._audio_buffer) >= OWW_CHUNK_SIZE:
-                chunk = self._audio_buffer[:OWW_CHUNK_SIZE]
-                self._audio_buffer = self._audio_buffer[OWW_CHUNK_SIZE:]
-                
-                # Queue for background detection (non-blocking)
+        while self._running:
+            try:
+                # 1. Get raw audio bytes from queue (blocking wait is fine here)
+                #    Timeout allows checking self._running periodically
                 try:
-                    self._audio_queue.put_nowait(chunk)
+                    audio_bytes = self._audio_queue.get(timeout=0.1)
                 except:
-                    # Queue full, drop oldest chunk
-                    if KEYWORD_DEBUG_LOGGING:
-                        logger.debug("QUEUE [KeywordInterrupter] Audio queue full, dropping chunk")
-            
-        except Exception as e:
-            logger.error(f"ERROR [KeywordInterrupter] Audio processing error: {e}")
-    
+                    continue # Empty queue, loop back
+                
+                # 2. HEAVY LIFTING STARTS HERE (Off the main thread)
+                
+                # Convert bytes -> Int16
+                audio_int16 = np.frombuffer(audio_bytes, dtype=np.int16)
+                
+                # Convert -> Float32 normalized to [-1.0, 1.0]
+                audio_float32 = audio_int16.astype(np.float32) / 32768.0
+                
+                # Resample if necessary (OpenWakeWord requires 16kHz)
+                if self._input_sample_rate != OWW_SAMPLE_RATE:
+                    # We can call the helper here because we are in a thread
+                    # (Note: make sure _resample_audio is thread-safe, usually it is)
+                    audio_float32 = self._resample_audio(
+                        audio_float32,
+                        self._input_sample_rate,
+                        OWW_SAMPLE_RATE
+                    )
+                
+                # Add to buffer
+                self._audio_buffer = np.concatenate([self._audio_buffer, audio_float32])
+                
+                # Extract complete chunks and run detection
+                while len(self._audio_buffer) >= OWW_CHUNK_SIZE:
+                    chunk = self._audio_buffer[:OWW_CHUNK_SIZE]
+                    self._audio_buffer = self._audio_buffer[OWW_CHUNK_SIZE:]
+                    
+                    # Run actual model inference
+                    self._run_detection(chunk)
+                
+            except Exception as e:
+                logger.error(f"ERROR [KeywordInterrupter] Detection loop error: {e}")
+                
+        logger.debug("LOOP [KeywordInterrupter] Detection loop ended")
+
     async def _handle_stop_frame(self, frame: StopFrame, direction: FrameDirection) -> None:
         """
         Handle StopFrame to cleanup resources.

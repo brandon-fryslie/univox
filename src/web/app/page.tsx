@@ -338,30 +338,50 @@ function CustomControlBar({ onDisconnect }: { onDisconnect: () => void }) {
   }, [triggerBargeIn, wakeWordEnabled]);
 
   // ---------------------------------------------------------------------------
-  // Toggle Wake Word Detection
-  // ---------------------------------------------------------------------------
-  const toggleWakeWord = useCallback(() => {
-    if (wakeWordEnabled) {
-      // Stop wake word detection
-      console.log("[WakeWord] Stopping...");
-      if (recognitionRef.current) {
-        recognitionRef.current.stop();
-        recognitionRef.current = null;
-      }
-      setWakeWordEnabled(false);
-      setIsListeningForWakeWord(false);
+  // Toggle Wake Word Detection (Frontend + Backend Sync)
+  // ---------------------------------- -----------------------------------------
+const toggleWakeWord = useCallback(async () => {
+    const newState = !wakeWordEnabled;
+    console.log(`[WakeWord] Toggling to: ${newState}`);
+    
+    // 1. Update Frontend State
+    setWakeWordEnabled(newState);
+    
+    // 2. Manage Browser-side Detection (Web Speech API)
+    if (newState) {
+        const recognition = initWakeWordDetection();
+        if (recognition) {
+            recognitionRef.current = recognition;
+            try { recognition.start(); setIsListeningForWakeWord(true); } 
+            catch(e) { console.error(e); }
+        }
     } else {
-      // Start wake word detection
-      console.log("[WakeWord] Starting...");
-      const recognition = initWakeWordDetection();
-      if (recognition) {
-        recognitionRef.current = recognition;
-        recognition.start();
-        setWakeWordEnabled(true);
-        setIsListeningForWakeWord(true);
-      }
+        if (recognitionRef.current) {
+            recognitionRef.current.abort();
+            recognitionRef.current = null;
+        }
+        setIsListeningForWakeWord(false);
     }
-  }, [wakeWordEnabled, initWakeWordDetection]);
+
+    // 3. Signal Backend to Toggle KeywordInterrupter
+    // We use the data channel to tell the Python agent to stop processing keywords
+    if (localParticipant) {
+        try {
+            const payload = JSON.stringify({
+                type: "config_update",
+                feature: "wake_word",
+                enabled: newState
+            });
+            const encoder = new TextEncoder();
+            await room.localParticipant.publishData(encoder.encode(payload), { reliable: true });
+            console.log(`[WakeWord] Sent config update to backend: ${newState}`);
+        } catch (e) {
+            console.error("[WakeWord] Failed to send backend config:", e);
+        }
+    }
+  }, [wakeWordEnabled, initWakeWordDetection, localParticipant, room]);
+
+  // Render remains the same (Keep Mic button, Wake Word button, Barge-in button)
 
 // ---------------------------------------------------------------------------
   // Toggle Microphone (Fixed)
