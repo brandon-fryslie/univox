@@ -28,7 +28,7 @@ import {
   useLocalParticipant,
   useRoomContext,
 } from "@livekit/components-react";
-import { Room } from "livekit-client";
+import { Room, LocalTrackPublication } from "livekit-client";
 import "@livekit/components-styles";
 
 // =============================================================================
@@ -43,7 +43,7 @@ const AUDIO_CODECS = [
 
 // Wake word configuration
 const WAKE_WORDS = ["stop", "wait", "hold on", "hey univox"] as const;
-const WAKE_WORD_ENABLED_DEFAULT = true;
+const WAKE_WORD_ENABLED_DEFAULT = false; // Disabled by default - user must explicitly enable
 
 // =============================================================================
 // Main Component
@@ -125,7 +125,7 @@ export default function Home() {
   return (
     <main className="h-screen bg-black text-white flex flex-col font-sans">
       <LiveKitRoom
-        audio={true}
+        audio={false}
         token={token}
         serverUrl="ws://192.168.1.245:7880"
         onDisconnected={() => setToken("")}
@@ -309,18 +309,10 @@ function CustomControlBar({ onDisconnect }: { onDisconnect: () => void }) {
     };
 
     recognition.onerror = (event: any) => {
-      console.error("[WakeWord] Recognition error:", event.error);
-      // Restart if not manually stopped
-      if (wakeWordEnabled && event.error !== "aborted") {
-        setTimeout(() => {
-          if (recognitionRef.current && wakeWordEnabled) {
-            try {
-              recognitionRef.current.start();
-            } catch (e) {
-              console.warn("[WakeWord] Failed to restart:", e);
-            }
-          }
-        }, 1000);
+      if (event.error === "no-speech") {
+        console.log("[WakeWord] No speech detected.");
+      } else {
+        console.error("[WakeWord] Recognition error:", event.error);
       }
     };
 
@@ -371,8 +363,8 @@ function CustomControlBar({ onDisconnect }: { onDisconnect: () => void }) {
     }
   }, [wakeWordEnabled, initWakeWordDetection]);
 
-  // ---------------------------------------------------------------------------
-  // Toggle Microphone
+// ---------------------------------------------------------------------------
+  // Toggle Microphone (Fixed)
   // ---------------------------------------------------------------------------
   const toggleMic = async () => {
     // Check for browser permissions (specifically for mobile)
@@ -380,7 +372,77 @@ function CustomControlBar({ onDisconnect }: { onDisconnect: () => void }) {
       alert("Microphone API not found. Please use HTTPS or enable Chrome insecure flags.");
       return;
     }
-    await localParticipant.setMicrophoneEnabled(!isMicrophoneEnabled);
+    
+    const newMicState = !isMicrophoneEnabled;
+    console.log(`[Mic] Toggling microphone: ${newMicState ? 'ENABLE' : 'DISABLE'}`);
+    
+    // --- TEARDOWN SEQUENCE (If muting) ---
+    if (!newMicState) {
+      // 1. Stop Wake Word Detection immediately
+      if (recognitionRef.current) {
+        console.log(`[Mic] Aborting wake word detection`);
+        recognitionRef.current.abort(); // Use abort() for immediate stop
+        recognitionRef.current = null;
+        setIsListeningForWakeWord(false);
+      }
+      
+      // 2. Manually capture and kill all audio tracks *before* SDK state change
+      const tracksToKill: LocalTrackPublication[] = [];
+      
+      // Collect audio tracks
+      localParticipant.trackPublications.forEach((pub) => {
+        if (pub.kind === 'audio') {
+          tracksToKill.push(pub);
+        }
+      });
+      
+      console.log(`[Mic] Found ${tracksToKill.length} active audio tracks to kill`);
+      
+      for (const pub of tracksToKill) {
+        // We can only unpublish if we have the actual track object
+        if (pub.track) {
+            try {
+                // FIX: Pass the track object (pub.track), not the string (pub.trackSid)
+                await localParticipant.unpublishTrack(pub.track);
+                console.log(`[Mic] Unpublished track: ${pub.trackSid}`);
+            } catch (e) {
+                console.warn(`[Mic] Failed to unpublish ${pub.trackSid}`, e);
+            }
+
+            // Hard Stop the MediaStreamTrack (Browser layer)
+            if (pub.track.mediaStreamTrack) {
+                pub.track.mediaStreamTrack.stop();
+                console.log(`[Mic] Hard stopped MediaStreamTrack for ${pub.trackSid}`);
+            }
+        }
+      }
+    }
+    
+    // --- STATE UPDATE ---
+    try {
+        // 3. Update LiveKit SDK State
+        await localParticipant.setMicrophoneEnabled(newMicState);
+    } catch (e) {
+        console.error("[Mic] Error updating participant state:", e);
+    }
+    
+    // --- STARTUP SEQUENCE (If unmuting) ---
+    if (newMicState) {
+      // 4. Restart Wake Word if needed
+      if (wakeWordEnabled && !isListeningForWakeWord) {
+        console.log(`[Mic] Restarting wake word detection (mic on)`);
+        const recognition = initWakeWordDetection();
+        if (recognition) {
+          recognitionRef.current = recognition;
+          try {
+            recognition.start();
+            setIsListeningForWakeWord(true);
+          } catch (e) {
+            console.warn("[Mic] Failed to restart wake word detection:", e);
+          }
+        }
+      }
+    }
   };
 
   // ---------------------------------------------------------------------------

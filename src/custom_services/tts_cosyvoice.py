@@ -606,7 +606,7 @@ class CosyVoiceTTSService(TTSService):
     # -------------------------------------------------------------------------
     # Core TTS Implementation (Abstract Method)
     # -------------------------------------------------------------------------
-    async def run_tts(self, text: str) -> AsyncGenerator[Frame, None]:  # type: ignore[override]
+    async def run_tts(self, text: str, *args, **kwargs) -> AsyncGenerator[Frame, None]:  # type: ignore[override]
         """
         Run text-to-speech synthesis on the provided text.
         
