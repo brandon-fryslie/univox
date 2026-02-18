@@ -1,36 +1,92 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Univox PWA
+
+A Progressive Web App built with Next.js 14, Tailwind CSS, and the "Calm Tech" design system.
+
+## Features
+
+### PWA Configuration
+- **Manifest**: Configured for standalone display (hides browser UI)
+- **Viewport**: Prevents zooming (`maximum-scale=1, user-scalable=0`)
+- **Pull-to-Refresh**: Disabled via CSS (`overscroll-behavior-y: none`)
+- **Theme**: Sage green (#6A8D73) theme color for mobile browsers
+
+### Calm Tech Design System
+- **Palette**: Sage greens, sand beiges, and slate grays
+- **Typography**: Inter font family, 16px base (prevents iOS zoom)
+- **Touch Targets**: All interactive elements are 44x44px minimum
+- **Interactions**: `:active` states with scale feedback instead of hover
+
+### Responsive Navigation
+- **Desktop (>768px)**: Fixed vertical sidebar
+  - Logo at top
+  - Navigation links in middle
+  - Profile section at bottom
+- **Mobile (<768px)**: Fixed bottom tab bar
+  - Home, Chat, Profile tabs with Lucide icons
+
+## Project Structure
+
+```
+src/web/
+├── app/                    # Next.js App Router
+│   ├── layout.tsx         # Root layout with viewport config
+│   ├── page.tsx           # Home page
+│   ├── globals.css        # Calm Tech design system
+│   ├── chat/
+│   │   └── page.tsx       # Chat page
+│   └── profile/
+│       └── page.tsx       # Profile page
+├── components/
+│   └── Navigation.tsx     # Responsive navigation component
+├── public/
+│   └── manifest.json      # PWA manifest
+├── package.json
+├── tailwind.config.ts     # Tailwind with custom colors
+├── next.config.js         # Next.js config with export
+└── tsconfig.json
+```
 
 ## Getting Started
 
-First, run the development server:
+1. Install dependencies:
+   ```bash
+   npm install
+   ```
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+2. Run development server:
+   ```bash
+   npm run dev
+   ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+3. Build for production:
+   ```bash
+   npm run build
+   ```
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Customization
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+### Colors
+Edit `tailwind.config.ts` to customize the Calm Tech palette:
+- `sage`: Green tones
+- `sand`: Beige tones
+- `slate`: Gray tones
 
-## Learn More
+### Navigation
+Edit `components/Navigation.tsx` to:
+- Add/remove navigation items
+- Change icons (from Lucide React)
+- Adjust responsive breakpoints
 
-To learn more about Next.js, take a look at the following resources:
+## PWA Icons
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Add the following icon files to `public/`:
+- `icon-192x192.png`
+- `icon-512x512.png`
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+These are referenced in `manifest.json` for the PWA install prompt.
 
-## Deploy on Vercel
+## Browser Support
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- Chrome/Edge (recommended for PWA features)
+- Safari (iOS 11.3+ for PWA support)
+- Firefox

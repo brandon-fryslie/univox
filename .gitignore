@@ -248,6 +248,165 @@ __marimo__/
 client/node_modules/
 client/.next/
 client/out/
+
+# =============================================================================
+# 🌐 NEXT.JS 14 WEB APP (src/web/)
+# =============================================================================
+# Dependencies
+src/web/node_modules/
+src/web/.pnp
+src/web/.pnp.js
+src/web/.yarn/install-state.gz
+
+# Build outputs
+src/web/.next/
+src/web/out/
+src/web/dist/
+src/web/build/
+
+# Production
+src/web/*.pem
+
+# Debug
+src/web/npm-debug.log*
+src/web/yarn-debug.log*
+src/web/yarn-error.log*
+src/web/.pnpm-debug.log*
+
+# Environment files (local only - .env is tracked for Docker deployment)
+src/web/.env.local
+src/web/.env.development.local
+src/web/.env.test.local
+src/web/.env.production.local
+
+# Vercel
+src/web/.vercel
+
+# TypeScript
+src/web/*.tsbuildinfo
+src/web/next-env.d.ts
+
+# =============================================================================
+# 🐳 DOCKER & INFRASTRUCTURE
+# =============================================================================
+# Docker volumes (runtime data)
+docker-volumes/
+*.volume
+
+# Terraform
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*.backup
+terraform/*.tfstate.backup
+terraform/*.tfvars
+terraform/.terraform.lock.hcl
+
+# Kubernetes secrets
+k8s/*-secret*.yaml
+k8s/*-secrets*.yaml
+!k8s/*-secret*.yaml.example
+
+# =============================================================================
+# 📊 LOGS & DATA (Docker Runtime)
+# =============================================================================
+# Service logs (mounted volumes)
+logs/
+logs-*/
+*.log.*
+
+# Redis persistence
+redis_data/
+*.rdb
+*.aof
+
+# PostgreSQL data
+postgres_data/
+*.pid
+
+# LiveKit logs
+livekit_logs/
+
+# Agent/API logs
+agent_logs/
+api_logs/
+stt_logs/
+tts_logs/
+tts_f5_logs/
+tts_chat_logs/
+tester_logs/
+fluentd_logs/
+
+# =============================================================================
+# 🔐 SECURITY & SECRETS
+# =============================================================================
+# Certificates
+*.crt
+*.key
+*.pem
+!src/web/public/*.pem
+!src/web/*.pem
+certs/
+secrets/
+
+# JWT tokens
+*.jwt
+
+# SSH keys
+.ssh/
+*.pub
+!*.pub.example
+
+# =============================================================================
+# 🧪 MODELS & DATASETS
+# =============================================================================
+# AI Models (large files)
+wakeword_models/*.onnx
+!wakeword_models/.gitkeep
+models/
+*.onnx
+*.plan
+*.engine
+
+# Datasets
+datasets/*.parquet
+datasets/*.csv
+datasets/*.jsonl
+datasets/audio/
+datasets/processed/
+
+# Cache
+.cache/
+model_cache/
+download_cache/
+
+# =============================================================================
+# 📝 PROJECT SPECIFIC
+# =============================================================================
+# Speaking lock files
+src/custom_services/*.lock
+src/custom_services/speaking.lock
+
+# Backup files
+*.backup
+*.bak
+*.old
+*~
+
+# Temporary files
+tmp/
+temp/
+.tmp/
+.temp/  
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
 client/dist/
 client/.vite/
 client/.turbo/

@@ -1,26 +1,313 @@
-@import "tailwindcss";
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Import Inter font */
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+
+/* ==========================================================================
+   Calm Tech Design System
+   ========================================================================== */
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  /* Sage Green Palette */
+  --sage-50: #F5F8F5;
+  --sage-100: #E3EBE3;
+  --sage-200: #C5D6C5;
+  --sage-300: #9EBA9E;
+  --sage-400: #7A9A7A;
+  --sage-500: #6A8D73;
+  --sage-600: #4A6B52;
+  --sage-700: #3A5440;
+  --sage-800: #2F4334;
+  --sage-900: #28372C;
+
+  /* Sand Beige Palette */
+  --sand-50: #FAFAF7;
+  --sand-100: #F5F5F0;
+  --sand-200: #E8E8E0;
+  --sand-300: #D4D4C8;
+  --sand-400: #B8B8A8;
+  --sand-500: #9A9A88;
+  --sand-600: #7A7A6A;
+  --sand-700: #5C5C50;
+  --sand-800: #4A4A40;
+  --sand-900: #3D3D35;
+
+  /* Slate Text Palette */
+  --slate-50: #F8FAFC;
+  --slate-100: #F1F5F9;
+  --slate-200: #E2E8F0;
+  --slate-300: #CBD5E1;
+  --slate-400: #94A3B8;
+  --slate-500: #64748B;
+  --slate-600: #475569;
+  --slate-700: #334155;
+  --slate-800: #1E293B;
+  --slate-900: #0F172A;
+
+  /* Base font size - prevents iOS input zoom */
+  font-size: 16px;
 }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+/* ==========================================================================
+   Base Styles
+   ========================================================================== */
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+html {
+  height: 100%;
+  /* Prevent pull-to-refresh and overscroll effects */
+  overscroll-behavior: none;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  background-color: var(--sand-100);
+  color: var(--slate-800);
+  min-height: 100vh;
+  line-height: 1.5;
+  /* Prevent pull-to-refresh on mobile */
+  overscroll-behavior-y: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* ==========================================================================
+   App Layout Structure
+   ========================================================================== */
+
+.app-container {
+  display: flex;
+  min-height: 100vh;
+}
+
+.main-content {
+  flex: 1;
+  margin-left: 0;
+  padding-bottom: 80px; /* Space for mobile bottom nav */
+  overflow-y: auto;
+  height: 100vh;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Desktop: Add margin for sidebar */
+@media (min-width: 768px) {
+  .main-content {
+    margin-left: 240px;
+    padding-bottom: 0;
+  }
+}
+
+/* ==========================================================================
+   Touch Targets (Mobile Accessibility)
+   All interactive elements must be at least 44x44px
+   ========================================================================== */
+
+button,
+a,
+[role="button"],
+input,
+textarea,
+select {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+/* Smaller tap targets allowed for inline elements */
+a.inline-link {
+  min-height: auto;
+  min-width: auto;
+  padding: 4px 0;
+}
+
+/* ==========================================================================
+   Interaction States (Mobile-first)
+   Use :active instead of :hover for mobile feedback
+   ========================================================================== */
+
+/* Base interactive styles */
+button,
+[role="button"] {
+  cursor: pointer;
+  transition: transform 0.1s ease, background-color 0.2s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Mobile feedback - scale down on press */
+button:active,
+[role="button"]:active,
+a:active {
+  transform: scale(0.98);
+}
+
+/* Desktop hover states (optional enhancement) */
+@media (hover: hover) {
+  button:hover,
+  [role="button"]:hover {
+    opacity: 0.9;
+  }
+}
+
+/* Remove hover effects on touch devices */
+@media (hover: none) {
+  button:hover,
+  [role="button"]:hover {
+    opacity: 1;
+  }
+}
+
+/* ==========================================================================
+   Calm Tech Component Styles
+   ========================================================================== */
+
+/* Cards */
+.card {
+  background: white;
+  border-radius: 16px;
+  padding: 20px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+  border: 1px solid var(--sand-200);
+}
+
+/* Buttons */
+.btn-primary {
+  background-color: var(--sage-500);
+  color: white;
+  border: none;
+  border-radius: 12px;
+  padding: 12px 24px;
+  font-weight: 600;
+  font-size: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.btn-primary:active {
+  background-color: var(--sage-600);
+}
+
+.btn-secondary {
+  background-color: var(--sand-200);
+  color: var(--slate-700);
+  border: none;
+  border-radius: 12px;
+  padding: 12px 24px;
+  font-weight: 600;
+  font-size: 16px;
+}
+
+.btn-secondary:active {
+  background-color: var(--sand-300);
+}
+
+/* Inputs */
+.input-field {
+  background: white;
+  border: 1px solid var(--sand-300);
+  border-radius: 12px;
+  padding: 14px 16px;
+  font-size: 16px; /* Prevents iOS zoom */
+  color: var(--slate-800);
+  width: 100%;
+  transition: border-color 0.2s ease;
+}
+
+.input-field:focus {
+  outline: none;
+  border-color: var(--sage-400);
+}
+
+/* Typography */
+.heading-xl {
+  font-size: 2rem;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--slate-900);
+}
+
+.heading-lg {
+  font-size: 1.5rem;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--slate-900);
+}
+
+.heading-md {
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--slate-800);
+}
+
+.body-text {
+  font-size: 1rem;
+  line-height: 1.6;
+  color: var(--slate-600);
+}
+
+.caption {
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: var(--slate-500);
+}
+
+/* ==========================================================================
+   Utility Classes
+   ========================================================================== */
+
+.safe-area-top {
+  padding-top: env(safe-area-inset-top);
+}
+
+.safe-area-bottom {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* ==========================================================================
+   Animation Utilities
+   ========================================================================== */
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes slideUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-in {
+  animation: fadeIn 0.3s ease-out;
+}
+
+.animate-slide-up {
+  animation: slideUp 0.3s ease-out;
 }
