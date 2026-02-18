@@ -1,7 +1,11 @@
 import Link from "next/link";
-import { Rocket, Sparkles, Brain, Atom, Microscope } from "lucide-react";
+import { Rocket, Sparkles, HelpCircle, Target, Calendar } from "lucide-react";
+import { defaultQuizzes } from "@/lib/quiz-data";
 
 export default function HomePage() {
+  // Get quizzes from environment or use defaults
+  const quizzes = defaultQuizzes;
+
   return (
     <div className="min-h-full">
       {/* Hero Section */}
@@ -11,115 +15,109 @@ export default function HomePage() {
           Ready for a<br />Science Adventure?
         </h1>
         <p className="hero-subtitle">
-          Explore amazing science topics, ask curious questions, and discover 
+          Test your knowledge with fun science quizzes and discover 
           the wonders of our world! 🌟
         </p>
         
         {/* Big Start Button */}
         <Link
-          href="/chat"
+          href={quizzes.length > 0 ? `/quiz/${quizzes[0].id}` : "/chat"}
           className="btn-chunky btn-primary text-xl inline-flex items-center gap-3"
         >
           <Rocket className="w-7 h-7" />
-          Start Exploring!
+          Start Quiz!
         </Link>
       </section>
 
-      {/* Question Card Container - Where questions will appear */}
+      {/* Quiz Boxes Container */}
       <div className="question-card-container">
         <div className="text-center mb-6">
           <div className="inline-flex items-center gap-2 bg-blueberry-100 text-blueberry-700 px-4 py-2 rounded-full font-bold mb-4">
-            <Sparkles className="w-5 h-5" />
-            <span>Sample Question</span>
+            <Target className="w-5 h-5" />
+            <span>Choose a Quiz</span>
           </div>
           <h2 className="font-fredoka text-2xl md:text-3xl font-bold text-softgray-800">
-            What would you like to learn today?
+            Pick a Quiz to Test Your Knowledge!
           </h2>
         </div>
 
         <p className="text-center text-softgray-600 text-lg mb-8 font-inter">
-          Click the buttons below or type your own question to start your science adventure!
+          Select one of the quizzes below and see how much you know about science!
         </p>
 
-        {/* Sample Question Buttons */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <Link
-            href="/chat"
-            className="flex items-center gap-4 p-5 bg-gradient-to-r from-sunshine-100 to-sunshine-200 
-                       rounded-2xl border-3 border-sunshine-300 shadow-chunky-sm
-                       hover:shadow-chunky hover:-translate-y-1 transition-all active:scale-[0.98]"
-          >
-            <div className="w-14 h-14 bg-sunshine-400 rounded-xl flex items-center justify-center text-2xl">
-              ☀️
-            </div>
-            <div className="text-left">
-              <p className="font-fredoka font-bold text-softgray-800 text-lg">
-                Why is the sky blue?
-              </p>
-              <p className="text-softgray-600 text-sm">Learn about light & atmosphere</p>
-            </div>
-          </Link>
+        {/* Quiz Boxes - Dynamic from .env */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 max-w-3xl mx-auto">
+          {quizzes.map((quiz, index) => {
+            // Alternate colors for quiz boxes
+            const colorSchemes = [
+              {
+                bg: "from-sunshine-100 to-sunshine-200",
+                border: "border-sunshine-300",
+                iconBg: "bg-sunshine-400",
+                icon: "🧪",
+              },
+              {
+                bg: "from-lime-100 to-lime-200",
+                border: "border-lime-300",
+                iconBg: "bg-lime-400",
+                icon: "🚀",
+              },
+              {
+                bg: "from-tangerine-100 to-tangerine-200",
+                border: "border-tangerine-300",
+                iconBg: "bg-tangerine-400",
+                icon: "🔬",
+              },
+              {
+                bg: "from-blueberry-100 to-blueberry-200",
+                border: "border-blueberry-300",
+                iconBg: "bg-blueberry-400",
+                icon: "🌟",
+              },
+            ];
+            const scheme = colorSchemes[index % colorSchemes.length];
 
-          <Link
-            href="/chat"
-            className="flex items-center gap-4 p-5 bg-gradient-to-r from-lime-100 to-lime-200 
-                       rounded-2xl border-3 border-lime-300 shadow-chunky-sm
-                       hover:shadow-chunky hover:-translate-y-1 transition-all active:scale-[0.98]"
-          >
-            <div className="w-14 h-14 bg-lime-400 rounded-xl flex items-center justify-center text-2xl">
-              🌱
-            </div>
-            <div className="text-left">
-              <p className="font-fredoka font-bold text-softgray-800 text-lg">
-                How do plants grow?
-              </p>
-              <p className="text-softgray-600 text-sm">Discover photosynthesis</p>
-            </div>
-          </Link>
-
-          <Link
-            href="/chat"
-            className="flex items-center gap-4 p-5 bg-gradient-to-r from-tangerine-100 to-tangerine-200 
-                       rounded-2xl border-3 border-tangerine-300 shadow-chunky-sm
-                       hover:shadow-chunky hover:-translate-y-1 transition-all active:scale-[0.98]"
-          >
-            <div className="w-14 h-14 bg-tangerine-400 rounded-xl flex items-center justify-center text-2xl">
-              🦁
-            </div>
-            <div className="text-left">
-              <p className="font-fredoka font-bold text-softgray-800 text-lg">
-                Why do animals sleep?
-              </p>
-              <p className="text-softgray-600 text-sm">Explore animal biology</p>
-            </div>
-          </Link>
-
-          <Link
-            href="/chat"
-            className="flex items-center gap-4 p-5 bg-gradient-to-r from-blueberry-100 to-blueberry-200 
-                       rounded-2xl border-3 border-blueberry-300 shadow-chunky-sm
-                       hover:shadow-chunky hover:-translate-y-1 transition-all active:scale-[0.98]"
-          >
-            <div className="w-14 h-14 bg-blueberry-400 rounded-xl flex items-center justify-center text-2xl">
-              🌊
-            </div>
-            <div className="text-left">
-              <p className="font-fredoka font-bold text-softgray-800 text-lg">
-                Where does rain come from?
-              </p>
-              <p className="text-softgray-600 text-sm">Understand the water cycle</p>
-            </div>
-          </Link>
+            return (
+              <Link
+                key={quiz.id}
+                href={`/quiz/${quiz.id}`}
+                className={`flex flex-col items-center text-center p-6 bg-gradient-to-r ${scheme.bg}
+                           rounded-3xl border-4 ${scheme.border} shadow-chunky
+                           hover:shadow-chunky-lg hover:-translate-y-2 transition-all active:scale-[0.98]`}
+              >
+                <div className={`w-20 h-20 ${scheme.iconBg} rounded-2xl flex items-center justify-center text-4xl mb-4`}>
+                  {scheme.icon}
+                </div>
+                <h3 className="font-fredoka font-bold text-xl text-softgray-800 mb-2">
+                  {quiz.name}
+                </h3>
+                <p className="text-softgray-600 text-sm mb-4">
+                  {quiz.content}
+                </p>
+                <div className="inline-flex items-center gap-2 bg-white/80 px-4 py-2 rounded-full font-bold text-softgray-700 text-sm">
+                  <HelpCircle className="w-4 h-4" />
+                  <span>{quiz.questions.length} Questions</span>
+                </div>
+              </Link>
+            );
+          })}
         </div>
 
-        {/* Ask Your Own Question Button */}
-        <div className="mt-8 text-center">
+        {/* Additional Options */}
+        <div className="mt-8 flex flex-wrap justify-center gap-4">
           <Link
             href="/chat"
             className="btn-chunky btn-tangerine inline-flex items-center gap-3"
           >
-            <Brain className="w-6 h-6" />
-            Ask Your Own Question!
+            <Sparkles className="w-6 h-6" />
+            Ask AI Instead!
+          </Link>
+          <Link
+            href="/appointment"
+            className="btn-chunky btn-lime inline-flex items-center gap-3"
+          >
+            <Calendar className="w-6 h-6" />
+            Book a Session
           </Link>
         </div>
       </div>
@@ -128,37 +126,37 @@ export default function HomePage() {
       <section className="mt-12 grid grid-cols-1 md:grid-cols-3 gap-6 max-w-4xl mx-auto">
         <div className="bg-white rounded-3xl p-6 border-4 border-lime-400 shadow-chunky text-center">
           <div className="w-16 h-16 bg-lime-100 rounded-2xl flex items-center justify-center mx-auto mb-4 text-3xl">
-            <Atom className="w-8 h-8 text-lime-600" />
+            🎯
           </div>
           <h3 className="font-fredoka font-bold text-xl text-softgray-800 mb-2">
-            Fun Science Facts
+            Fun Quizzes
           </h3>
           <p className="text-softgray-600">
-            Learn amazing facts about the world around you!
+            Test your knowledge with interactive science quizzes!
           </p>
         </div>
 
         <div className="bg-white rounded-3xl p-6 border-4 border-tangerine-400 shadow-chunky text-center">
           <div className="w-16 h-16 bg-tangerine-100 rounded-2xl flex items-center justify-center mx-auto mb-4 text-3xl">
-            <Microscope className="w-8 h-8 text-tangerine-600" />
+            🤖
           </div>
           <h3 className="font-fredoka font-bold text-xl text-softgray-800 mb-2">
             Ask Anything
           </h3>
           <p className="text-softgray-600">
-            Curious about something? Just ask and explore!
+            Curious about something? Chat with our AI science helper!
           </p>
         </div>
 
         <div className="bg-white rounded-3xl p-6 border-4 border-blueberry-400 shadow-chunky text-center">
           <div className="w-16 h-16 bg-blueberry-100 rounded-2xl flex items-center justify-center mx-auto mb-4 text-3xl">
-            <Sparkles className="w-8 h-8 text-blueberry-600" />
+            📅
           </div>
           <h3 className="font-fredoka font-bold text-xl text-softgray-800 mb-2">
-            Interactive Learning
+            Book a Session
           </h3>
           <p className="text-softgray-600">
-            Engage with interactive lessons and experiments!
+            Schedule a one-on-one learning session with an expert!
           </p>
         </div>
       </section>
@@ -171,15 +169,17 @@ export default function HomePage() {
             Ready to Start Your Adventure?
           </h2>
           <p className="text-softgray-700 mb-6 max-w-md mx-auto">
-            Join thousands of curious explorers learning about science every day!
+            Take a quiz, ask questions, or book a session with a science expert!
           </p>
-          <Link
-            href="/chat"
-            className="btn-chunky btn-lime inline-flex items-center gap-3"
-          >
-            <Rocket className="w-6 h-6" />
-            Let's Go!
-          </Link>
+          <div className="flex flex-wrap justify-center gap-4">
+            <Link
+              href={quizzes.length > 0 ? `/quiz/${quizzes[0].id}` : "/chat"}
+              className="btn-chunky btn-primary inline-flex items-center gap-3"
+            >
+              <Rocket className="w-6 h-6" />
+              Start Quiz!
+            </Link>
+          </div>
         </div>
       </section>
     </div>
