@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Rocket, HelpCircle, Target, Calendar } from "lucide-react";
+import { HelpCircle, Target, Calendar } from "lucide-react";
 import { defaultQuizzes } from "@/lib/quiz-data";
 import LabPartner from "@/components/LabPartner";
 
@@ -20,14 +20,7 @@ export default function HomePage() {
           the wonders of our world! 🌟
         </p>
         
-        {/* Big Start Button */}
-        <Link
-          href={quizzes.length > 0 ? `/quiz/${quizzes[0].id}` : "/chat"}
-          className="btn-chunky btn-primary text-xl inline-flex items-center gap-3"
-        >
-          <Rocket className="w-7 h-7" />
-          Start Quiz!
-        </Link>
+
       </section>
 
       {/* Quiz Boxes Container */}
@@ -104,34 +97,22 @@ export default function HomePage() {
           })}
         </div>
 
-        {/* Additional Options - Simplified */}
-        <div className="mt-8 flex flex-wrap justify-center gap-4">
-          <Link
-            href="/appointment"
-            className="btn-chunky btn-lime inline-flex items-center gap-3"
-          >
-            <Calendar className="w-6 h-6" />
-            Book a Session
-          </Link>
-        </div>
       </div>
 
 
 
-      {/* Bottom CTA - Simplified */}
+      {/* Bottom CTA - Book a Session Button */}
       <section className="mt-12 mb-8 text-center">
-        <div className="inline-block bg-gradient-to-r from-sunshine-200 via-tangerine-200 to-lime-200
-                        rounded-3xl p-8 border-4 border-white shadow-chunky">
-          <h2 className="font-fredoka text-2xl md:text-3xl font-bold text-softgray-800 mb-4">
-            Need Help?
-          </h2>
-          <p className="text-softgray-700 mb-2 max-w-md mx-auto">
-            Chat with your Lab Partner Bot anytime for help with science questions!
-          </p>
-          <p className="text-softgray-500 text-sm">
-            Click the robot in the corner to get started 🤖
-          </p>
-        </div>
+        <Link
+          href="/appointment"
+          className="inline-flex items-center gap-3 px-8 py-4 bg-blueberry-500 hover:bg-blueberry-600 active:bg-blueberry-700 text-white font-fredoka font-bold text-xl rounded-2xl border-4 border-blueberry-600 shadow-chunky hover:shadow-chunky-hover active:shadow-none active:translate-y-1 transition-all"
+        >
+          <Calendar className="w-6 h-6" />
+          Book a Session
+        </Link>
+        <p className="text-softgray-500 text-sm mt-4">
+          Schedule time with a science expert
+        </p>
       </section>
 
       {/* Lab Partner AI Companion */}

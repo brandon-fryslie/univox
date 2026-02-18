@@ -122,30 +122,26 @@ export default function CallPage() {
     setErrorMessage("");
 
     try {
-      // For this demo, we'll use a token fetched from an API
-      // In production, you should implement proper token generation
-      const response = await fetch("/api/token", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ room: roomName, identity: `user-${Date.now()}` }),
-      });
+      // Fetch token from backend API using the legacy endpoint pattern
+      // This matches the backup implementation: GET /token?room=&username=&codec=
+      const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080';
+      const identity = `user-${Date.now()}`;
+      const codec = 'opus';
+      
+      const response = await fetch(
+        `${apiUrl}/token?room=${encodeURIComponent(roomName)}&username=${encodeURIComponent(identity)}&codec=${encodeURIComponent(codec)}`,
+        {
+          method: "GET",
+          headers: { "Accept": "application/json" },
+        }
+      );
 
       if (!response.ok) {
-        // Fallback: use a demo token for testing
-        // In production, this should be generated server-side
-        console.warn("Token API not available, using demo connection");
-        setServerUrl("wss://demo.livekit.cloud");
-        // Demo token (this is a public demo token, replace in production)
-        setToken("");
-        setStatus("error");
-        setErrorMessage("LiveKit token API not configured. Please set up token generation.");
-        setIsConnecting(false);
-        return;
+        throw new Error(`Token API error: ${response.status} ${response.statusText}`);
       }
 
       const data = await response.json();
       setToken(data.token);
-      setServerUrl(data.url || serverUrl);
       setStatus("connected");
 
       // Start listening for wake words after connection
@@ -153,11 +149,11 @@ export default function CallPage() {
     } catch (error) {
       console.error("Connection error:", error);
       setStatus("error");
-      setErrorMessage("Failed to connect. Please check your LiveKit server configuration.");
+      setErrorMessage("Failed to connect. Please check your LiveKit server configuration and ensure the API is running.");
     } finally {
       setIsConnecting(false);
     }
-  }, [roomName, serverUrl, startListening]);
+  }, [roomName, startListening]);
 
   // Disconnect from LiveKit room
   const disconnect = useCallback(() => {
@@ -218,7 +214,7 @@ export default function CallPage() {
             {/* LiveKit Room */}
             <div className="flex-1 bg-slate-900 rounded-lg m-4 overflow-hidden">
               <LiveKitRoom
-                serverUrl={serverUrl}
+                serverUrl={process.env.NEXT_PUBLIC_LIVEKIT_URL || "ws://localhost:7880"}
                 token={token}
                 connect={true}
                 audio={micEnabled}

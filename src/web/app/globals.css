@@ -1,9 +1,9 @@
+/* Fonts are loaded via next/font/google in layout.tsx (CSS variables: --font-nunito, --font-fredoka, --font-inter) */
+/* Removing @import to prevent duplicate font loading and preload warnings */
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
-
-/* Import fun fonts */
-@import url('https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&family=Nunito:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap');
 
 /* Animations */
 @keyframes fadeIn {
