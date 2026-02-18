@@ -1,20 +1,13 @@
 "use client";
 
 /**
- * Univox Web Client
- * ==================
- *
- * A real-time voice chat interface with:
- * - LiveKit WebRTC audio streaming
- * - Standard barge-in functionality (button-based interruption)
- * - Wake word detection (browser-based, triggers barge-in)
- * - Codec selection (Opus/PCM)
- *
- * Barge-In Architecture:
- * - Standard Barge-In: User clicks button → sends data message to agent → agent interrupts TTS
- * - Wake Word Barge-In: Browser detects wake word → triggers standard barge-in → agent interrupts TTS
- *
- * The wake word functionality depends on the standard barge-in function.
+ * Univox Web Client - Wake-to-Talk Edition
+ * ========================================
+ * * Architecture:
+ * 1. STANDBY: Mic is muted (Gate Closed). Browser listens locally for wake words.
+ * 2. WAKE: User says "Hey Univox" -> Browser un-mutes Mic (Gate Open).
+ * 3. STREAM: Audio flows to Agent.
+ * 4. COOLDOWN: If silence for 10s, Mic re-mutes (Gate Closed).
  */
 
 /// <reference path="../types/speech.d.ts" />
@@ -35,15 +28,18 @@ import "@livekit/components-styles";
 // Configuration
 // =============================================================================
 
-// Available audio codecs for TTS
+// Words that TRIGGER the microphone to open
+const WAKE_WORDS = ["start", "hi dude", "hey dude", "hello dude", "wake up", 
+  "hi genie", "genie", "hey genie", "hello genie"] as const;
+
+// How long (in ms) to keep the connection open after the last detected speech
+const MIC_OPEN_DURATION = 10000; 
+
+// Available audio codecs for TTS/STT
 const AUDIO_CODECS = [
   { value: "opus", label: "Opus (Compressed)", description: "Lower bandwidth, good quality" },
   { value: "pcm", label: "PCM (Uncompressed)", description: "Higher bandwidth, best quality" },
 ] as const;
-
-// Wake word configuration
-const WAKE_WORDS = ["stop", "wait", "hold on", "hey univox"] as const;
-const WAKE_WORD_ENABLED_DEFAULT = false; // Disabled by default - user must explicitly enable
 
 // =============================================================================
 // Main Component
@@ -63,8 +59,9 @@ export default function Home() {
     setIsLoading(true);
     try {
       const username = `user-${Math.floor(Math.random() * 1000)}`;
-      // Change '192.168.1.245' to match your 'hostname -I' result
-      const hostIp = "192.168.1.245";
+      // ⚠️ CHANGE THIS IP to your specific backend IP
+      const hostIp = "192.168.1.245"; 
+      
       const resp = await fetch(
         `http://${hostIp}:8080/token?room=univox-room&username=${username}&codec=${selectedCodec}`
       );
@@ -125,14 +122,15 @@ export default function Home() {
   return (
     <main className="h-screen bg-black text-white flex flex-col font-sans">
       <LiveKitRoom
-        audio={false}
+        audio={false} // We handle audio manually in CustomControlBar
+        video={false}
         token={token}
-        serverUrl="ws://192.168.1.245:7880"
+        serverUrl="ws://192.168.1.245:7880" // ⚠️ Check this IP matches your LiveKit server
         onDisconnected={() => setToken("")}
         className="h-full flex flex-col"
       >
         <div className="flex-1 flex flex-col items-center justify-center relative p-8">
-          {/* Room content with barge-in and wake word support */}
+          {/* Room content visualization */}
           <RoomContent />
 
           {/* This component renders the audio tracks */}
@@ -149,7 +147,7 @@ export default function Home() {
 }
 
 // =============================================================================
-// Room Content Component
+// Room Content Component (Visualizer)
 // =============================================================================
 
 function RoomContent() {
@@ -190,7 +188,7 @@ function RoomContent() {
 }
 
 // =============================================================================
-// Custom Control Bar with Barge-In and Wake Word
+// Custom Control Bar (Click-to-Toggle Mic)
 // =============================================================================
 
 function CustomControlBar({ onDisconnect }: { onDisconnect: () => void }) {
@@ -200,379 +198,231 @@ function CustomControlBar({ onDisconnect }: { onDisconnect: () => void }) {
   // ---------------------------------------------------------------------------
   // State
   // ---------------------------------------------------------------------------
-  const [wakeWordEnabled, setWakeWordEnabled] = useState(WAKE_WORD_ENABLED_DEFAULT);
-  const [isListeningForWakeWord, setIsListeningForWakeWord] = useState(false);
-  const [lastWakeWordDetected, setLastWakeWordDetected] = useState<string | null>(null);
+  const [isSystemArmed, setIsSystemArmed] = useState(false);
+  const [statusMessage, setStatusMessage] = useState("Initializing...");
+  const [isChrome, setIsChrome] = useState(false);
+  const [progress, setProgress] = useState(0);
 
-  // Refs for wake word detection - using 'any' for browser compatibility
+  // Refs
   const recognitionRef = useRef<any>(null);
-  const wakeWordTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const micTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const progressIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // ---------------------------------------------------------------------------
-  // Standard Barge-In Function
+  // 1. Browser Detection
   // ---------------------------------------------------------------------------
-  /**
-   * Send a barge-in signal to the agent to interrupt TTS.
-   *
-   * This function sends a data message to the agent via LiveKit's data channel.
-   * The agent receives this message and triggers an InterruptionFrame to stop TTS.
-   *
-   * The wake word functionality depends on this function - when a wake word is
-   * detected, it calls this function to trigger the interruption.
-   */
-  const triggerBargeIn = useCallback(async () => {
-    if (!localParticipant) {
-      console.warn("[BargeIn] No local participant");
-      return;
+  useEffect(() => {
+    const isChromium = !!(window as any).chrome; 
+    setIsChrome(isChromium);
+
+    if (isChromium) {
+        setIsSystemArmed(true);
+        setStatusMessage("System Ready (Say 'Hi Genie')");
+    } else {
+        setIsSystemArmed(false);
+        setStatusMessage("Push Mic Button to Talk");
     }
+  }, []);
 
-    console.log("[BargeIn] Triggering barge-in...");
+  // ---------------------------------------------------------------------------
+  // 2. Audio Gate Control + Visual Timer Logic
+  // ---------------------------------------------------------------------------
+  const setGateState = useCallback(async (isOpen: boolean) => {
+    if (!localParticipant) return;
+    
+    // Skip if state isn't changing (unless we want to force reset timer)
+    if (localParticipant.isMicrophoneEnabled === isOpen && !isOpen) return;
 
     try {
-      // Send data message to agent via LiveKit data channel
-      // The agent's on_data_received handler will process this
-      const payload = JSON.stringify({
-        type: "barge_in",
-        timestamp: new Date().toISOString(),
-        message: "INTERRUPT", // Signal for the agent to stop TTS
-      });
-
-      // Broadcast to all participants (agent will receive this)
-      const encoder = new TextEncoder();
-      const data = encoder.encode(payload);
-
-      // LiveKit SDK expects an options object with 'reliable' property
-      await room.localParticipant.publishData(data, { reliable: true });
-
-      console.log("[BargeIn] Signal sent successfully");
-      setLastWakeWordDetected("Manual Barge-In");
-    } catch (error) {
-      console.error("[BargeIn] Failed to send signal:", error);
-    }
-  }, [localParticipant, room]);
-
-  // ---------------------------------------------------------------------------
-  // Wake Word Detection
-  // ---------------------------------------------------------------------------
-  /**
-   * Initialize browser-based speech recognition for wake word detection.
-   *
-   * Uses the Web Speech API (SpeechRecognition) to detect wake words locally
-   * in the browser. When a wake word is detected, it triggers the standard
-   * barge-in function.
-   *
-   * Note: This runs entirely in the browser - no server-side processing.
-   * The wake word detection depends on the standard barge-in function.
-   */
-  const initWakeWordDetection = useCallback(() => {
-    // Check for browser support
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-
-    if (!SpeechRecognition) {
-      console.warn("[WakeWord] Speech Recognition not supported in this browser");
-      return null;
-    }
-
-    // Create recognition instance
-    const recognition = new SpeechRecognition();
-    recognition.continuous = true; // Keep listening
-    recognition.interimResults = true; // Get partial results
-    recognition.lang = "en-US"; // English language
-
-    // Handle results
-    recognition.onresult = (event: any) => {
-      const results = event.results;
-      const lastResult = results[results.length - 1];
-      const transcript = lastResult[0].transcript.toLowerCase().trim();
-
-      // Check for wake words
-      for (const wakeWord of WAKE_WORDS) {
-        if (transcript.includes(wakeWord)) {
-          console.log(`[WakeWord] Detected: "${wakeWord}"`);
-          setLastWakeWordDetected(wakeWord);
-
-          // Trigger standard barge-in
-          triggerBargeIn();
-
-          // Clear the detection after a delay
-          if (wakeWordTimeoutRef.current) {
-            clearTimeout(wakeWordTimeoutRef.current);
-          }
-          wakeWordTimeoutRef.current = setTimeout(() => {
-            setLastWakeWordDetected(null);
-          }, 2000);
-
-          break;
+        await localParticipant.setMicrophoneEnabled(isOpen);
+        
+        // --- VISUAL TIMER LOGIC ---
+        if (isOpen) {
+            setProgress(100);
+            if (progressIntervalRef.current) clearInterval(progressIntervalRef.current);
+            const step = 100 / (MIC_OPEN_DURATION / 100); 
+            progressIntervalRef.current = setInterval(() => {
+                setProgress(prev => Math.max(0, prev - step));
+            }, 100);
+        } else {
+            setProgress(0);
+            if (progressIntervalRef.current) clearInterval(progressIntervalRef.current);
         }
-      }
-    };
 
-    recognition.onerror = (event: any) => {
-      if (event.error === "no-speech") {
-        console.log("[WakeWord] No speech detected.");
+    } catch (e) {
+        console.error("[Gate] Failed to toggle mic:", e);
+    }
+  }, [localParticipant]);
+
+  // ---------------------------------------------------------------------------
+  // 3. Helper: Reset Timer (Keeps mic open while talking)
+  // ---------------------------------------------------------------------------
+  const resetAutoCloseTimer = useCallback(() => {
+    if (micTimeoutRef.current) clearTimeout(micTimeoutRef.current);
+    setProgress(100); // Visual reset to full
+    micTimeoutRef.current = setTimeout(() => {
+        setGateState(false);
+        setStatusMessage(isChrome ? "💤 Standby..." : "Mic Closed (Silence)");
+    }, MIC_OPEN_DURATION);
+  }, [setGateState, isChrome]);
+
+  // ---------------------------------------------------------------------------
+  // 4. Toggle Handler (The new "Click" logic)
+  // ---------------------------------------------------------------------------
+  const toggleMic = () => {
+      if (isMicrophoneEnabled) {
+          // If ON -> Turn OFF
+          setGateState(false);
+          setStatusMessage("Mic Closed");
       } else {
-        console.error("[WakeWord] Recognition error:", event.error);
+          // If OFF -> Turn ON
+          setGateState(true);
+          resetAutoCloseTimer();
+          setStatusMessage("listening...");
       }
-    };
-
-    recognition.onend = () => {
-      console.log("[WakeWord] Recognition ended");
-      setIsListeningForWakeWord(false);
-      // Restart if still enabled
-      if (wakeWordEnabled) {
-        setTimeout(() => {
-          if (recognitionRef.current && wakeWordEnabled) {
-            try {
-              recognitionRef.current.start();
-              setIsListeningForWakeWord(true);
-            } catch (e) {
-              console.warn("[WakeWord] Failed to restart:", e);
-            }
-          }
-        }, 100);
-      }
-    };
-
-    return recognition;
-  }, [triggerBargeIn, wakeWordEnabled]);
+  };
 
   // ---------------------------------------------------------------------------
-  // Toggle Wake Word Detection (Frontend + Backend Sync)
-  // ---------------------------------- -----------------------------------------
-const toggleWakeWord = useCallback(async () => {
-    const newState = !wakeWordEnabled;
-    console.log(`[WakeWord] Toggling to: ${newState}`);
-    
-    // 1. Update Frontend State
-    setWakeWordEnabled(newState);
-    
-    // 2. Manage Browser-side Detection (Web Speech API)
-    if (newState) {
-        const recognition = initWakeWordDetection();
-        if (recognition) {
-            recognitionRef.current = recognition;
-            try { recognition.start(); setIsListeningForWakeWord(true); } 
-            catch(e) { console.error(e); }
-        }
-    } else {
+  // 5. Wake Word Logic
+  // ---------------------------------------------------------------------------
+  const handleWakeWordTrigger = useCallback((word: string) => {
+    console.log(`[WakeWord] Triggered by: "${word}"`);
+    setStatusMessage(`🎯 Detected "${word}"`);
+    setGateState(true);
+    resetAutoCloseTimer();
+  }, [setGateState, resetAutoCloseTimer]);
+
+  // ---------------------------------------------------------------------------
+  // 6. Speech API Effect
+  // ---------------------------------------------------------------------------
+  useEffect(() => {
+    if (!isChrome || !isSystemArmed) {
         if (recognitionRef.current) {
             recognitionRef.current.abort();
             recognitionRef.current = null;
         }
-        setIsListeningForWakeWord(false);
+        return;
     }
 
-    // 3. Signal Backend to Toggle KeywordInterrupter
-    // We use the data channel to tell the Python agent to stop processing keywords
-    if (localParticipant) {
-        try {
-            const payload = JSON.stringify({
-                type: "config_update",
-                feature: "wake_word",
-                enabled: newState
-            });
-            const encoder = new TextEncoder();
-            await room.localParticipant.publishData(encoder.encode(payload), { reliable: true });
-            console.log(`[WakeWord] Sent config update to backend: ${newState}`);
-        } catch (e) {
-            console.error("[WakeWord] Failed to send backend config:", e);
-        }
-    }
-  }, [wakeWordEnabled, initWakeWordDetection, localParticipant, room]);
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognition) return;
 
-  // Render remains the same (Keep Mic button, Wake Word button, Barge-in button)
+    const recognition = new SpeechRecognition();
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.lang = "en-US";
 
-// ---------------------------------------------------------------------------
-  // Toggle Microphone (Fixed)
-  // ---------------------------------------------------------------------------
-  const toggleMic = async () => {
-    // Check for browser permissions (specifically for mobile)
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      alert("Microphone API not found. Please use HTTPS or enable Chrome insecure flags.");
-      return;
-    }
-    
-    const newMicState = !isMicrophoneEnabled;
-    console.log(`[Mic] Toggling microphone: ${newMicState ? 'ENABLE' : 'DISABLE'}`);
-    
-    // --- TEARDOWN SEQUENCE (If muting) ---
-    if (!newMicState) {
-      // 1. Stop Wake Word Detection immediately
-      if (recognitionRef.current) {
-        console.log(`[Mic] Aborting wake word detection`);
-        recognitionRef.current.abort(); // Use abort() for immediate stop
-        recognitionRef.current = null;
-        setIsListeningForWakeWord(false);
-      }
+    recognition.onresult = (event: any) => {
+      const results = event.results;
+      const transcript = results[results.length - 1][0].transcript.toLowerCase().trim();
       
-      // 2. Manually capture and kill all audio tracks *before* SDK state change
-      const tracksToKill: LocalTrackPublication[] = [];
-      
-      // Collect audio tracks
-      localParticipant.trackPublications.forEach((pub) => {
-        if (pub.kind === 'audio') {
-          tracksToKill.push(pub);
-        }
-      });
-      
-      console.log(`[Mic] Found ${tracksToKill.length} active audio tracks to kill`);
-      
-      for (const pub of tracksToKill) {
-        // We can only unpublish if we have the actual track object
-        if (pub.track) {
-            try {
-                // FIX: Pass the track object (pub.track), not the string (pub.trackSid)
-                await localParticipant.unpublishTrack(pub.track);
-                console.log(`[Mic] Unpublished track: ${pub.trackSid}`);
-            } catch (e) {
-                console.warn(`[Mic] Failed to unpublish ${pub.trackSid}`, e);
-            }
-
-            // Hard Stop the MediaStreamTrack (Browser layer)
-            if (pub.track.mediaStreamTrack) {
-                pub.track.mediaStreamTrack.stop();
-                console.log(`[Mic] Hard stopped MediaStreamTrack for ${pub.trackSid}`);
-            }
-        }
-      }
-    }
-    
-    // --- STATE UPDATE ---
-    try {
-        // 3. Update LiveKit SDK State
-        await localParticipant.setMicrophoneEnabled(newMicState);
-    } catch (e) {
-        console.error("[Mic] Error updating participant state:", e);
-    }
-    
-    // --- STARTUP SEQUENCE (If unmuting) ---
-    if (newMicState) {
-      // 4. Restart Wake Word if needed
-      if (wakeWordEnabled && !isListeningForWakeWord) {
-        console.log(`[Mic] Restarting wake word detection (mic on)`);
-        const recognition = initWakeWordDetection();
-        if (recognition) {
-          recognitionRef.current = recognition;
-          try {
-            recognition.start();
-            setIsListeningForWakeWord(true);
-          } catch (e) {
-            console.warn("[Mic] Failed to restart wake word detection:", e);
-          }
-        }
-      }
-    }
-  };
-
-  // ---------------------------------------------------------------------------
-  // Cleanup on unmount
-  // ---------------------------------------------------------------------------
-  useEffect(() => {
-    return () => {
-      if (recognitionRef.current) {
-        recognitionRef.current.stop();
-      }
-      if (wakeWordTimeoutRef.current) {
-        clearTimeout(wakeWordTimeoutRef.current);
+      if (localParticipant?.isMicrophoneEnabled) {
+          // If mic is open and user speaks -> Reset the 10s timer
+          resetAutoCloseTimer();
+      } else {
+          const detectedWord = WAKE_WORDS.find(w => transcript.includes(w));
+          if (detectedWord) handleWakeWordTrigger(detectedWord);
       }
     };
-  }, []);
 
-  // ---------------------------------------------------------------------------
-  // Auto-start wake word detection when mic is enabled
-  // ---------------------------------------------------------------------------
-  useEffect(() => {
-    if (isMicrophoneEnabled && wakeWordEnabled && !isListeningForWakeWord) {
-      // Start wake word detection when mic is enabled
-      const recognition = initWakeWordDetection();
-      if (recognition) {
-        recognitionRef.current = recognition;
-        try {
-          recognition.start();
-          setIsListeningForWakeWord(true);
-        } catch (e) {
-          console.warn("[WakeWord] Auto-start failed:", e);
+    recognition.onend = () => {
+        if (isChrome && isSystemArmed) {
+            try { recognition.start(); } catch(e) {}
         }
-      }
-    }
-  }, [isMicrophoneEnabled, wakeWordEnabled, isListeningForWakeWord, initWakeWordDetection]);
+    };
+
+    recognitionRef.current = recognition;
+    try { recognition.start(); } catch(e) {}
+
+    return () => {
+        recognition.abort();
+        if (micTimeoutRef.current) clearTimeout(micTimeoutRef.current);
+        if (progressIntervalRef.current) clearInterval(progressIntervalRef.current);
+    };
+  }, [isChrome, isSystemArmed, handleWakeWordTrigger, setGateState, localParticipant, resetAutoCloseTimer]);
+
 
   // ---------------------------------------------------------------------------
   // Render
   // ---------------------------------------------------------------------------
   return (
-    <div className="flex flex-col items-center gap-4">
-      {/* Status indicators */}
-      <div className="flex gap-4 text-xs text-zinc-500">
-        {lastWakeWordDetected && (
-          <span className="text-yellow-500 animate-pulse">
-            🎯 Detected: "{lastWakeWordDetected}"
-          </span>
-        )}
-        {isListeningForWakeWord && (
-          <span className="text-green-500">👂 Listening for wake words...</span>
-        )}
+    <div className="flex flex-col items-center gap-6 w-full max-w-md pb-2">
+      
+      {/* --- STATUS TEXT (Top) --- */}
+      <div className="flex flex-col items-center h-6">
+           <span className={`text-xs font-mono transition-colors duration-300 ${isMicrophoneEnabled ? "text-green-400 font-bold" : "text-zinc-500"}`}>
+             {statusMessage}
+           </span>
       </div>
 
-      {/* Control buttons */}
-      <div className="flex items-center gap-4">
-        {/* Microphone Toggle */}
+      {/* --- CONTROLS (Middle) --- */}
+      <div className="flex items-center gap-6">
+        
+        {/* ARM BUTTON (Wake Word Toggle) */}
+        {isChrome ? (
+            <button
+            onClick={() => setIsSystemArmed(!isSystemArmed)}
+            className={`w-16 h-16 rounded-full flex flex-col items-center justify-center transition-all border-4 ${
+                isSystemArmed 
+                    ? "bg-zinc-900 border-green-500 text-green-500 shadow-[0_0_15px_rgba(34,197,94,0.3)]" 
+                    : "bg-zinc-900 border-zinc-700 text-zinc-600"
+            }`}
+            >
+            <span className="text-xl">{isSystemArmed ? "👂" : "💤"}</span>
+            <span className="text-[9px] font-bold mt-1">{isSystemArmed ? "AUTO" : "OFF"}</span>
+            </button>
+        ) : (
+            <div className="w-16 h-16 rounded-full flex flex-col items-center justify-center bg-zinc-900 border-4 border-zinc-800 opacity-50 cursor-not-allowed">
+                 <span className="text-xl">🚫</span>
+            </div>
+        )}
+
+        {/* MIC BUTTON (Toggle Switch) */}
         <button
           onClick={toggleMic}
-          className={`w-14 h-14 rounded-full flex items-center justify-center transition-all ${
-            isMicrophoneEnabled ? "bg-zinc-800" : "bg-red-600"
+          className={`w-24 h-24 rounded-full flex items-center justify-center transition-all shadow-xl border-4 ${
+            isMicrophoneEnabled
+                ? "bg-green-500 border-green-400 text-black scale-95 shadow-inner animate-pulse" 
+                : "bg-blue-600 border-blue-500 hover:bg-blue-500 text-white"
           }`}
-          title={isMicrophoneEnabled ? "Mute microphone" : "Unmute microphone"}
         >
-          {isMicrophoneEnabled ? "🎤" : "🔇"}
+          <span className="text-4xl">
+            {isMicrophoneEnabled ? "⏹️" : "🎤"}
+          </span>
         </button>
 
-        {/* Wake Word Toggle */}
-        <button
-          onClick={toggleWakeWord}
-          className={`w-14 h-14 rounded-full flex items-center justify-center transition-all ${
-            wakeWordEnabled ? "bg-blue-600" : "bg-zinc-800"
-          }`}
-          title={
-            wakeWordEnabled
-              ? "Disable wake word detection"
-              : "Enable wake word detection (say 'stop' to interrupt)"
-          }
-        >
-          {wakeWordEnabled ? "👂" : "👂🏻"}
-        </button>
-
-        {/* Manual Barge-In Button */}
-        <button
-          onClick={triggerBargeIn}
-          className="w-14 h-14 rounded-full flex items-center justify-center bg-orange-600 hover:bg-orange-500 transition-all"
-          title="Interrupt TTS (Barge-In)"
-        >
-          ⏹️
-        </button>
-
-        {/* Disconnect */}
+        {/* DISCONNECT */}
         <button
           onClick={onDisconnect}
-          className="px-8 py-3 bg-zinc-800 hover:bg-red-600 rounded-full text-xs font-bold transition-all"
+          className="w-16 h-16 rounded-full flex items-center justify-center bg-zinc-900 hover:bg-red-900/50 text-zinc-500 hover:text-red-500 transition-all border border-zinc-800"
         >
-          DISCONNECT
+          ✕
         </button>
       </div>
 
-      {/* Help text */}
-      <div className="text-xs text-zinc-600 text-center max-w-md">
-        {wakeWordEnabled ? (
-          <p>
-            💡 Say <span className="text-zinc-400">"stop"</span>,{" "}
-            <span className="text-zinc-400">"wait"</span>, or{" "}
-            <span className="text-zinc-400">"hold on"</span> to interrupt the agent.
-          </p>
-        ) : (
-          <p>💡 Enable wake word detection to interrupt by voice, or use the stop button.</p>
-        )}
+      {/* --- HELP TEXT --- */}
+      <div className="text-[10px] text-zinc-600 text-center -mt-2 mb-2">
+        {isChrome 
+            ? isSystemArmed ? "Say 'Hi Genie' or Click Mic to Talk" : "Wake Word Off. Click Mic to Talk."
+            : "Chrome required for Wake Word. Click Mic to Talk."}
       </div>
+
+      {/* --- VISUAL TIMER BAR (Bottom) --- */}
+      <div className="w-full flex flex-col gap-1">
+        <div className="h-1.5 w-full bg-zinc-800 rounded-full overflow-hidden relative border border-zinc-700/50">
+            <div 
+                className={`h-full transition-all duration-100 ease-linear ${
+                    progress > 30 ? "bg-green-500 shadow-[0_0_10px_#22c55e]" : "bg-red-500 shadow-[0_0_10px_#ef4444]"
+                }`}
+                style={{ width: `${progress}%` }}
+            />
+        </div>
+        {/* Time Remaining Text */}
+        <div className="text-[9px] text-zinc-600 text-right h-3">
+             {isMicrophoneEnabled ? `${Math.ceil((progress/100) * (MIC_OPEN_DURATION/1000))}s until auto-close` : ""}
+        </div>
+      </div>
+
     </div>
   );
 }
