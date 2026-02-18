@@ -58,18 +58,6 @@ export function Navigation() {
             );
           })}
           
-          {/* Special "Ask for Help" Button */}
-          <Link
-            href="/chat"
-            className="nav-link"
-            style={{ 
-              background: "linear-gradient(135deg, #F97316, #EA580C)",
-              borderColor: "#C2410C"
-            }}
-          >
-            <HelpCircle className="w-5 h-5" />
-            <span>Ask for Help</span>
-          </Link>
         </nav>
 
         {/* Mobile Menu Button */}

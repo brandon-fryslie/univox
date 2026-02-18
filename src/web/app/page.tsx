@@ -116,44 +116,7 @@ export default function HomePage() {
         </div>
       </div>
 
-      {/* Features Section */}
-      <section className="mt-12 grid grid-cols-1 md:grid-cols-3 gap-6 max-w-4xl mx-auto">
-        <div className="bg-white rounded-3xl p-6 border-4 border-lime-400 shadow-chunky text-center">
-          <div className="w-16 h-16 bg-lime-100 rounded-2xl flex items-center justify-center mx-auto mb-4 text-3xl">
-            🎯
-          </div>
-          <h3 className="font-fredoka font-bold text-xl text-softgray-800 mb-2">
-            Fun Quizzes
-          </h3>
-          <p className="text-softgray-600">
-            Test your knowledge with interactive science quizzes!
-          </p>
-        </div>
 
-        <div className="bg-white rounded-3xl p-6 border-4 border-tangerine-400 shadow-chunky text-center">
-          <div className="w-16 h-16 bg-tangerine-100 rounded-2xl flex items-center justify-center mx-auto mb-4 text-3xl">
-            🤖
-          </div>
-          <h3 className="font-fredoka font-bold text-xl text-softgray-800 mb-2">
-            Ask Anything
-          </h3>
-          <p className="text-softgray-600">
-            Curious about something? Chat with our AI science helper!
-          </p>
-        </div>
-
-        <div className="bg-white rounded-3xl p-6 border-4 border-blueberry-400 shadow-chunky text-center">
-          <div className="w-16 h-16 bg-blueberry-100 rounded-2xl flex items-center justify-center mx-auto mb-4 text-3xl">
-            📅
-          </div>
-          <h3 className="font-fredoka font-bold text-xl text-softgray-800 mb-2">
-            Book a Session
-          </h3>
-          <p className="text-softgray-600">
-            Schedule a one-on-one learning session with an expert!
-          </p>
-        </div>
-      </section>
 
       {/* Bottom CTA - Simplified */}
       <section className="mt-12 mb-8 text-center">
