@@ -32,6 +32,8 @@ import "@livekit/components-styles";
 const WAKE_WORDS = ["start", "hi dude", "hey dude", "hello dude", "wake up", 
   "hi genie", "genie", "hey genie", "hello genie"] as const;
 
+const INTERRUPT_WORDS = ["stop", "wait", "hold on", "quiet", "shut up"];
+
 // How long (in ms) to keep the connection open after the last detected speech
 const MIC_OPEN_DURATION = 10000; 
 
@@ -188,16 +190,13 @@ function RoomContent() {
 }
 
 // =============================================================================
-// Custom Control Bar (Click-to-Toggle Mic)
+// Custom Control Bar (Final Version)
 // =============================================================================
-
 function CustomControlBar({ onDisconnect }: { onDisconnect: () => void }) {
   const { isMicrophoneEnabled, localParticipant } = useLocalParticipant();
   const room = useRoomContext();
 
-  // ---------------------------------------------------------------------------
   // State
-  // ---------------------------------------------------------------------------
   const [isSystemArmed, setIsSystemArmed] = useState(false);
   const [statusMessage, setStatusMessage] = useState("Initializing...");
   const [isChrome, setIsChrome] = useState(false);
@@ -214,29 +213,47 @@ function CustomControlBar({ onDisconnect }: { onDisconnect: () => void }) {
   useEffect(() => {
     const isChromium = !!(window as any).chrome; 
     setIsChrome(isChromium);
-
     if (isChromium) {
         setIsSystemArmed(true);
-        setStatusMessage("System Ready (Say 'Hi Genie')");
+        setStatusMessage("System Ready");
     } else {
         setIsSystemArmed(false);
-        setStatusMessage("Push Mic Button to Talk");
+        setStatusMessage("Push Mic to Talk");
     }
   }, []);
 
   // ---------------------------------------------------------------------------
-  // 2. Audio Gate Control + Visual Timer Logic
+  // 2. Barge-In Trigger (Works anytime connected)
+  // ---------------------------------------------------------------------------
+  const triggerBargeIn = useCallback(async () => {
+      if (!localParticipant) return;
+      console.log("[BargeIn] 🛑 Sending Interruption Signal");
+      
+      try {
+          const payload = JSON.stringify({ type: "barge_in", message: "Browser detected STOP" });
+          const encoder = new TextEncoder();
+          await room.localParticipant.publishData(encoder.encode(payload), { reliable: true });
+          
+          setStatusMessage("🛑 INTERRUPTED");
+          
+          // Flash status for 1.5s then return to normal
+          setTimeout(() => {
+             setStatusMessage(isChrome ? "💤 Standby..." : "Mic Closed");
+          }, 1500);
+      } catch (e) {
+          console.error("Failed to send barge-in:", e);
+      }
+  }, [localParticipant, room, isChrome]);
+
+  // ---------------------------------------------------------------------------
+  // 3. Audio Gate Control
   // ---------------------------------------------------------------------------
   const setGateState = useCallback(async (isOpen: boolean) => {
     if (!localParticipant) return;
-    
-    // Skip if state isn't changing (unless we want to force reset timer)
     if (localParticipant.isMicrophoneEnabled === isOpen && !isOpen) return;
 
     try {
         await localParticipant.setMicrophoneEnabled(isOpen);
-        
-        // --- VISUAL TIMER LOGIC ---
         if (isOpen) {
             setProgress(100);
             if (progressIntervalRef.current) clearInterval(progressIntervalRef.current);
@@ -248,34 +265,25 @@ function CustomControlBar({ onDisconnect }: { onDisconnect: () => void }) {
             setProgress(0);
             if (progressIntervalRef.current) clearInterval(progressIntervalRef.current);
         }
-
     } catch (e) {
-        console.error("[Gate] Failed to toggle mic:", e);
+        console.error(e);
     }
   }, [localParticipant]);
 
-  // ---------------------------------------------------------------------------
-  // 3. Helper: Reset Timer (Keeps mic open while talking)
-  // ---------------------------------------------------------------------------
   const resetAutoCloseTimer = useCallback(() => {
     if (micTimeoutRef.current) clearTimeout(micTimeoutRef.current);
-    setProgress(100); // Visual reset to full
+    setProgress(100); 
     micTimeoutRef.current = setTimeout(() => {
         setGateState(false);
-        setStatusMessage(isChrome ? "💤 Standby..." : "Mic Closed (Silence)");
+        setStatusMessage(isChrome ? "💤 Standby..." : "Mic Closed");
     }, MIC_OPEN_DURATION);
   }, [setGateState, isChrome]);
 
-  // ---------------------------------------------------------------------------
-  // 4. Toggle Handler (The new "Click" logic)
-  // ---------------------------------------------------------------------------
   const toggleMic = () => {
       if (isMicrophoneEnabled) {
-          // If ON -> Turn OFF
           setGateState(false);
           setStatusMessage("Mic Closed");
       } else {
-          // If OFF -> Turn ON
           setGateState(true);
           resetAutoCloseTimer();
           setStatusMessage("listening...");
@@ -283,24 +291,11 @@ function CustomControlBar({ onDisconnect }: { onDisconnect: () => void }) {
   };
 
   // ---------------------------------------------------------------------------
-  // 5. Wake Word Logic
-  // ---------------------------------------------------------------------------
-  const handleWakeWordTrigger = useCallback((word: string) => {
-    console.log(`[WakeWord] Triggered by: "${word}"`);
-    setStatusMessage(`🎯 Detected "${word}"`);
-    setGateState(true);
-    resetAutoCloseTimer();
-  }, [setGateState, resetAutoCloseTimer]);
-
-  // ---------------------------------------------------------------------------
-  // 6. Speech API Effect
+  // 4. Speech Recognition (The Logic)
   // ---------------------------------------------------------------------------
   useEffect(() => {
     if (!isChrome || !isSystemArmed) {
-        if (recognitionRef.current) {
-            recognitionRef.current.abort();
-            recognitionRef.current = null;
-        }
+        if (recognitionRef.current) recognitionRef.current.abort();
         return;
     }
 
@@ -316,19 +311,31 @@ function CustomControlBar({ onDisconnect }: { onDisconnect: () => void }) {
       const results = event.results;
       const transcript = results[results.length - 1][0].transcript.toLowerCase().trim();
       
+      // LOGIC 1: ALWAYS Check for INTERRUPTION ("Stop")
+      // This runs whether the mic is OPEN or CLOSED.
+      const interruptWord = INTERRUPT_WORDS.find(w => transcript.includes(w));
+      if (interruptWord) {
+          console.log(`[Browser] Detected interrupt: ${interruptWord}`);
+          triggerBargeIn(); 
+          return; 
+      }
+
+      // LOGIC 2: Check for WAKE UP or KEEP ALIVE
       if (localParticipant?.isMicrophoneEnabled) {
-          // If mic is open and user speaks -> Reset the 10s timer
           resetAutoCloseTimer();
       } else {
-          const detectedWord = WAKE_WORDS.find(w => transcript.includes(w));
-          if (detectedWord) handleWakeWordTrigger(detectedWord);
+          const wakeWord = WAKE_WORDS.find(w => transcript.includes(w));
+          if (wakeWord) {
+              console.log(`[Browser] Detected wake word: ${wakeWord}`);
+              setStatusMessage(`🎯 Detected "${wakeWord}"`);
+              setGateState(true);
+              resetAutoCloseTimer();
+          }
       }
     };
 
     recognition.onend = () => {
-        if (isChrome && isSystemArmed) {
-            try { recognition.start(); } catch(e) {}
-        }
+        if (isChrome && isSystemArmed) try { recognition.start(); } catch(e) {}
     };
 
     recognitionRef.current = recognition;
@@ -339,26 +346,23 @@ function CustomControlBar({ onDisconnect }: { onDisconnect: () => void }) {
         if (micTimeoutRef.current) clearTimeout(micTimeoutRef.current);
         if (progressIntervalRef.current) clearInterval(progressIntervalRef.current);
     };
-  }, [isChrome, isSystemArmed, handleWakeWordTrigger, setGateState, localParticipant, resetAutoCloseTimer]);
-
+  }, [isChrome, isSystemArmed, setGateState, localParticipant, resetAutoCloseTimer, triggerBargeIn]);
 
   // ---------------------------------------------------------------------------
   // Render
   // ---------------------------------------------------------------------------
   return (
     <div className="flex flex-col items-center gap-6 w-full max-w-md pb-2">
-      
-      {/* --- STATUS TEXT (Top) --- */}
+      {/* STATUS */}
       <div className="flex flex-col items-center h-6">
            <span className={`text-xs font-mono transition-colors duration-300 ${isMicrophoneEnabled ? "text-green-400 font-bold" : "text-zinc-500"}`}>
              {statusMessage}
            </span>
       </div>
 
-      {/* --- CONTROLS (Middle) --- */}
+      {/* CONTROLS */}
       <div className="flex items-center gap-6">
-        
-        {/* ARM BUTTON (Wake Word Toggle) */}
+        {/* Arm Button */}
         {isChrome ? (
             <button
             onClick={() => setIsSystemArmed(!isSystemArmed)}
@@ -377,7 +381,7 @@ function CustomControlBar({ onDisconnect }: { onDisconnect: () => void }) {
             </div>
         )}
 
-        {/* MIC BUTTON (Toggle Switch) */}
+        {/* Mic Toggle */}
         <button
           onClick={toggleMic}
           className={`w-24 h-24 rounded-full flex items-center justify-center transition-all shadow-xl border-4 ${
@@ -386,43 +390,39 @@ function CustomControlBar({ onDisconnect }: { onDisconnect: () => void }) {
                 : "bg-blue-600 border-blue-500 hover:bg-blue-500 text-white"
           }`}
         >
-          <span className="text-4xl">
-            {isMicrophoneEnabled ? "⏹️" : "🎤"}
-          </span>
+          <span className="text-4xl">{isMicrophoneEnabled ? "⏹️" : "🎤"}</span>
         </button>
 
-        {/* DISCONNECT */}
+        {/* Exit Button (Restored) */}
         <button
           onClick={onDisconnect}
-          className="w-16 h-16 rounded-full flex items-center justify-center bg-zinc-900 hover:bg-red-900/50 text-zinc-500 hover:text-red-500 transition-all border border-zinc-800"
+          className="w-16 h-16 rounded-full flex flex-col items-center justify-center bg-zinc-900 hover:bg-red-600 text-zinc-500 hover:text-white transition-all border border-zinc-800 shadow-lg"
+          title="Disconnect & Exit"
         >
-          ✕
+          <span className="text-xs font-bold">EXIT</span>
         </button>
       </div>
 
-      {/* --- HELP TEXT --- */}
-      <div className="text-[10px] text-zinc-600 text-center -mt-2 mb-2">
-        {isChrome 
-            ? isSystemArmed ? "Say 'Hi Genie' or Click Mic to Talk" : "Wake Word Off. Click Mic to Talk."
-            : "Chrome required for Wake Word. Click Mic to Talk."}
-      </div>
+      {/* Manual Interrupt (Small, below main controls) */}
+      <button
+          onClick={triggerBargeIn}
+          className="text-[10px] text-zinc-500 hover:text-red-500 transition-colors border-b border-transparent hover:border-red-500"
+      >
+          ( Force Interrupt )
+      </button>
 
-      {/* --- VISUAL TIMER BAR (Bottom) --- */}
-      <div className="w-full flex flex-col gap-1">
+      {/* Timer Bar */}
+      <div className="w-full flex flex-col gap-1 mt-2">
         <div className="h-1.5 w-full bg-zinc-800 rounded-full overflow-hidden relative border border-zinc-700/50">
             <div 
-                className={`h-full transition-all duration-100 ease-linear ${
-                    progress > 30 ? "bg-green-500 shadow-[0_0_10px_#22c55e]" : "bg-red-500 shadow-[0_0_10px_#ef4444]"
-                }`}
+                className={`h-full transition-all duration-100 ease-linear ${progress > 30 ? "bg-green-500" : "bg-red-500"}`}
                 style={{ width: `${progress}%` }}
             />
         </div>
-        {/* Time Remaining Text */}
         <div className="text-[9px] text-zinc-600 text-right h-3">
-             {isMicrophoneEnabled ? `${Math.ceil((progress/100) * (MIC_OPEN_DURATION/1000))}s until auto-close` : ""}
+             {isMicrophoneEnabled ? `${Math.ceil((progress/100) * (MIC_OPEN_DURATION/1000))}s remaining` : ""}
         </div>
       </div>
-
     </div>
   );
 }
