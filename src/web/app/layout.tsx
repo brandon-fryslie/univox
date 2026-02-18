@@ -1,9 +1,23 @@
 import type { Metadata, Viewport } from "next";
-import { Inter } from "next/font/google";
+import { Nunito, Fredoka, Inter } from "next/font/google";
 import "./globals.css";
 import { Navigation } from "@/components/Navigation";
 
-const inter = Inter({ 
+const nunito = Nunito({
+  subsets: ["latin"],
+  display: "swap",
+  variable: "--font-nunito",
+  weight: ["400", "500", "600", "700", "800"],
+});
+
+const fredoka = Fredoka({
+  subsets: ["latin"],
+  display: "swap",
+  variable: "--font-fredoka",
+  weight: ["400", "500", "600", "700"],
+});
+
+const inter = Inter({
   subsets: ["latin"],
   display: "swap",
   variable: "--font-inter",
@@ -14,17 +28,17 @@ export const viewport: Viewport = {
   initialScale: 1,
   maximumScale: 1,
   userScalable: false,
-  themeColor: "#6A8D73",
+  themeColor: "#4F46E5",
 };
 
 export const metadata: Metadata = {
-  title: "Univox",
-  description: "A calm, mindful progressive web application",
+  title: "Science Explorer - Fun Learning Adventures",
+  description: "Embark on exciting science adventures! Discover, learn, and explore with interactive science lessons.",
   manifest: "/manifest.json",
   appleWebApp: {
     capable: true,
     statusBarStyle: "default",
-    title: "Univox",
+    title: "Science Explorer",
   },
 };
 
@@ -34,14 +48,29 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={inter.variable}>
+    <html lang="en" className={`${nunito.variable} ${fredoka.variable} ${inter.variable}`}>
       <head>
         <link rel="manifest" href="/manifest.json" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-        <meta name="apple-mobile-web-app-title" content="Univox" />
+        <meta name="apple-mobile-web-app-title" content="Science Explorer" />
       </head>
-      <body className={`${inter.className} antialiased`}>
+      <body className="antialiased">
+        {/* Floating Background Decorations */}
+        <div className="explorer-background">
+          <div className="blob blob-1" />
+          <div className="blob blob-2" />
+          <div className="blob blob-3" />
+          <div className="blob blob-4" />
+          <span className="star-decoration star-1">✨</span>
+          <span className="star-decoration star-2">⭐</span>
+          <span className="star-decoration star-3">✨</span>
+          <span className="star-decoration star-4">⭐</span>
+          <span className="science-icon icon-1">🧪</span>
+          <span className="science-icon icon-2">🔬</span>
+          <span className="science-icon icon-3">🌿</span>
+        </div>
+
         <div className="app-container">
           <Navigation />
           <main className="main-content">

@@ -2,312 +2,554 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Import Inter font */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+/* Import fun fonts */
+@import url('https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&family=Nunito:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap');
 
 /* ==========================================================================
-   Calm Tech Design System
+   Science Explorer Theme - Vitamin Palette
+   Fun, colorful, and engaging design for curious minds!
    ========================================================================== */
 
 :root {
-  /* Sage Green Palette */
-  --sage-50: #F5F8F5;
-  --sage-100: #E3EBE3;
-  --sage-200: #C5D6C5;
-  --sage-300: #9EBA9E;
-  --sage-400: #7A9A7A;
-  --sage-500: #6A8D73;
-  --sage-600: #4A6B52;
-  --sage-700: #3A5440;
-  --sage-800: #2F4334;
-  --sage-900: #28372C;
-
-  /* Sand Beige Palette */
-  --sand-50: #FAFAF7;
-  --sand-100: #F5F5F0;
-  --sand-200: #E8E8E0;
-  --sand-300: #D4D4C8;
-  --sand-400: #B8B8A8;
-  --sand-500: #9A9A88;
-  --sand-600: #7A7A6A;
-  --sand-700: #5C5C50;
-  --sand-800: #4A4A40;
-  --sand-900: #3D3D35;
-
-  /* Slate Text Palette */
-  --slate-50: #F8FAFC;
-  --slate-100: #F1F5F9;
-  --slate-200: #E2E8F0;
-  --slate-300: #CBD5E1;
-  --slate-400: #94A3B8;
-  --slate-500: #64748B;
-  --slate-600: #475569;
-  --slate-700: #334155;
-  --slate-800: #1E293B;
-  --slate-900: #0F172A;
-
+  /* Vitamin Color Palette */
+  --blueberry-50: #EEF2FF;
+  --blueberry-100: #E0E7FF;
+  --blueberry-200: #C7D2FE;
+  --blueberry-300: #A5B4FC;
+  --blueberry-400: #818CF8;
+  --blueberry-500: #4F46E5; /* Primary: Bright Blueberry Blue */
+  --blueberry-600: #4338CA;
+  --blueberry-700: #3730A3;
+  
+  --cloud-50: #F0F9FF; /* Background: Soft Cloud White */
+  --cloud-100: #E0F2FE;
+  --cloud-200: #BAE6FD;
+  
+  --sunshine-50: #FFFBEB; /* Background: Pale Sunshine */
+  --sunshine-100: #FEF3C7;
+  --sunshine-200: #FDE68A;
+  --sunshine-300: #FCD34D;
+  
+  --tangerine-50: #FFF7ED;
+  --tangerine-100: #FFEDD5;
+  --tangerine-200: #FED7AA;
+  --tangerine-300: #FDBA74;
+  --tangerine-400: #FB923C;
+  --tangerine-500: #F97316; /* Accent: Tangerine Orange */
+  --tangerine-600: #EA580C;
+  
+  --lime-50: #F7FEE7;
+  --lime-100: #ECFCCB;
+  --lime-200: #D9F99D;
+  --lime-300: #BEF264;
+  --lime-400: #A3E635;
+  --lime-500: #84CC16; /* Accent: Lime Green */
+  --lime-600: #65A30D;
+  
+  /* Font stacks */
+  --font-nunito: 'Nunito', sans-serif;
+  --font-fredoka: 'Fredoka', sans-serif;
+  --font-inter: 'Inter', sans-serif;
+  
   /* Base font size - prevents iOS input zoom */
   font-size: 16px;
 }
 
 /* ==========================================================================
-   Base Styles
+   Global Reset & Base Styles
    ========================================================================== */
 
-* {
+*, *::before, *::after {
   box-sizing: border-box;
   margin: 0;
   padding: 0;
 }
 
 html {
-  height: 100%;
-  /* Prevent pull-to-refresh and overscroll effects */
-  overscroll-behavior: none;
-}
-
-body {
-  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-  background-color: var(--sand-100);
-  color: var(--slate-800);
-  min-height: 100vh;
-  line-height: 1.5;
-  /* Prevent pull-to-refresh on mobile */
-  overscroll-behavior-y: none;
+  scroll-behavior: smooth;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
+
+body {
+  font-family: var(--font-nunito);
+  background-color: var(--cloud-50);
+  color: var(--softgray-700);
+  line-height: 1.6;
+  min-height: 100vh;
+  overflow-x: hidden;
+  /* Prevent pull-to-refresh on mobile */
+  overscroll-behavior-y: none;
+}
+
+/* ==========================================================================
+   Science Explorer Background Decorations
+   ========================================================================== */
+
+.explorer-background {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+}
+
+/* Floating blob shapes */
+.blob {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(40px);
+  opacity: 0.4;
+  animation: float 8s ease-in-out infinite;
+}
+
+.blob-1 {
+  width: 300px;
+  height: 300px;
+  background: linear-gradient(135deg, var(--blueberry-300), var(--blueberry-400));
+  top: -100px;
+  right: -50px;
+  animation-delay: 0s;
+}
+
+.blob-2 {
+  width: 250px;
+  height: 250px;
+  background: linear-gradient(135deg, var(--sunshine-200), var(--tangerine-300));
+  bottom: 100px;
+  left: -80px;
+  animation-delay: 2s;
+}
+
+.blob-3 {
+  width: 200px;
+  height: 200px;
+  background: linear-gradient(135deg, var(--lime-200), var(--lime-300));
+  top: 40%;
+  right: 10%;
+  animation-delay: 4s;
+}
+
+.blob-4 {
+  width: 180px;
+  height: 180px;
+  background: linear-gradient(135deg, var(--tangerine-200), var(--sunshine-300));
+  bottom: -50px;
+  right: 20%;
+  animation-delay: 1s;
+}
+
+/* Decorative stars */
+.star-decoration {
+  position: absolute;
+  color: var(--sunshine-300);
+  font-size: 24px;
+  animation: twinkle 3s ease-in-out infinite;
+}
+
+.star-1 { top: 15%; left: 10%; animation-delay: 0s; }
+.star-2 { top: 25%; right: 15%; animation-delay: 0.5s; }
+.star-3 { top: 60%; left: 5%; animation-delay: 1s; }
+.star-4 { top: 70%; right: 8%; animation-delay: 1.5s; }
+
+/* Floating science icons */
+.science-icon {
+  position: absolute;
+  font-size: 32px;
+  opacity: 0.2;
+  animation: float-slow 10s ease-in-out infinite;
+}
+
+.icon-1 { top: 20%; left: 15%; animation-delay: 0s; }
+.icon-2 { top: 50%; right: 10%; animation-delay: 3s; }
+.icon-3 { bottom: 30%; left: 8%; animation-delay: 6s; }
 
 /* ==========================================================================
    App Layout Structure
    ========================================================================== */
 
 .app-container {
-  display: flex;
+  position: relative;
+  z-index: 1;
   min-height: 100vh;
+  display: flex;
+  flex-direction: column;
 }
 
 .main-content {
   flex: 1;
-  margin-left: 0;
-  padding-bottom: 80px; /* Space for mobile bottom nav */
-  overflow-y: auto;
-  height: 100vh;
-  -webkit-overflow-scrolling: touch;
+  padding-top: 80px; /* Space for top navigation */
+  padding-bottom: 20px;
+  padding-left: 20px;
+  padding-right: 20px;
+  max-width: 1200px;
+  margin: 0 auto;
+  width: 100%;
 }
 
-/* Desktop: Add margin for sidebar */
-@media (min-width: 768px) {
+@media (max-width: 768px) {
   .main-content {
-    margin-left: 240px;
-    padding-bottom: 0;
+    padding-top: 70px;
+    padding-left: 16px;
+    padding-right: 16px;
   }
 }
 
 /* ==========================================================================
-   Touch Targets (Mobile Accessibility)
-   All interactive elements must be at least 44x44px
+   Navigation - Chunky Top Bar
    ========================================================================== */
 
-button,
-a,
-[role="button"],
-input,
-textarea,
-select {
+.top-nav {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 50;
+  height: 70px;
+  background: linear-gradient(135deg, var(--blueberry-500), var(--blueberry-600));
+  box-shadow: 0 4px 20px rgba(79, 70, 229, 0.3);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 24px;
+}
+
+.nav-logo {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-family: var(--font-fredoka);
+  font-size: 1.75rem;
+  font-weight: 700;
+  color: white;
+  text-decoration: none;
+}
+
+.nav-logo-icon {
+  width: 44px;
+  height: 44px;
+  background: white;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 24px;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+}
+
+.nav-links {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.nav-link {
+  font-family: var(--font-nunito);
+  font-weight: 700;
+  font-size: 1rem;
+  color: white;
+  text-decoration: none;
+  padding: 10px 20px;
+  border-radius: 9999px;
+  background: rgba(255,255,255,0.15);
+  border: 2px solid rgba(255,255,255,0.3);
+  transition: all 0.2s ease;
+  white-space: nowrap;
+}
+
+.nav-link:hover {
+  background: rgba(255,255,255,0.25);
+  border-color: rgba(255,255,255,0.5);
+  transform: translateY(-2px);
+}
+
+.nav-link.active {
+  background: var(--tangerine-500);
+  border-color: var(--tangerine-400);
+  box-shadow: 0 4px 12px rgba(249, 115, 22, 0.4);
+}
+
+/* Mobile menu button */
+.mobile-menu-btn {
+  display: none;
+  background: rgba(255,255,255,0.2);
+  border: 2px solid rgba(255,255,255,0.4);
+  border-radius: 12px;
+  padding: 8px;
+  cursor: pointer;
+}
+
+@media (max-width: 768px) {
+  .top-nav {
+    padding: 0 16px;
+    height: 60px;
+  }
+  
+  .nav-logo {
+    font-size: 1.5rem;
+  }
+  
+  .nav-links {
+    display: none;
+  }
+  
+  .mobile-menu-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+}
+
+/* ==========================================================================
+   Question Card Container
+   ========================================================================== */
+
+.question-card-container {
+  background: white;
+  border-radius: 2rem;
+  border: 4px solid var(--blueberry-500);
+  box-shadow: 8px 8px 0px rgba(79, 70, 229, 0.2);
+  padding: 2rem;
+  max-width: 800px;
+  margin: 2rem auto;
+  position: relative;
+  z-index: 10;
+}
+
+.question-card-container::before {
+  content: '';
+  position: absolute;
+  top: -10px;
+  right: -10px;
+  width: 60px;
+  height: 60px;
+  background: var(--lime-400);
+  border-radius: 50%;
+  z-index: -1;
+}
+
+.question-card-container::after {
+  content: '';
+  position: absolute;
+  bottom: -8px;
+  left: -8px;
+  width: 40px;
+  height: 40px;
+  background: var(--tangerine-400);
+  border-radius: 50%;
+  z-index: -1;
+}
+
+@media (max-width: 768px) {
+  .question-card-container {
+    border-radius: 1.5rem;
+    border-width: 3px;
+    box-shadow: 4px 4px 0px rgba(79, 70, 229, 0.2);
+    padding: 1.5rem;
+    margin: 1rem;
+  }
+}
+
+/* ==========================================================================
+   Hero Section
+   ========================================================================== */
+
+.hero-section {
+  text-align: center;
+  padding: 3rem 1rem;
+  max-width: 800px;
+  margin: 0 auto;
+}
+
+.hero-title {
+  font-family: var(--font-fredoka);
+  font-size: 3rem;
+  font-weight: 700;
+  color: var(--blueberry-600);
+  margin-bottom: 1rem;
+  line-height: 1.2;
+}
+
+.hero-subtitle {
+  font-family: var(--font-nunito);
+  font-size: 1.25rem;
+  color: var(--softgray-600);
+  margin-bottom: 2rem;
+}
+
+.hero-emoji {
+  font-size: 4rem;
+  display: block;
+  margin-bottom: 1rem;
+  animation: bounce 2s infinite;
+}
+
+@media (max-width: 768px) {
+  .hero-title {
+    font-size: 2rem;
+  }
+  
+  .hero-subtitle {
+    font-size: 1.1rem;
+  }
+  
+  .hero-emoji {
+    font-size: 3rem;
+  }
+}
+
+/* ==========================================================================
+   Buttons - Chunky Fun Style
+   ========================================================================== */
+
+.btn-chunky {
+  font-family: var(--font-fredoka);
+  font-weight: 700;
+  font-size: 1.25rem;
+  padding: 1rem 2.5rem;
+  border-radius: 9999px;
+  border: none;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  text-decoration: none;
+  box-shadow: 6px 6px 0px rgba(0,0,0,0.15);
+}
+
+.btn-chunky:active {
+  transform: scale(0.98);
+  box-shadow: 3px 3px 0px rgba(0,0,0,0.15);
+}
+
+.btn-primary {
+  background: linear-gradient(135deg, var(--blueberry-500), var(--blueberry-600));
+  color: white;
+  border: 3px solid var(--blueberry-700);
+}
+
+.btn-primary:hover {
+  background: linear-gradient(135deg, var(--blueberry-600), var(--blueberry-700));
+  transform: translateY(-3px);
+  box-shadow: 8px 8px 0px rgba(0,0,0,0.15);
+}
+
+.btn-tangerine {
+  background: linear-gradient(135deg, var(--tangerine-500), var(--tangerine-600));
+  color: white;
+  border: 3px solid var(--tangerine-700);
+}
+
+.btn-tangerine:hover {
+  background: linear-gradient(135deg, var(--tangerine-600), var(--tangerine-700));
+  transform: translateY(-3px);
+  box-shadow: 8px 8px 0px rgba(0,0,0,0.15);
+}
+
+.btn-lime {
+  background: linear-gradient(135deg, var(--lime-500), var(--lime-600));
+  color: white;
+  border: 3px solid var(--lime-700);
+}
+
+.btn-lime:hover {
+  background: linear-gradient(135deg, var(--lime-600), var(--lime-700));
+  transform: translateY(-3px);
+  box-shadow: 8px 8px 0px rgba(0,0,0,0.15);
+}
+
+/* Small chunky button */
+.btn-chunky-sm {
+  font-size: 1rem;
+  padding: 0.75rem 1.5rem;
+  box-shadow: 4px 4px 0px rgba(0,0,0,0.12);
+}
+
+/* ==========================================================================
+   Animations
+   ========================================================================== */
+
+@keyframes float {
+  0%, 100% {
+    transform: translateY(0px) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-20px) rotate(5deg);
+  }
+}
+
+@keyframes float-slow {
+  0%, 100% {
+    transform: translateY(0px) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-15px) rotate(-3deg);
+  }
+}
+
+@keyframes twinkle {
+  0%, 100% {
+    opacity: 0.4;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.2);
+  }
+}
+
+@keyframes bounce {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-10px);
+  }
+}
+
+/* ==========================================================================
+   Interactive Elements - Touch-friendly
+   ========================================================================== */
+
+button, a, input, select, textarea {
   min-height: 44px;
   min-width: 44px;
 }
 
-/* Smaller tap targets allowed for inline elements */
-a.inline-link {
-  min-height: auto;
-  min-width: auto;
-  padding: 4px 0;
-}
-
-/* ==========================================================================
-   Interaction States (Mobile-first)
-   Use :active instead of :hover for mobile feedback
-   ========================================================================== */
-
-/* Base interactive styles */
-button,
-[role="button"] {
-  cursor: pointer;
-  transition: transform 0.1s ease, background-color 0.2s ease;
-  -webkit-tap-highlight-color: transparent;
-}
-
-/* Mobile feedback - scale down on press */
-button:active,
-[role="button"]:active,
-a:active {
+/* Active states for mobile feedback */
+button:active, .nav-link:active, .btn-chunky:active {
   transform: scale(0.98);
 }
 
-/* Desktop hover states (optional enhancement) */
-@media (hover: hover) {
-  button:hover,
-  [role="button"]:hover {
-    opacity: 0.9;
-  }
+/* ==========================================================================
+   Scrollbar Styling
+   ========================================================================== */
+
+::-webkit-scrollbar {
+  width: 12px;
 }
 
-/* Remove hover effects on touch devices */
-@media (hover: none) {
-  button:hover,
-  [role="button"]:hover {
-    opacity: 1;
-  }
+::-webkit-scrollbar-track {
+  background: var(--cloud-100);
+  border-radius: 6px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--blueberry-400);
+  border-radius: 6px;
+  border: 3px solid var(--cloud-100);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--blueberry-500);
 }
 
 /* ==========================================================================
-   Calm Tech Component Styles
+   Selection Styling
    ========================================================================== */
 
-/* Cards */
-.card {
-  background: white;
-  border-radius: 16px;
-  padding: 20px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
-  border: 1px solid var(--sand-200);
-}
-
-/* Buttons */
-.btn-primary {
-  background-color: var(--sage-500);
-  color: white;
-  border: none;
-  border-radius: 12px;
-  padding: 12px 24px;
-  font-weight: 600;
-  font-size: 16px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-}
-
-.btn-primary:active {
-  background-color: var(--sage-600);
-}
-
-.btn-secondary {
-  background-color: var(--sand-200);
-  color: var(--slate-700);
-  border: none;
-  border-radius: 12px;
-  padding: 12px 24px;
-  font-weight: 600;
-  font-size: 16px;
-}
-
-.btn-secondary:active {
-  background-color: var(--sand-300);
-}
-
-/* Inputs */
-.input-field {
-  background: white;
-  border: 1px solid var(--sand-300);
-  border-radius: 12px;
-  padding: 14px 16px;
-  font-size: 16px; /* Prevents iOS zoom */
-  color: var(--slate-800);
-  width: 100%;
-  transition: border-color 0.2s ease;
-}
-
-.input-field:focus {
-  outline: none;
-  border-color: var(--sage-400);
-}
-
-/* Typography */
-.heading-xl {
-  font-size: 2rem;
-  font-weight: 700;
-  line-height: 1.2;
-  color: var(--slate-900);
-}
-
-.heading-lg {
-  font-size: 1.5rem;
-  font-weight: 600;
-  line-height: 1.3;
-  color: var(--slate-900);
-}
-
-.heading-md {
-  font-size: 1.25rem;
-  font-weight: 600;
-  line-height: 1.4;
-  color: var(--slate-800);
-}
-
-.body-text {
-  font-size: 1rem;
-  line-height: 1.6;
-  color: var(--slate-600);
-}
-
-.caption {
-  font-size: 0.875rem;
-  line-height: 1.5;
-  color: var(--slate-500);
-}
-
-/* ==========================================================================
-   Utility Classes
-   ========================================================================== */
-
-.safe-area-top {
-  padding-top: env(safe-area-inset-top);
-}
-
-.safe-area-bottom {
-  padding-bottom: env(safe-area-inset-bottom);
-}
-
-.no-scrollbar {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
-}
-
-.no-scrollbar::-webkit-scrollbar {
-  display: none;
-}
-
-/* ==========================================================================
-   Animation Utilities
-   ========================================================================== */
-
-@keyframes fadeIn {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-@keyframes slideUp {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.animate-fade-in {
-  animation: fadeIn 0.3s ease-out;
-}
-
-.animate-slide-up {
-  animation: slideUp 0.3s ease-out;
+::selection {
+  background: var(--blueberry-200);
+  color: var(--blueberry-800);
 }
