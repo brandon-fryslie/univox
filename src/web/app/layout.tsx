@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Nunito, Fredoka, Inter } from "next/font/google";
 import "./globals.css";
 import { Navigation } from "@/components/Navigation";
+import LabPartner from "@/components/LabPartner"; 
 
 const nunito = Nunito({
   subsets: ["latin"],
@@ -76,6 +77,7 @@ export default function RootLayout({
           <main className="main-content">
             {children}
           </main>
+          <LabPartner />
         </div>
       </body>
     </html>
