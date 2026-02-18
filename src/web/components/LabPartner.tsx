@@ -184,10 +184,10 @@ export default function LabPartner({
     }
   };
 
-  // Simulated audio visualizer bars
+  // Simulated audio visualizer bars - 3 bars for procedural animation
   const AudioVisualizer = () => (
     <div className="flex items-center justify-center gap-1 h-16">
-      {[...Array(5)].map((_, i) => (
+      {[...Array(3)].map((_, i) => (
         <motion.div
           key={i}
           className="w-3 bg-[#FF8C42] rounded-full"
@@ -197,12 +197,89 @@ export default function LabPartner({
           transition={{
             duration: 0.5,
             repeat: Infinity,
-            delay: i * 0.1,
+            delay: i * 0.15,
           }}
         />
       ))}
     </div>
   );
+
+  // VoiceSession sub-component - conditionally renders when voice mode is activated
+  // Features procedural audio visualizer and LiveKit integration point
+  const VoiceSession = () => {
+    return (
+      <div className="h-full flex flex-col items-center justify-center gap-4">
+        {/* LiveKit Audio Output Integration Point */}
+        {/*
+          TODO: LIVEKIT INTEGRATION - RoomAudioRenderer
+          
+          Integration Point: Connect LiveKit RoomAudioRenderer here
+          
+          Implementation Notes:
+          - This is where the LiveKit RoomAudioRenderer component should be mounted
+          - RoomAudioRenderer handles audio output from the LiveKit room
+          - It should be rendered as a hidden/background audio element
+          
+          Example Future Implementation:
+          
+          import { RoomAudioRenderer } from '@livekit/components-react';
+          import { useSurveyStore } from '@/hooks/useSurveyStore';
+          
+          // Inside VoiceSession component, add:
+          <div className="hidden">
+            <RoomAudioRenderer />
+          </div>
+          
+          Prerequisites:
+          1. LiveKit Room connection must be established via LiveKitRoom provider
+          2. Room should be configured with audio: true in connectOptions
+          3. The agent's audio track will be automatically subscribed
+          
+          Related:
+          - RoomAudioRenderer docs: https://docs.livekit.io/reference/components/react/components/RoomAudioRenderer/
+          - Connects to useSurveyStore for session tracking
+        */}
+
+        {/* Recording Indicator with Pulse */}
+        <motion.div
+          animate={isRecording ? { scale: [1, 1.1, 1] } : {}}
+          transition={{ duration: 1, repeat: Infinity }}
+          className="relative"
+        >
+          <div className={`w-20 h-20 rounded-full flex items-center justify-center ${
+            isRecording ? "bg-[#FF6B6B]" : "bg-[#4ADE80]"
+          } border-4 border-black shadow-[4px_4px_0px_0px_rgba(0,0,0,1)]`}>
+            <Mic className="w-8 h-8 text-white" />
+          </div>
+          {isRecording && (
+            <motion.div
+              className="absolute inset-0 rounded-full border-4 border-[#FF6B6B]"
+              animate={{ scale: [1, 1.5], opacity: [1, 0] }}
+              transition={{ duration: 1, repeat: Infinity }}
+            />
+          )}
+        </motion.div>
+        
+        {/* Procedural Audio Visualizer - 3 bars */}
+        <AudioVisualizer />
+        
+        {/* Status Text */}
+        <p className="font-['Nunito'] text-[#2D3748] text-center">
+          {isRecording ? "Listening..." : "Tap to speak"}
+        </p>
+        
+        {/* Recording Toggle Button */}
+        <button
+          onClick={() => setIsRecording(!isRecording)}
+          className={`px-6 py-2 rounded-full font-['Fredoka'] font-bold text-white border-4 border-black shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] active:shadow-none active:translate-x-[4px] active:translate-y-[4px] transition-all ${
+            isRecording ? "bg-[#FF6B6B]" : "bg-[#4ADE80]"
+          }`}
+        >
+          {isRecording ? "Stop Recording" : "Start Recording"}
+        </button>
+      </div>
+    );
+  };
 
   return (
     <div className="fixed bottom-20 right-4 z-50 md:bottom-8 md:right-8">
@@ -296,43 +373,9 @@ export default function LabPartner({
               {/* Content Area */}
               <div className="h-64 overflow-y-auto p-4 bg-[#FFFDF8]">
                 {isVoiceMode ? (
-                  /* Voice Mode UI */
-                  <div className="h-full flex flex-col items-center justify-center gap-4">
-                    <motion.div
-                      animate={isRecording ? { scale: [1, 1.1, 1] } : {}}
-                      transition={{ duration: 1, repeat: Infinity }}
-                      className="relative"
-                    >
-                      <div className={`w-20 h-20 rounded-full flex items-center justify-center ${
-                        isRecording ? "bg-[#FF6B6B]" : "bg-[#4ADE80]"
-                      } border-4 border-black shadow-[4px_4px_0px_0px_rgba(0,0,0,1)]`}>
-                        <Mic className="w-8 h-8 text-white" />
-                      </div>
-                      {isRecording && (
-                        <motion.div
-                          className="absolute inset-0 rounded-full border-4 border-[#FF6B6B]"
-                          animate={{ scale: [1, 1.5], opacity: [1, 0] }}
-                          transition={{ duration: 1, repeat: Infinity }}
-                        />
-                      )}
-                    </motion.div>
-                    
-                    <AudioVisualizer />
-                    
-                    <p className="font-['Nunito'] text-[#2D3748] text-center">
-                      {isRecording ? "Listening..." : "Tap to speak"}
-                    </p>
-                    
-                    <button
-                      onClick={() => setIsRecording(!isRecording)}
-                      className={`px-6 py-2 rounded-full font-['Fredoka'] font-bold text-white border-4 border-black shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] active:shadow-none active:translate-x-[4px] active:translate-y-[4px] transition-all ${
-                        isRecording ? "bg-[#FF6B6B]" : "bg-[#4ADE80]"
-                      }`}
-                    >
-                      {isRecording ? "Stop Recording" : "Start Recording"}
-                    </button>
-                  </div>
-                ) : (
+                    /* Voice Mode UI - VoiceSession Component */
+                    <VoiceSession />
+                  ) : (
                   /* Text Chat Messages */
                   <div className="space-y-3">
                     {messages.map((message) => (
