@@ -772,7 +772,7 @@ class CosyVoiceTTSService(TTSService):
                             continue
                         
                         # Handle binary audio data
-                        if full_session_audio is not None:
+                        if full_session_audio != None:
                             full_session_audio.extend(msg)
                         
                         # Decode audio chunk

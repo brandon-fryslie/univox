@@ -194,9 +194,9 @@ def create_keyword_interrupter(
     keyword_models = os.getenv("KEYWORD_MODELS", "stop").split(",")
     
     # Override with parameters if provided
-    if threshold is not None:
+    if threshold != None:
         detection_threshold = threshold
-    if keywords is not None:
+    if keywords != None:
         keyword_models = keywords
     
     # Create the processor

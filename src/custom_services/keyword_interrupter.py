@@ -33,7 +33,7 @@ Configuration (via .env):
     KEYWORD_BARGE_IN_ENABLED: Enable/disable the feature (default: true)
     KEYWORD_DETECTION_THRESHOLD: Probability threshold for detection (default: 0.8)
     KEYWORD_MODELS: Comma-separated list of keyword models to load
-    HOST_WAKE_MODELS: Path to custom wake word models directory
+    HOST_WAKEWORD_MODELS: Path to custom wake word models directory
     KEYWORD_DEBUG_LOGGING: Enable verbose debug logging (default: false)
 """
 
@@ -72,6 +72,12 @@ except ImportError:
     OPENWAKEWORD_AVAILABLE = False
     logger.warning("[KeywordInterrupter] openwakeword not available - keyword detection disabled. "
                    "Install with: pip install openwakeword>=0.6.0 (requires Python 3.11)")
+try:
+    from openwakeword.model import Model
+    OPENWAKEWORD_AVAILABLE = True
+except ImportError:
+    OPENWAKEWORD_AVAILABLE = False
+    Model = None  # Placeholder to prevent "NameError" if missing
 
 # =============================================================================
 # Pipecat Framework Imports
@@ -111,22 +117,17 @@ KEYWORD_DETECTION_THRESHOLD = float(os.getenv("KEYWORD_DETECTION_THRESHOLD", "0.
 #   - hey_rhasspy: Detects "hey rhasspy"
 # Note: "stop" is NOT a built-in model - you need a custom .onnx model for that
 # See: https://github.com/dscripka/openWakeWord#available-models
-KEYWORD_MODELS = os.getenv(
-    "KEYWORD_MODELS",
-    "hey_jarvis"  # Default to 'hey jarvis' (valid built-in model)
-).split(",")
+KEYWORD_MODELS = os.getenv("KEYWORD_MODELS","hey_jarvis").split(",")  # Default to 'hey jarvis' (valid built-in model)
 
 # Built-in models cache directory (models are auto-downloaded here on first use)
 # Inside Docker, this maps to a volume for persistence
-HOST_WAKE_MODELS_BUILTIN = os.getenv("HOST_WAKE_MODELS_BUILTIN", "")
+HOST_WAKEWORD_MODELS_BUILTIN = os.getenv("HOST_WAKEWORD_MODELS_BUILTIN", "/app/openWakeWord/built-in")
 
 # Custom model path (for custom .onnx wake word models)
-# Set HOST_WAKE_MODELS_CUSTOM in .env to use custom models
+# Set HOST_WAKEWORD_MODELS_CUSTOM in .env to use custom models
 # Custom models are optional - if not provided, only built-in models are used
-HOST_WAKE_MODELS_CUSTOM = os.getenv("HOST_WAKE_MODELS_CUSTOM", "")
-
-# Legacy support for HOST_WAKE_MODELS (maps to custom models)
-HOST_WAKE_MODELS = os.getenv("HOST_WAKE_MODELS", "")
+HOST_WAKEWORD_MODELS_CUSTOM = os.getenv("HOST_WAKEWORD_MODELS_CUSTOM", "")
+HOST_KEYWORD_MODELS_CUSTOM= os.getenv("HOST_KEYWORD_MODELS_CUSTOM", "")
 
 # Debug logging: Enable verbose logging for troubleshooting
 KEYWORD_DEBUG_LOGGING = os.getenv("KEYWORD_DEBUG_LOGGING", "false").lower() == "true"
@@ -214,16 +215,19 @@ class KeywordInterrupter(FrameProcessor):
             enabled: Override the KEYWORD_BARGE_IN_ENABLED env var
             threshold: Override the KEYWORD_DETECTION_THRESHOLD env var
             keywords: Override the KEYWORD_MODELS env var
-            model_paths: Override the HOST_WAKE_MODELS env var (custom .onnx paths)
+            model_paths: Override the HOST_WAKEWORD_MODELS env var (custom .onnx paths)
             **kwargs: Additional arguments passed to FrameProcessor
         """
         super().__init__(**kwargs)
         
         # Configuration (use env vars as defaults)
-        self._enabled = enabled if enabled is not None else KEYWORD_BARGE_IN_ENABLED
-        self._threshold = threshold if threshold is not None else KEYWORD_DETECTION_THRESHOLD
-        self._keywords = [k.strip() for k in keywords] if keywords else [k.strip() for k in KEYWORD_MODELS]
-        
+        self._enabled = enabled if enabled != None else KEYWORD_BARGE_IN_ENABLED
+        self._threshold = threshold if threshold != None else KEYWORD_DETECTION_THRESHOLD
+        # Env var might be "hold_on, stop" -> split to list
+        env_keywords = os.getenv("KEYWORD_MODELS", "hey_jarvis").split(",")
+        # Use argument if provided, otherwise use parsed env var
+        self._keywords = [k.strip() for k in (keywords if keywords else env_keywords) if k.strip()]
+
         # Custom model paths
         self._model_paths = model_paths if model_paths else self._resolve_model_paths()
         
@@ -254,11 +258,10 @@ class KeywordInterrupter(FrameProcessor):
     
     def _resolve_model_paths(self) -> List[str]:
         """
-        Resolve model paths from HOST_WAKE_MODELS_CUSTOM and HOST_WAKE_MODELS environment variables.
+        Resolve model paths from HOST_WAKEWORD_MODELS_CUSTOM environment variables.
         
         Priority:
-            1. HOST_WAKE_MODELS_CUSTOM (new preferred)
-            2. HOST_WAKE_MODELS (legacy support)
+            1. HOST_WAKEWORD_MODELS_CUSTOM (new preferred)
         
         Supports:
             - Directory path: All .onnx files in the directory are loaded
@@ -271,7 +274,7 @@ class KeywordInterrupter(FrameProcessor):
         paths = []
         
         # Check custom models path (preferred)
-        custom_path = HOST_WAKE_MODELS_CUSTOM or HOST_WAKE_MODELS
+        custom_path = HOST_WAKEWORD_MODELS_CUSTOM
         if not custom_path:
             logger.info("CUSTOM [KeywordInterrupter] No custom models path configured")
             return paths
@@ -325,78 +328,121 @@ class KeywordInterrupter(FrameProcessor):
     
     def _initialize_openwakeword(self) -> bool:
         """
-        Lazy-initialize the OpenWakeWord model.
-        
-        This is called on first audio frame to avoid loading models
-        during pipeline construction. Supports both built-in models
-        and custom .onnx model files.
-        
-        Built-in models are auto-downloaded on first use. Custom models
-        are loaded from HOST_WAKE_MODELS_CUSTOM if provided.
-        
-        Returns:
-            True if initialization successful, False otherwise
+        Initialize the OpenWakeWord model.
+        Loads specific models defined in KEYWORD_MODELS (self._keywords).
         """
+        # Quick exit if already initialized
         if self._oww_initialized:
             return self._oww_model is not None
-        
+
         self._oww_initialized = True
-        
-        # Check if dependencies are available
-        if not OPENWAKEWORD_AVAILABLE:
-            logger.warning(
-                "WARN [KeywordInterrupter] OpenWakeWord not installed. "
-                "Keyword detection disabled. Pipeline will continue normally. "
-                "Install with: pip install openwakeword>=0.6.0 onnxruntime>=1.16.0"
-            )
+
+        # 1. Critical Dependencies Check
+        # Satisfies Pylance (reportOptionalCall) and runtime safety
+        if not OPENWAKEWORD_AVAILABLE or Model is None:
+            logger.warning("WARN [KeywordInterrupter] OpenWakeWord not available (Import failed). Detection disabled.")
             self._enabled = False
             return False
         
         if not SCIPY_AVAILABLE:
-            logger.warning(
-                "WARN [KeywordInterrupter] scipy not installed. "
-                "Keyword detection disabled. Pipeline will continue normally. "
-                "Install with: pip install scipy>=1.10.0"
-            )
+            logger.warning("WARN [KeywordInterrupter] Scipy not available. Detection disabled.")
             self._enabled = False
             return False
-        
+
         try:
-            logger.info("LOAD [KeywordInterrupter] Loading OpenWakeWord models...")
+            logger.info("LOAD [KeywordInterrupter] Starting initialization...")
+
+            # 2. Prepare Support Models (The "Monkey Patch")
+            # We copy melspectrogram/embedding models from your custom path to the library's internal path
+            # This fixes the "unexpected keyword argument" error by allowing standard loading.
+            import openwakeword
+            import shutil
+
+#openWakeWord requires two support models (melspectrogram.onnx and embedding_model.onnx) to run any wake word.
+#By default, the library looks for them in its installation folder (/usr/local/lib/python3.11/site-packages/...), 
+# but that folder is empty or missing the models because we downloaded them to a custom location 
+# (/app/wakeword_models/built-in).
+#You must tell Model() where to find these support files using the melspectrogram_model_path and embedding_model_path arguments.
+
+            # Define source paths (using your global variable)
+            source_melspec = os.path.join(HOST_WAKEWORD_MODELS_BUILTIN, "melspectrogram.onnx")
+            source_embedding = os.path.join(HOST_WAKEWORD_MODELS_BUILTIN, "embedding_model.onnx")
+
+            # Define target paths (inside the library)
+            lib_dir = os.path.dirname(openwakeword.__file__)
+            target_dir = os.path.join(lib_dir, "resources", "models")
+            os.makedirs(target_dir, exist_ok=True)
+
+            target_melspec = os.path.join(target_dir, "melspectrogram.onnx")
+            target_embedding = os.path.join(target_dir, "embedding_model.onnx")
+
+            # Copy if missing (Safety check)
+            if os.path.exists(source_melspec) and not os.path.exists(target_melspec):
+                logger.info(f"PATCH [KeywordInterrupter] Copying support model to: {target_melspec}")
+                shutil.copy(source_melspec, target_melspec)
             
-            # Set custom model download path if configured
-            model_path = None
-            if HOST_WAKE_MODELS_BUILTIN:
-                model_path = HOST_WAKE_MODELS_BUILTIN
-                logger.info(f"CACHE [KeywordInterrupter] Using built-in models cache: {model_path}")
+            if os.path.exists(source_embedding) and not os.path.exists(target_embedding):
+                logger.info(f"PATCH [KeywordInterrupter] Copying support model to: {target_embedding}")
+                shutil.copy(source_embedding, target_embedding)
+
+            # 3. Resolve Model Paths
+            desired_models = self._keywords 
+            if not desired_models:
+                logger.warning("WARN [KeywordInterrupter] No models specified in KEYWORD_MODELS.")
+                return False
+
+            # Use your global variables for search paths
+            search_paths = [
+                ("Custom Keyword", HOST_KEYWORD_MODELS_CUSTOM),
+                ("Custom Wake Word", HOST_WAKEWORD_MODELS_CUSTOM),
+                ("Built-in", HOST_WAKEWORD_MODELS_BUILTIN),
+            ]
+
+            models_to_load = []
+            found_models = set()
+
+            for model_name in desired_models:
+                model_found = False
+                for source_name, source_path in search_paths:
+                    # Guard against None or non-existent paths
+                    if not source_path or not os.path.exists(source_path):
+                        continue
+                        
+                    # Scan directory for matching .onnx files
+                    for file in os.listdir(source_path):
+                        if model_name in file and file.endswith(".onnx"):
+                            full_path = os.path.join(source_path, file)
+                            models_to_load.append(full_path)
+                            found_models.add(model_name)
+                            logger.info(f"FOUND ✅ [{source_name}] '{model_name}' -> {full_path}")
+                            model_found = True
+                            break 
+                    
+                    if model_found: break
+
+                if not model_found:
+                    logger.warning(f"MISSING ❌ [KeywordInterrupter] '{model_name}' not found in any path.")
+
+            if not models_to_load:
+                logger.error("ERROR [KeywordInterrupter] No valid model files found!")
+                self._enabled = False
+                return False
+
+            # 4. Initialize Engine
+            # Note: We do NOT pass melspectrogram_model_path here anymore.
+            # The library will find the files we copied to 'target_dir' automatically.
+            logger.info(f"INIT [KeywordInterrupter] Loading {len(models_to_load)} models...")
             
-            # Prepare model configuration
-            wakeword_models = []
-            
-            # Add custom model paths if available (takes priority)
-            if self._model_paths:
-                wakeword_models = self._model_paths
-                logger.info(f"CUSTOM [KeywordInterrupter] Loading custom models: {self._model_paths}")
-            else:
-                # Use built-in models by name (will auto-download on first use)
-                wakeword_models = self._keywords
-                logger.info(f"BUILTIN [KeywordInterrupter] Loading built-in models: {self._keywords}")
-                logger.info("INFO [KeywordInterrupter] Built-in models will be auto-downloaded on first use")
-            
-            # Initialize OpenWakeWord with specified models
             self._oww_model = Model(
-                wakeword_models=wakeword_models,
-                inference_framework="onnx",  # Use ONNX for CPU efficiency
+                wakeword_models=models_to_load, 
+                inference_framework="onnx"
             )
-            
-            logger.info(f"READY [KeywordInterrupter] OpenWakeWord loaded successfully")
+
+            logger.info(f"READY [KeywordInterrupter] Loaded: {list(found_models)}")
             return True
-            
+
         except Exception as e:
-            logger.warning(f"WARN [KeywordInterrupter] Failed to load OpenWakeWord: {e}")
-            logger.warning("WARN [KeywordInterrupter] Keyword detection disabled. Pipeline will continue normally.")
-            logger.info("HINT [KeywordInterrupter] Built-in models are auto-downloaded on first use.")
-            logger.info("HINT [KeywordInterrupter] Ensure the container has internet access for model download.")
+            logger.error(f"FATAL [KeywordInterrupter] Failed to load OpenWakeWord: {e}")
             self._enabled = False
             self._oww_model = None
             return False

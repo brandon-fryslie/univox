@@ -224,7 +224,7 @@ def register_event_handlers(transport, task, running_task, tts=None, keyword_int
         # Read participant metadata to get preferred codec
         try:
             metadata = getattr(participant, "metadata", None)
-            if metadata and tts is not None:
+            if metadata and tts != None:
                 metadata_dict = json.loads(metadata) if isinstance(metadata, str) else metadata
                 preferred_codec = metadata_dict.get("preferred_codec", None)
                 if preferred_codec:

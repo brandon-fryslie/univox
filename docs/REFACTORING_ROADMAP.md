@@ -570,7 +570,7 @@ class DistributedLock:
             nx=True,  # Only set if not exists
             ex=self.timeout
         )
-        return acquired is not None
+        return acquired != None
     
     async def release(self):
         """Release lock using Lua script for atomicity"""

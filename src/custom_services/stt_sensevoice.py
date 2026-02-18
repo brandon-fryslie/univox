@@ -125,7 +125,7 @@ class SenseVoiceSTTService(STTService):
         self.SILENCE_LIMIT = STT_SILENCE_LIMIT
 
         # Speaking state management
-        self._speaking_state = speaking_state if speaking_state is not None else {}
+        self._speaking_state = speaking_state if speaking_state != None else {}
         self._speaking_lock = None
 
         # Push-to-Talk / Headless configuration
