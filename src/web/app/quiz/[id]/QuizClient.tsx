@@ -3,16 +3,17 @@
 import { useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
-import { 
-  ArrowLeft, 
-  CheckCircle2, 
-  Circle, 
-  Trophy, 
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Circle,
+  Trophy,
   Clock,
   ChevronRight,
   RotateCcw
 } from "lucide-react";
 import { Quiz, QuizQuestion } from "@/types/quiz";
+import LabPartner from "@/components/LabPartner";
 
 interface QuizClientProps {
   quiz: Quiz;
@@ -592,6 +593,12 @@ export default function QuizClient({ quiz }: QuizClientProps) {
           )}
         </button>
       </div>
+
+      {/* Lab Partner AI Companion - Integrated with Quiz Context */}
+      <LabPartner
+        currentQuestionId={currentQuestion?.id}
+        currentQuestionText={currentQuestion?.question}
+      />
     </div>
   );
 }
