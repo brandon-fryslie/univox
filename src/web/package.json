@@ -6,7 +6,11 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "test": "vitest",
+    "test:ui": "vitest --ui",
+    "docker:dev": "docker compose up univox-web-dev",
+    "docker:prod": "docker compose up univox-web --build"
   },
   "dependencies": {
     "@livekit/components-react": "^2.9.19",
