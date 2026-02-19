@@ -19,6 +19,7 @@ build/
 develop-eggs/
 dist/
 **/dist/              # ✅ Recursive - catches including src/web/dist/
+**/dist-new/              # ✅ Recursive - catches including src/web/dist/
 downloads/
 eggs/
 .eggs/

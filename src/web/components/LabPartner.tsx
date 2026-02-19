@@ -397,14 +397,11 @@ const VoiceSession = ({
       onStatusChange?.("Connecting...");
       try {
         const identity = generateUserIdentity();
-        const newToken = await fetchLiveKitToken(
-          identity,
-          LIVEKIT_CONFIG.roomName,
-          "opus"
-        );
+        const roomName = "univox-room";
+        const newToken = await fetchLiveKitToken(roomName, identity);
         if (!isMounted) return;
         setToken(newToken);
-        await room.connect(LIVEKIT_CONFIG.url, newToken);
+        await room.connect(LIVEKIT_CONFIG.wsUrl, newToken);
         if (isMounted) {
           setIsConnecting(false);
           onStatusChange?.("Connected ✓");
@@ -449,7 +446,7 @@ const VoiceSession = ({
     <LiveKitRoom
       room={room}
       token={token}
-      serverUrl={LIVEKIT_CONFIG.url}
+      serverUrl={LIVEKIT_CONFIG.wsUrl}
       connect={true}
     >
       <RoomAudioRenderer />

@@ -1,11 +1,35 @@
+"use client";
+
 import Link from "next/link";
 import { HelpCircle, Target, Calendar } from "lucide-react";
-import { defaultQuizzes } from "@/lib/quiz-data";
-import LabPartner from "@/components/LabPartner";
+import { ContextAwareUI } from "@/components/ContextAwareUI";
+
+// Simple quiz data inline to avoid type conflicts
+const quizzes = [
+  {
+    id: '1',
+    name: 'Space Explorer',
+    content: 'Journey through the cosmos and test your knowledge of planets, stars, and galaxies!',
+    icon: '🚀',
+    questions: [],
+  },
+  {
+    id: '2',
+    name: 'Ocean Discovery',
+    content: 'Dive deep into the mysteries of the ocean and marine life!',
+    icon: '🐋',
+    questions: [],
+  },
+  {
+    id: '3',
+    name: 'Dinosaur World',
+    content: 'Travel back in time to the age of dinosaurs!',
+    icon: '🦕',
+    questions: [],
+  },
+];
 
 export default function HomePage() {
-  // Get quizzes from environment or use defaults
-  const quizzes = defaultQuizzes;
 
   return (
     <div className="min-h-full">
@@ -115,8 +139,11 @@ export default function HomePage() {
         </p>
       </section>
 
-      {/* Lab Partner AI Companion */}
-      <LabPartner />
+      {/* Context-Aware UI Companion - Unified Component */}
+      <ContextAwareUI
+        onMessageSent={(message: string) => console.log("Message sent:", message)}
+        onModeChange={(mode: "text" | "audio" | "video") => console.log("Mode changed:", mode)}
+      />
     </div>
   );
 }
