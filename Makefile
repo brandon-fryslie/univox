@@ -39,7 +39,7 @@ help:
 	@echo ""
 	@echo "🔄 Branch Switching:"
 	@echo "  make switch               Interactive switch (choose service)"
-	@echo "  make switch-web           Rebuild web only"
+	@echo "  make switch-web-dev       Rebuild web-dev only"
 	@echo "  make switch-agent         Rebuild agent only"
 	@echo "  make switch-api           Rebuild API only"
 	@echo "  make switch-stt           Rebuild STT only"
@@ -209,7 +209,7 @@ switch:
 	@echo ""
 	@read -p "Enter choice [0-6]: " choice; \
 	case $$choice in \
-		1) make switch-web ;; \
+		1) make switch-web-dev ;; \
 		2) make switch-agent ;; \
 		3) make switch-api ;; \
 		4) make switch-stt ;; \
@@ -219,7 +219,7 @@ switch:
 		*) echo "Invalid choice." ;; \
 	esac
 
-switch-web:
+switch-web-dev:
 	@echo "🔄 Rebuilding web service..."
 	docker compose --profile dev down univox-web-dev
 	docker compose --profile dev up -d --build univox-web-dev
