@@ -6,10 +6,12 @@
  */
 
 import { useCallback, useEffect } from 'react';
+import { Room, DataPacket_Kind } from 'livekit-client';
 import { useLiveKitConnection, ConnectionStatus } from './useLiveKitConnection';
 import { useAudioManager } from './useAudioManager';
 import { useSpeechRecognition } from './useSpeechRecognition';
 import { useMessageQueue } from './useMessageQueue';
+import { ChatMessage, isChatMessage } from '@/types/messages';
 
 export interface GenieCommunicationConfig {
   liveKitUrl: string;
@@ -17,7 +19,7 @@ export interface GenieCommunicationConfig {
   roomName: string;
   wakeWords?: string[];
   interruptWords?: string[];
-  onAgentMessage?: (text: string) => void;
+  onAgentMessage?: (text: string, metadata?: Record<string, unknown>) => void;
   onConnectionStateChange?: (state: ConnectionStatus) => void;
 }
 
@@ -94,6 +96,51 @@ export function useGenieCommunication(
 
   // Message queue
   const { state: queueState, enqueueMessage } = useMessageQueue(room);
+
+  // Listen for incoming data messages from backend
+  useEffect(() => {
+    if (!room) return;
+
+    const handleDataReceived = (payload: Uint8Array, participant?: any, kind?: DataPacket_Kind) => {
+      try {
+        const decoder = new TextDecoder();
+        const jsonString = decoder.decode(payload);
+        const data = JSON.parse(jsonString);
+
+        console.log('[GenieCommunication] Received data:', data.type, data);
+
+        // Handle chat messages from agent
+        if (data.type === 'chat_message' && data.sender === 'assistant') {
+          console.log('[GenieCommunication] Agent message:', data.text);
+          config.onAgentMessage?.(data.text, data.metadata);
+        }
+
+        // Handle message acknowledgments
+        if (data.type === 'message_ack') {
+          console.log('[GenieCommunication] Message ack:', data.inReplyTo, data.status);
+        }
+
+        // Handle status updates
+        if (data.type === 'status_update') {
+          console.log('[GenieCommunication] Status update:', data.status, data.details);
+        }
+
+        // Handle errors
+        if (data.type === 'error') {
+          console.error('[GenieCommunication] Error from backend:', data.error);
+        }
+      } catch (err) {
+        console.warn('[GenieCommunication] Failed to parse incoming data:', err);
+      }
+    };
+
+    // Register the data received handler
+    room.on('data-received', handleDataReceived);
+
+    return () => {
+      room.off('data-received', handleDataReceived);
+    };
+  }, [room, config]);
 
   // Send text message
   const sendMessage = useCallback(

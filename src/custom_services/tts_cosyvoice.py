@@ -572,6 +572,16 @@ class CosyVoiceTTSService(TTSService):
         
         # Create fresh session for potential reuse
         await self._ensure_session()
+        
+        # IMPORTANT: Mark the frame as complete to prevent timeout warnings
+        # This is required by Pipecat's frame tracking system
+        if hasattr(frame, 'complete') and callable(getattr(frame, 'complete', None)):
+            try:
+                await frame.complete()
+                logger.debug("✅ [CosyVoice TTS] Frame marked as complete")
+            except Exception as e:
+                logger.warning(f"⚠️ [CosyVoice TTS] Failed to complete frame: {e}")
+        
         if isinstance(frame, CancelFrame):
             await super().cancel(frame)
         logger.debug("❌ [CosyVoice TTS] Service cancelled")

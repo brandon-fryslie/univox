@@ -16,6 +16,8 @@ export type MessageType =
   | 'agent_audio_start'
   | 'agent_audio_chunk'
   | 'agent_audio_end'
+  | 'chat_message'
+  | 'message_ack'
   | 'barge_in'
   | 'wake_word_detected'
   | 'interruption_word_detected'
@@ -131,6 +133,30 @@ export interface StatusUpdateMessage extends BaseMessage {
   details?: string;
 }
 
+/**
+ * Chat message from agent (for chat history display)
+ */
+export interface ChatMessage extends BaseMessage {
+  type: 'chat_message';
+  sender: 'user' | 'assistant';
+  text: string;
+  inReplyTo?: string;
+  metadata?: {
+    source?: string;
+    model?: string;
+    processedBy?: string;
+  };
+}
+
+/**
+ * Message acknowledgment
+ */
+export interface MessageAck extends BaseMessage {
+  type: 'message_ack';
+  inReplyTo: string;
+  status: 'received' | 'processing' | 'sent' | 'error';
+}
+
 // =============================================================================
 // State Sync Messages
 // =============================================================================
@@ -174,7 +200,9 @@ export type Message =
   | ConnectionHealthMessage
   | ErrorMessage
   | StatusUpdateMessage
-  | StateSyncMessage;
+  | StateSyncMessage
+  | ChatMessage
+  | MessageAck;
 
 // =============================================================================
 // Type Guards
@@ -206,6 +234,14 @@ export function isErrorMessage(msg: Message): msg is ErrorMessage {
 
 export function isStatusUpdateMessage(msg: Message): msg is StatusUpdateMessage {
   return msg.type === 'status_update';
+}
+
+export function isChatMessage(msg: Message): msg is ChatMessage {
+  return msg.type === 'chat_message';
+}
+
+export function isMessageAck(msg: Message): msg is MessageAck {
+  return msg.type === 'message_ack';
 }
 
 // =============================================================================

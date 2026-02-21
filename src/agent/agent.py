@@ -105,7 +105,8 @@ logger.remove()
 logger.add(
     sys.stderr,
     level=LOG_LEVEL,
-    format="<green>{time:YYYY-MM-DD HH:mm:ss.SSS}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>",
+    format="<green>{time:YYYY-MM-DD HH:mm:ss.SSS}</green> | <level>{level: <8}</level> |"
+    " <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>",
 )
 
 logger.info(f"📝 Logger initialized at level: {LOG_LEVEL}")
@@ -183,14 +184,107 @@ class TransportMonitor(FrameProcessor):
 
 
 # =============================================================================
+# CHAT RESPONSE PUBLISHER
+# =============================================================================
+
+class ChatResponsePublisher(FrameProcessor):
+    """
+    Captures LLM/assistant responses and publishes them to chat history via LiveKit data channel.
+    
+    This processor sits after the assistant aggregator in the pipeline and captures
+    TextFrames containing the assistant's response, then publishes them to the room
+    for display in the frontend chat history.
+    """
+    
+    def __init__(self, transport):
+        super().__init__()
+        self._transport = transport
+        self._current_response = ""
+        self._is_collecting = False
+        logger.info("💬 [ChatPublisher] Initialized")
+    
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        # Capture TextFrames from assistant
+        if isinstance(frame, TextFrame) and direction == FrameDirection.DOWNSTREAM:
+            if not self._is_collecting:
+                self._is_collecting = True
+                self._current_response = ""
+            
+            self._current_response += frame.text
+            
+            # Log partial response
+            logger.debug(f"📝 [ChatPublisher] Collecting: {frame.text[:30]}...")
+        
+        # When we get an InterruptionFrame or UserStartedSpeakingFrame, 
+        # the response is complete - publish it
+        if isinstance(frame, (InterruptionFrame, UserStartedSpeakingFrame)):
+            if self._is_collecting and self._current_response.strip():
+                await self._publish_response()
+            self._is_collecting = False
+            self._current_response = ""
+            
+            # IMPORTANT: Ensure InterruptionFrame is marked complete after processing
+            # This prevents "has not completed after 2.0s" warnings from LLMUserAggregator
+            if isinstance(frame, InterruptionFrame):
+                if hasattr(frame, 'complete') and callable(getattr(frame, 'complete', None)):
+                    try:
+                        await frame.complete()
+                        logger.debug("✅ [ChatPublisher] InterruptionFrame marked as complete")
+                    except Exception as e:
+                        logger.warning(f"⚠️ [ChatPublisher] Failed to complete frame: {e}")
+        
+        # Always propagate frame downstream
+        await super().process_frame(frame, direction)
+    
+    async def _publish_response(self):
+        """Publish the collected response to chat history."""
+        if not self._current_response.strip():
+            return
+        
+        response_text = self._current_response.strip()
+        logger.info(f"📤 [ChatPublisher] Publishing response: {response_text[:50]}...")
+        
+        payload = json.dumps({
+            "type": "chat_message",
+            "messageId": _generate_message_id(),
+            "timestamp": time.time() * 1000,
+            "sender": "assistant",
+            "text": response_text,
+            "metadata": {
+                "source": "voice_agent",
+                "model": "qwen2.5-coder-14b-instruct",
+            }
+        })
+        
+        try:
+            if hasattr(self._transport, "_client") and self._transport._client and self._transport._client.room:
+                await self._transport._client.room.local_participant.publish_data(
+                    payload.encode('utf-8'),
+                    reliable=True
+                )
+                logger.debug(f"✅ [ChatPublisher] Published to chat history")
+        except Exception as e:
+            logger.error(f"❌ [ChatPublisher] Failed to publish: {e}")
+
+
+# =============================================================================
 # EVENT HANDLERS
 # =============================================================================
 
-def register_event_handlers(transport, task, running_task, tts=None, keyword_interrupter=None):
+def register_event_handlers(transport, task, running_task, tts=None, llm=None, context=None, keyword_interrupter=None):
     """
     Register all LiveKit transport event handlers.
     
-    Event handlers are registered as closures to capture transport, task, running_task, and tts.
+    Event handlers are registered as closures to capture transport, task, running_task, tts, llm, and context.
+    
+    Args:
+        transport: LiveKit transport instance
+        task: Pipeline task
+        running_task: Current asyncio task
+        tts: TTS service instance (for cancellation)
+        llm: LLM service instance (for direct text processing)
+        context: LLM context (for conversation history)
+        keyword_interrupter: Keyword interrupter instance
     """
     # Track shutdown task to cancel if participant reconnects
     # Using dict as mutable container for the task reference
@@ -332,7 +426,7 @@ def register_event_handlers(transport, task, running_task, tts=None, keyword_int
             
             # Handle user text message
             if msg_type == "user_text":
-                await _handle_user_text(transport, task, json_data, p_id)
+                await _handle_user_text(transport, task, json_data, p_id, tts=tts, llm=llm, context=context)
                 return
             
             # Handle audio stream control
@@ -395,28 +489,75 @@ async def _handle_barge_in(transport, task, data, participant_id):
     })
 
 
-async def _handle_user_text(transport, task, data, participant_id):
-    """Handle text message from user."""
+async def _handle_user_text(transport, task, data, participant_id, tts=None, llm=None, context=None):
+    """
+    Handle text message from user - routes directly to LLM bypassing STT.
+    
+    This function:
+    1. Cancels any ongoing TTS synthesis (barge-in behavior)
+    2. Sends user text directly to LLM for processing via TranscriptionFrame
+    3. The pipeline handles LLM → TTS flow automatically
+    4. Response is sent via data channel through assistant aggregator
+    
+    Args:
+        transport: LiveKit transport instance
+        task: Pipeline task
+        data: Message data containing text and metadata
+        participant_id: ID of the participant sending the message
+        tts: TTS service instance (optional, for cancellation)
+        llm: LLM service instance (optional, for direct processing)
+        context: LLM context (optional, for conversation history)
+    """
     text = data.get("text", "").strip()
     metadata = data.get("metadata", {})
+    message_id = data.get("messageId", _generate_message_id())
+    timestamp = data.get("timestamp", "")
     
     if not text:
         logger.warning(f"⚠️ [Text] Empty message from {participant_id}")
         return
     
-    logger.info(f"💬 [Text] From {participant_id}: {text[:50]}...")
+    logger.info(f"💬 [Text] From {participant_id}: {text[:50]}... (id: {message_id})")
     
-    # Queue frames for processing
+    # Step 1: Send acknowledgment that message was received
+    # NOTE: We do NOT call tts.cancel() directly here to avoid orphaned InterruptionFrames.
+    # The InterruptionFrame queued below will propagate through the pipeline and reach TTS
+    # via the proper frame processing chain, ensuring frame completion tracking works.
+    ack_payload = json.dumps({
+        "type": "message_ack",
+        "messageId": _generate_message_id(),
+        "timestamp": time.time() * 1000,
+        "inReplyTo": message_id,
+        "status": "received",
+    })
+    
+    try:
+        if hasattr(transport, "_client") and transport._client and transport._client.room:
+            await transport._client.room.local_participant.publish_data(
+                ack_payload.encode('utf-8'),
+                reliable=True
+            )
+            logger.debug(f"📤 [Text] Sent acknowledgment for {message_id}")
+    except Exception as e:
+        logger.warning(f"⚠️ [Text] Failed to send acknowledgment: {e}")
+    
+    # Step 3: Queue frames for LLM processing via pipeline
+    # Using TranscriptionFrame bypasses STT and goes directly to LLM
+    # The pipeline flow: TranscriptionFrame → UserAggregator → LLM → TTS → Output
+    logger.debug(f"🔄 [Text] Queuing for LLM processing via pipeline")
+    
     await task.queue_frames([
-        InterruptionFrame(),  # Stop any ongoing TTS
-        UserStartedSpeakingFrame(),
-        TranscriptionFrame(
+        InterruptionFrame(),           # Stop any ongoing TTS
+        UserStartedSpeakingFrame(),    # Signal start of user input
+        TranscriptionFrame(            # The actual text (bypasses STT)
             user_id=participant_id,
-            timestamp=data.get("timestamp", ""),
+            timestamp=timestamp or str(time.time() * 1000),
             text=text,
         ),
-        UserStoppedSpeakingFrame(),
+        UserStoppedSpeakingFrame(),    # Signal end of user input
     ])
+    
+    logger.info(f"✅ [Text] Queued message for processing: {message_id}")
 
 
 async def _handle_audio_control(transport, task, data, participant_id):
@@ -730,8 +871,12 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     # Build Pipeline
     # -------------------------------------------------------------------------
     # Pipeline order:
-    #   Transport Input → KeywordInterrupter → STT → User Aggregator → LLM → TTS → Transport Output
+    #   Transport Input → KeywordInterrupter → STT → User Aggregator → LLM → TTS → Transport Output → Assistant Aggregator → ChatPublisher
     # The KeywordInterrupter is placed BEFORE STT to enable low-latency barge-in
+    # ChatPublisher captures responses and publishes to chat history
+    
+    # Create chat response publisher
+    chat_publisher = ChatResponsePublisher(transport)
     
     pipeline_processors = [
         transport.input(),      # 1. Receive user audio
@@ -749,6 +894,7 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         tts,                    # 5. Text-to-speech
         transport.output(),     # 6. Send audio to user
         assistant_aggregator,   # 7. Aggregate assistant text
+        chat_publisher,         # 8. Publish responses to chat history
     ])
     
     pipeline = Pipeline(pipeline_processors)
@@ -770,7 +916,7 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     # -------------------------------------------------------------------------
     # Register Event Handlers
     # -------------------------------------------------------------------------
-    register_event_handlers(transport, task, running_task, tts, keyword_interrupter=keyword_interrupter)
+    register_event_handlers(transport, task, running_task, tts=tts, llm=llm, context=context, keyword_interrupter=keyword_interrupter)
     
     # -------------------------------------------------------------------------
     # Run Pipeline
