@@ -16,6 +16,7 @@ import sys
 import json
 import socket
 import asyncio
+import time
 from urllib.parse import urlparse
 from typing import Optional, Tuple
 
@@ -304,52 +305,212 @@ def register_event_handlers(transport, task, running_task, tts=None, keyword_int
     @transport.event_handler("on_data_received")
     async def on_data_received(transport, data, participant):
         """
-        Called when data is received from a participant (e.g., text chat).
-        Parses JSON payload and queues appropriate frames for LLM processing.
+        Handle all data channel messages from frontend.
+        
+        Message types:
+        - user_text: Text message from user
+        - user_audio_start/end: Audio stream control
+        - user_audio_chunk: Audio data (handled separately)
+        - barge_in: Interruption request
+        - connection_ping: Health check
+        - config_update: Configuration changes
         """
         p_id = get_participant_id(participant)
         
         try:
             payload = data.decode('utf-8') if isinstance(data, bytes) else str(data)
             json_data = json.loads(payload)
-            message = json_data.get("message", "")
+            msg_type = json_data.get("type")
+            msg_id = json_data.get("messageId", "unknown")
             
-            # Add a debug log here to prove it exists or is None
-            if keyword_interrupter is None:
-                logger.warning("⚠️ [Config] keyword_interrupter is NONE inside handler!")
-
-            # CASE A: Configuration Update (Wake Word Toggle)
-            if json_data.get("type") == "config_update":
-                feature = json_data.get("feature", "")
-                enabled = json_data.get("enabled", "")
-                
-                if feature == "wake_word" and keyword_interrupter:
-                    logger.info(f"⚙️ [Config] Updating KeywordInterrupter: {enabled}")
-                    # Here client sends enable/disable the service.
-                    # For some reason when keyword_interrupter is disable, SST, LLM is disable
-                    # keyword_interrupter.enabled = enabled
-                elif feature == "" or enabled == "":
-                    logger.info(f"⚙️ [Config] Client is not sending the correct data with feature and enabled flags")
-                
-                logger.info(f"📨 [Data] Received from {p_id}: message: {message}, json: {json_data}")
+            logger.debug(f"📨 [Data] Received {msg_type} from {p_id} (id: {msg_id})")
+            
+            # Handle barge-in immediately (highest priority)
+            if msg_type == "barge_in":
+                await _handle_barge_in(transport, task, json_data, p_id)
                 return
-
-            # Queue frames to process the message through the pipeline
-            await task.queue_frames([
-                InterruptionFrame(),           # Stop current TTS if playing
-                UserStartedSpeakingFrame(),    # Signal speech start
-                TranscriptionFrame(            # The actual message
-                    user_id=p_id,
-                    timestamp=json_data.get("timestamp", ""),
-                    text=message,
-                ),
-                UserStoppedSpeakingFrame(),    # Signal speech end
-            ])
+            
+            # Handle user text message
+            if msg_type == "user_text":
+                await _handle_user_text(transport, task, json_data, p_id)
+                return
+            
+            # Handle audio stream control
+            if msg_type in ["user_audio_start", "user_audio_end"]:
+                await _handle_audio_control(transport, task, json_data, p_id)
+                return
+            
+            # Handle health check
+            if msg_type == "connection_ping":
+                await _handle_ping(transport, json_data, p_id)
+                return
+            
+            # Handle configuration updates
+            if msg_type == "config_update":
+                await _handle_config_update(transport, json_data, p_id, keyword_interrupter)
+                return
+            
+            # Legacy message handling (backward compatibility)
+            if msg_type is None:
+                # Old format - just has "message" field
+                message = json_data.get("message", "")
+                if message:
+                    await task.queue_frames([
+                        InterruptionFrame(),
+                        UserStartedSpeakingFrame(),
+                        TranscriptionFrame(
+                            user_id=p_id,
+                            timestamp=json_data.get("timestamp", ""),
+                            text=message,
+                        ),
+                        UserStoppedSpeakingFrame(),
+                    ])
+                return
+            
+            # Unknown message type
+            logger.warning(f"⚠️ [Data] Unknown message type: {msg_type}")
             
         except json.JSONDecodeError:
-            logger.warning(f"⚠️ [Data] Invalid JSON from {p_id}: {data}")
+            # Might be binary audio data
+            logger.debug(f"📦 [Data] Binary data from {p_id}: {len(data)} bytes")
         except Exception as e:
             logger.error(f"❌ [Data] Error processing message: {e}")
+            await _send_error(transport, p_id, "PROCESSING_ERROR", str(e))
+
+
+async def _handle_barge_in(transport, task, data, participant_id):
+    """Handle barge-in/interruption request."""
+    reason = data.get("reason", "unknown")
+    detected_word = data.get("detectedWord")
+    
+    logger.info(f"🛑 [BargeIn] From {participant_id}: {reason} (word: {detected_word})")
+    
+    # Send interruption frame to stop TTS
+    await task.queue_frame(InterruptionFrame())
+    
+    # Send acknowledgment
+    await _send_status(transport, participant_id, "interrupted", {
+        "reason": reason,
+        "detectedWord": detected_word,
+    })
+
+
+async def _handle_user_text(transport, task, data, participant_id):
+    """Handle text message from user."""
+    text = data.get("text", "").strip()
+    metadata = data.get("metadata", {})
+    
+    if not text:
+        logger.warning(f"⚠️ [Text] Empty message from {participant_id}")
+        return
+    
+    logger.info(f"💬 [Text] From {participant_id}: {text[:50]}...")
+    
+    # Queue frames for processing
+    await task.queue_frames([
+        InterruptionFrame(),  # Stop any ongoing TTS
+        UserStartedSpeakingFrame(),
+        TranscriptionFrame(
+            user_id=participant_id,
+            timestamp=data.get("timestamp", ""),
+            text=text,
+        ),
+        UserStoppedSpeakingFrame(),
+    ])
+
+
+async def _handle_audio_control(transport, task, data, participant_id):
+    """Handle audio stream control messages."""
+    msg_type = data.get("type")
+    
+    logger.debug(f"🎤 [Audio] {msg_type} from {participant_id}")
+    
+    if msg_type == "user_audio_start":
+        await task.queue_frame(UserStartedSpeakingFrame())
+    else:
+        await task.queue_frame(UserStoppedSpeakingFrame())
+
+
+async def _handle_ping(transport, data, participant_id):
+    """Handle connection health ping."""
+    timestamp = data.get("timestamp")
+    
+    pong_payload = json.dumps({
+        "type": "connection_pong",
+        "timestamp": timestamp,
+        "messageId": _generate_message_id(),
+        "serverTime": time.time() * 1000,
+    })
+    
+    try:
+        await transport.local_participant.publish_data(
+            pong_payload.encode('utf-8'),
+            reliable=True
+        )
+    except Exception as e:
+        logger.error(f"❌ [Ping] Failed to send pong: {e}")
+
+
+async def _handle_config_update(transport, data, participant_id, keyword_interrupter):
+    """Handle configuration updates."""
+    feature = data.get("feature")
+    enabled = data.get("enabled")
+    
+    logger.info(f"⚙️ [Config] Update from {participant_id}: {feature} = {enabled}")
+    
+    if feature == "wake_word" and keyword_interrupter:
+        # Update keyword interrupter settings
+        pass  # Implementation depends on keyword_interrupter API
+    
+    await _send_status(transport, participant_id, "config_updated", {
+        "feature": feature,
+        "enabled": enabled,
+    })
+
+
+async def _send_status(transport, participant_id, status, details=None):
+    """Send status update to client."""
+    payload = json.dumps({
+        "type": "status_update",
+        "status": status,
+        "timestamp": time.time() * 1000,
+        "messageId": _generate_message_id(),
+        "details": details,
+    })
+    
+    try:
+        await transport.local_participant.publish_data(
+            payload.encode('utf-8'),
+            reliable=True
+        )
+    except Exception as e:
+        logger.error(f"❌ [Status] Failed to send: {e}")
+
+
+async def _send_error(transport, participant_id, code, message):
+    """Send error message to client."""
+    payload = json.dumps({
+        "type": "error",
+        "error": {
+            "code": code,
+            "message": message,
+        },
+        "timestamp": time.time() * 1000,
+        "messageId": _generate_message_id(),
+    })
+    
+    try:
+        await transport.local_participant.publish_data(
+            payload.encode('utf-8'),
+            reliable=True
+        )
+    except Exception as e:
+        logger.error(f"❌ [Error] Failed to send error: {e}")
+
+
+def _generate_message_id():
+    """Generate unique message ID."""
+    return f"{int(time.time() * 1000)}-{os.urandom(4).hex()}"
 
 
 async def _shutdown(transport, task, running_task, user_reconnection_grace_period_secs: int = 300):

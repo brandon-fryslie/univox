@@ -26,6 +26,7 @@ import {
   useParticipants,
 } from "@livekit/components-react";
 import { Room } from "livekit-client";
+import { useGenieCommunication, useMobileResponsive, useVideoGridLayout } from "@/hooks";
 
 // Types
 export type InteractionMode = "text" | "audio" | "video";
@@ -53,6 +54,11 @@ const WAKE_WORDS = [
 ];
 
 const INTERRUPT_WORDS = ["stop", "wait", "hold on", "quiet", "shut up"];
+
+const LIVEKIT_CONFIG = {
+  wsUrl: process.env.NEXT_PUBLIC_LIVEKIT_URL || "wss://localhost:7880",
+  apiUrl: process.env.NEXT_PUBLIC_LIVEKIT_API_URL || "http://localhost:8000",
+};
 
 // --- Helper: Portal Component ---
 const Portal = ({ children }: { children: React.ReactNode }) => {
@@ -197,11 +203,6 @@ const AudioVisualizer = ({ active }: { active: boolean }) => {
 };
 
 // --- Logic Components ---
-
-const LIVEKIT_CONFIG = {
-  wsUrl: process.env.NEXT_PUBLIC_LIVEKIT_URL || "wss://localhost:7880",
-  apiUrl: process.env.NEXT_PUBLIC_LIVEKIT_API_URL || "http://localhost:8000",
-};
 
 const generateUserIdentity = () => `user-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
 
@@ -472,65 +473,105 @@ const ConferenceGrid = ({
   isAgentSpeaking: boolean;
   voiceStatus: string;
 }) => {
+  const { layout, participantTiles, gridStyles } = useVideoGridLayout();
+  const participants = useParticipants();
+  const { localParticipant } = useLocalParticipant();
+
   const tileVariants = {
     hidden: { opacity: 0, scale: 0.9 },
     visible: { opacity: 1, scale: 1 },
   };
 
-  return (
-    <div className="w-full h-full p-2 overflow-hidden">
-      <div
-        className="grid gap-4 w-full h-full content-center items-center justify-center"
-        style={{
-          gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
-        }}
-      >
-        <motion.div
-          variants={tileVariants}
-          initial="hidden"
-          animate="visible"
-          className="relative aspect-video rounded-[24px] overflow-hidden bg-softgray-800 border-2 border-softgray-700 shadow-inner group w-full h-full max-h-[250px]"
-        >
-          {isCameraOn ? (
-            <div className="absolute inset-0 bg-softgray-700 flex items-center justify-center">
-              <span className="text-4xl">📷</span>
-              <p className="absolute bottom-4 text-white/50 text-xs">Camera Feed</p>
-            </div>
-          ) : (
-            <div className="absolute inset-0 flex flex-col items-center justify-center">
-              <div className="w-20 h-20 rounded-full bg-softgray-600 flex items-center justify-center text-4xl border-4 border-softgray-500">
-                👤
-              </div>
-              <p className="mt-3 text-softgray-400 text-sm font-medium">You</p>
-            </div>
-          )}
-          <div className="absolute bottom-3 left-3 bg-black/40 backdrop-blur-md px-2 py-1 rounded-full border border-white/10 flex items-center gap-1.5">
-            <div className={`w-2 h-2 rounded-full ${isMicOn ? "bg-lime-500 animate-pulse" : "bg-red-500"}`} />
-            <span className="text-white/90 text-[10px] font-medium">
-               {isMicOn ? "Mic On" : "Mic Off"}
-            </span>
-          </div>
-        </motion.div>
+  // Render participant tile
+  const renderParticipantTile = (participant: typeof participantTiles[0], index: number) => {
+    const isLocal = participant.isLocal;
+    const isAgent = participant.isAgent;
+    const isSpeaking = participant.isSpeaking || (isAgent && isAgentSpeaking);
 
-        <motion.div
-          variants={tileVariants}
-          initial="hidden"
-          animate="visible"
-          className={`relative aspect-video rounded-[24px] overflow-hidden border-2 shadow-lg transition-colors duration-500 w-full h-full max-h-[250px] ${
-            isAgentSpeaking ? "border-lime-400 bg-blueberry-900" : "border-blueberry-200 bg-gradient-to-br from-blueberry-600 to-blueberry-800"
-          }`}
-        >
+    return (
+      <motion.div
+        key={participant.id}
+        variants={tileVariants}
+        initial="hidden"
+        animate="visible"
+        transition={{ delay: index * 0.1 }}
+        className={`relative rounded-[24px] overflow-hidden border-2 transition-all duration-300 ${
+          isSpeaking
+            ? 'border-lime-400 shadow-[0_0_20px_rgba(132,204,22,0.5)]'
+            : 'border-softgray-700'
+        } ${
+          isAgent
+            ? 'bg-gradient-to-br from-blueberry-600 to-blueberry-800'
+            : 'bg-softgray-800'
+        }`}
+      >
+        {isLocal ? (
+          // Local participant (You)
+          <div className="absolute inset-0 flex flex-col items-center justify-center">
+            {isCameraOn ? (
+              <div className="absolute inset-0 bg-softgray-700 flex items-center justify-center">
+                <span className="text-4xl">📷</span>
+                <p className="absolute bottom-4 text-white/50 text-xs">Camera Feed</p>
+              </div>
+            ) : (
+              <>
+                <div className="w-20 h-20 rounded-full bg-softgray-600 flex items-center justify-center text-4xl border-4 border-softgray-500">
+                  👤
+                </div>
+                <p className="mt-3 text-softgray-400 text-sm font-medium">You</p>
+              </>
+            )}
+            <div className="absolute bottom-3 left-3 bg-black/40 backdrop-blur-md px-2 py-1 rounded-full border border-white/10 flex items-center gap-1.5">
+              <div className={`w-2 h-2 rounded-full ${isMicOn ? 'bg-lime-500 animate-pulse' : 'bg-red-500'}`} />
+              <span className="text-white/90 text-[10px] font-medium">
+                {isMicOn ? 'Mic On' : 'Mic Off'}
+              </span>
+            </div>
+          </div>
+        ) : isAgent ? (
+          // Agent (Genie)
           <div className="absolute inset-0 flex flex-col items-center justify-center p-4">
             <div className="w-28 h-28 relative">
-               <GenieAvatar isSpeaking={isAgentSpeaking} isListening={isMicOn} />
+              <GenieAvatar isSpeaking={isAgentSpeaking} isListening={isMicOn} />
             </div>
             <div className="mt-2 flex items-center gap-2 bg-black/20 backdrop-blur-md px-3 py-1 rounded-full">
-               <span className="text-white text-xs font-bold tracking-wide">GENIE AI</span>
-               {isAgentSpeaking && <AudioVisualizer active={true} />}
+              <span className="text-white text-xs font-bold tracking-wide">GENIE AI</span>
+              {isAgentSpeaking && <AudioVisualizer active={true} />}
             </div>
           </div>
-        </motion.div>
-      </div>
+        ) : (
+          // Other remote participant
+          <div className="absolute inset-0 flex flex-col items-center justify-center">
+            <div className="w-20 h-20 rounded-full bg-softgray-600 flex items-center justify-center text-4xl border-4 border-softgray-500">
+              👤
+            </div>
+            <p className="mt-3 text-softgray-400 text-sm font-medium">
+              {participant.identity}
+            </p>
+            {isSpeaking && (
+              <div className="absolute bottom-3 left-3 bg-lime-500/20 backdrop-blur-md px-2 py-1 rounded-full border border-lime-500/30">
+                <span className="text-lime-400 text-[10px] font-bold">SPEAKING</span>
+              </div>
+            )}
+          </div>
+        )}
+      </motion.div>
+    );
+  };
+
+  return (
+    <div className="w-full h-full p-2 overflow-hidden">
+      {participants.length === 0 ? (
+        // Waiting for agent
+        <div className="w-full h-full flex flex-col items-center justify-center">
+          <div className="w-12 h-12 border-2 border-blueberry-500 border-t-transparent rounded-full animate-spin mb-4" />
+          <p className="text-softgray-500 animate-pulse">Waiting for Agent to join...</p>
+        </div>
+      ) : (
+        <div style={gridStyles}>
+          {participantTiles.map((tile, index) => renderParticipantTile(tile, index))}
+        </div>
+      )}
     </div>
   );
 };
@@ -569,6 +610,40 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   const dragControls = useDragControls();
   const dragStartPos = useRef<{ x: number; y: number } | null>(null);
 
+  // Mobile responsive hook
+  const { isMobile, getResponsiveWindowStyles } = useMobileResponsive();
+
+  // Genie communication hook (for token, use a state or prop in real implementation)
+  const [token, setToken] = useState<string>("");
+  
+  const { state: commState, actions: commActions } = useGenieCommunication({
+    liveKitUrl: LIVEKIT_CONFIG.wsUrl,
+    token: token || "",
+    roomName: "univox-room",
+    wakeWords: WAKE_WORDS,
+    interruptWords: INTERRUPT_WORDS,
+    onAgentMessage: (text) => {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: Date.now().toString(),
+          text,
+          sender: "bot",
+          timestamp: new Date(),
+        },
+      ]);
+    },
+    onConnectionStateChange: (status) => {
+      const statusMap: Record<string, string> = {
+        connected: "Connected",
+        reconnecting: "Reconnecting...",
+        disconnected: "Disconnected",
+        error: "Connection Error",
+      };
+      setVoiceStatus(statusMap[status] || status);
+    },
+  });
+
   useEffect(() => {
     onModeChange?.(interactionMode);
   }, [interactionMode, onModeChange]);
@@ -588,6 +663,8 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
 
   const handleSend = () => {
     if (!inputText.trim()) return;
+    
+    // Add to local UI immediately for feedback
     const userMsg: Message = {
       id: Date.now().toString(),
       text: inputText,
@@ -595,29 +672,14 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
       timestamp: new Date(),
     };
     setMessages((prev) => [...prev, userMsg]);
+    
+    // Send via communication layer
+    commActions.sendMessage(inputText, {
+      questionId: currentQuestionId,
+    });
+    
     setInputText("");
     onMessageSent?.(inputText);
-
-    setTimeout(() => {
-      setIsAgentSpeaking(true);
-      const responses = [
-        "I hear you! Let me work my magic on that question. ✨",
-        "Your wish is my command! Processing that now... 🧞‍♂️",
-        "Ah, an interesting query! Let me consult the ancient scrolls.",
-        "Abracadabra! Here is what I found for you."
-      ];
-      const randomResponse = responses[Math.floor(Math.random() * responses.length)];
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: Date.now().toString(),
-          text: randomResponse,
-          sender: "bot",
-          timestamp: new Date(),
-        },
-      ]);
-      setTimeout(() => setIsAgentSpeaking(false), 3000);
-    }, 800);
   };
 
   const handleKeyPress = (e: React.KeyboardEvent) => {
@@ -627,16 +689,11 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
     }
   };
 
-  const handleMicClick = () => {
-    const newMicState = !isMicOn;
-    setIsMicOn(newMicState);
-    if (newMicState) {
-      setInteractionMode("audio");
-      document.getElementById("livekit-mic-toggle")?.click();
-    } else {
-      document.getElementById("livekit-mic-toggle")?.click();
-    }
-  };
+  const handleMicClick = useCallback(async () => {
+    await commActions.toggleMicrophone();
+    setIsMicOn((prev) => !prev);
+    setInteractionMode((prev) => (prev === "audio" ? "text" : "audio"));
+  }, [commActions]);
 
   const handleCameraClick = () => {
     const newCamState = !isCameraOn;
@@ -800,7 +857,7 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
       <VoiceSession onStatusChange={setVoiceStatus} onAgentSpeakingChange={setIsAgentSpeaking} />
       <AnimatePresence>{showStuckToast && !isOpen && (<motion.div initial={{ opacity: 0, y: 50 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 20 }} onClick={handleExpand} className="fixed bottom-32 right-6 z-40 cursor-pointer hidden md:block"><div className="bg-white px-5 py-4 rounded-2xl shadow-xl border-l-4 border-tangerine-500 max-w-[280px]"><p className="font-bold text-sm text-softgray-800">💡 Stuck?</p><p className="text-xs text-softgray-500">Rub the lamp for a hint!</p></div></motion.div>)}</AnimatePresence>
       <motion.div drag={!isFullScreen} dragListener={false} dragControls={dragControls} dragMomentum={false} className="fixed z-50 bottom-4 right-4 md:bottom-6 md:right-6 flex flex-col items-end gap-3">
-        {!isFullScreen && (<>{AnimatePresence && isOpen && renderUIContent()}{renderControlDeck()}</>)}
+        {!isFullScreen && (<>{isOpen && renderUIContent()}{renderControlDeck()}</>)}
       </motion.div>
       {isFullScreen && (<Portal><div className="fixed inset-0 z-[100] pointer-events-none">{renderUIContent()}{renderControlDeck()}</div></Portal>)}
     </>
