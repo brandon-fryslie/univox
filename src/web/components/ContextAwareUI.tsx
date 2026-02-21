@@ -68,34 +68,90 @@ const Portal = ({ children }: { children: React.ReactNode }) => {
 
 const GenieAvatar = ({ isListening, isSpeaking }: { isListening?: boolean; isSpeaking?: boolean }) => (
   <svg viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" className="w-full h-full drop-shadow-xl">
-    <circle cx="50" cy="50" r="45" fill="url(#genieGlow)" opacity={isSpeaking ? 0.8 : 0.4} />
+    <circle cx="50" cy="50" r="45" fill="url(#genieGlow)" opacity={isSpeaking ? 0.9 : 0.4}>
+       {isSpeaking && <animate attributeName="opacity" values="0.4; 0.9; 0.6; 0.9; 0.4" dur="2s" repeatCount="indefinite" />}
+    </circle>
     <defs>
       <radialGradient id="genieGlow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(50 50) rotate(90) scale(45)">
         <stop stopColor="#4F46E5" />
         <stop offset="1" stopColor="#4F46E5" stopOpacity="0" />
       </radialGradient>
     </defs>
-    <path d="M20 90 C 20 80, 80 80, 80 90" fill="#4338CA" />
-    <path d="M50 85 C 75 85, 85 60, 85 45 C 85 25, 70 10, 50 10 C 30 10, 15 25, 15 45 C 15 60, 25 85, 50 85 Z" fill="#4F46E5" stroke="#312E81" strokeWidth="2" />
-    <path d="M50 10 C 50 0, 60 0, 60 5" stroke="#312E81" strokeWidth="3" strokeLinecap="round" />
-    <circle cx="60" cy="5" r="3" fill="#FCD34D" />
-    <ellipse cx="38" cy="40" rx="6" ry="8" fill="white" />
-    <ellipse cx="62" cy="40" rx="6" ry="8" fill="white" />
-    <circle cx="38" cy="40" r="2" fill="#1E1B4B" />
-    <circle cx="62" cy="40" r="2" fill="#1E1B4B" />
-    <path d={isListening ? "M30 30 Q38 25 46 30" : "M30 28 Q38 22 46 28"} stroke="#1E1B4B" strokeWidth="2" strokeLinecap="round" />
-    <path d={isListening ? "M54 30 Q62 25 70 30" : "M54 28 Q62 22 70 28"} stroke="#1E1B4B" strokeWidth="2" strokeLinecap="round" />
-    {isSpeaking ? (
+
+    <g>
+      {isSpeaking && (
+        <animateTransform 
+          attributeName="transform" 
+          type="rotate" 
+          values="0 50 90; 3 50 90; 0 50 90; -3 50 90; 0 50 90" 
+          dur="4s" 
+          repeatCount="indefinite" 
+        />
+      )}
+      <path d="M20 90 C 20 80, 80 80, 80 90" fill="#4338CA" />
+      <path d="M50 85 C 75 85, 85 60, 85 45 C 85 25, 70 10, 50 10 C 30 10, 15 25, 15 45 C 15 60, 25 85, 50 85 Z" fill="#4F46E5" stroke="#312E81" strokeWidth="2" />
       <g>
-        <animate attributeName="opacity" values="1;0.8;1" dur="0.2s" repeatCount="indefinite" />
-        <ellipse cx="50" cy="65" rx="10" ry="2" fill="#1E1B4B">
-           <animate attributeName="ry" values="2; 8; 3; 10; 2" dur="0.4s" repeatCount="indefinite" />
+        <path d="M50 10 C 50 0, 60 0, 60 5" stroke="#312E81" strokeWidth="3" strokeLinecap="round">
+           {isSpeaking && <animate attributeName="d" values="M50 10 C 50 0, 60 0, 60 5; M50 10 C 50 -5, 65 -2, 60 8; M50 10 C 50 0, 60 0, 60 5" dur="1.2s" repeatCount="indefinite" />}
+        </path>
+        <circle cx="60" cy="5" r="3" fill="#FCD34D" />
+      </g>
+      <g>
+        <ellipse cx="38" cy="40" rx="6" ry="8" fill="white" />
+        <ellipse cx="62" cy="40" rx="6" ry="8" fill="white" />
+        <g>
+           <circle cx="38" cy="40" r="2.5" fill="#1E1B4B" />
+           <circle cx="62" cy="40" r="2.5" fill="#1E1B4B" />
+           {isListening && !isSpeaking && (
+             <animateTransform attributeName="transform" type="translate" values="0 0; 2 0; -2 0; 0 0" dur="5s" repeatCount="indefinite" />
+           )}
+        </g>
+        <ellipse cx="38" cy="40" rx="6" ry="0" fill="#4F46E5">
+           <animate attributeName="ry" values="0; 8; 0; 0; 0" keyTimes="0; 0.02; 0.04; 0.6; 1" dur="6s" repeatCount="indefinite" />
+        </ellipse>
+        <ellipse cx="62" cy="40" rx="6" ry="0" fill="#4F46E5">
+           <animate attributeName="ry" values="0; 8; 0; 0; 0" keyTimes="0; 0.02; 0.04; 0.6; 1" dur="6s" repeatCount="indefinite" />
         </ellipse>
       </g>
-    ) : (
-      <path d="M40 60 Q50 68 60 60" stroke="#1E1B4B" strokeWidth="3" strokeLinecap="round" fill="none" />
-    )}
-    <path d="M50 85 L 53 90 L 47 90 Z" fill="#1E1B4B" />
+      <g>
+         {isSpeaking && (
+            <animateTransform attributeName="transform" type="translate" 
+              values="0 0; 0 -3; 0 -1; 0 -4; 0 0" 
+              keyTimes="0; 0.2; 0.5; 0.7; 1"
+              dur="1.5s" 
+              repeatCount="indefinite" 
+            />
+         )}
+         <path d={isListening ? "M30 30 Q38 25 46 30" : "M30 28 Q38 22 46 28"} stroke="#1E1B4B" strokeWidth="2.5" strokeLinecap="round" fill="none" />
+         <path d={isListening ? "M54 30 Q62 25 70 30" : "M54 28 Q62 22 70 28"} stroke="#1E1B4B" strokeWidth="2.5" strokeLinecap="round" fill="none" />
+      </g>
+      {isSpeaking ? (
+        <g>
+          <path fill="#1E1B4B" stroke="#1E1B4B" strokeWidth="1">
+            <animate attributeName="d" 
+              dur="0.8s" 
+              repeatCount="indefinite"
+              values="
+                M42 65 Q50 65 58 65;
+                M40 65 Q50 82 60 65;
+                M45 65 Q50 75 55 65;
+                M38 65 Q50 70 62 65;
+                M40 65 Q50 82 60 65
+              "
+              keyTimes="0; 0.25; 0.5; 0.75; 1"
+            />
+          </path>
+          <path d="M46 70 Q50 75 54 70" stroke="#F87171" strokeWidth="2" strokeLinecap="round" opacity="0.8">
+             <animate attributeName="d" values="M46 70 Q50 75 54 70; M46 75 Q50 80 54 75; M46 70 Q50 75 54 70" dur="0.8s" repeatCount="indefinite" />
+          </path>
+        </g>
+      ) : (
+        <path d="M40 60 Q50 68 60 60" stroke="#1E1B4B" strokeWidth="3" strokeLinecap="round" fill="none">
+           {isListening && <animate attributeName="d" values="M40 60 Q50 68 60 60; M40 60 Q50 72 60 60; M40 60 Q50 68 60 60" dur="2s" repeatCount="indefinite" />}
+        </path>
+      )}
+      <path d="M50 85 L 53 90 L 47 90 Z" fill="#1E1B4B" />
+    </g>
   </svg>
 );
 
@@ -429,7 +485,6 @@ const ConferenceGrid = ({
           gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
         }}
       >
-        {/* 1. USER TILE (Left - First Child) */}
         <motion.div
           variants={tileVariants}
           initial="hidden"
@@ -449,7 +504,6 @@ const ConferenceGrid = ({
               <p className="mt-3 text-softgray-400 text-sm font-medium">You</p>
             </div>
           )}
-          
           <div className="absolute bottom-3 left-3 bg-black/40 backdrop-blur-md px-2 py-1 rounded-full border border-white/10 flex items-center gap-1.5">
             <div className={`w-2 h-2 rounded-full ${isMicOn ? "bg-lime-500 animate-pulse" : "bg-red-500"}`} />
             <span className="text-white/90 text-[10px] font-medium">
@@ -458,7 +512,6 @@ const ConferenceGrid = ({
           </div>
         </motion.div>
 
-        {/* 2. AGENT TILE (Right - Second Child) */}
         <motion.div
           variants={tileVariants}
           initial="hidden"
@@ -504,13 +557,11 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   const [isMicOn, setIsMicOn] = useState(false);
   const [isCameraOn, setIsCameraOn] = useState(false);
   
-  // Window State
-  const [windowSize, setWindowSize] = useState({ width: 900, height: 600 });
+  const [windowSize, setWindowSize] = useState({ width: 765, height: 510 }); // Reduced by ~15% from 900x600
   const [isFullScreen, setIsFullScreen] = useState(false);
-  const [isTheaterMode, setIsTheaterMode] = useState(false); // Theater Mode Toggle
+  const [isTheaterMode, setIsTheaterMode] = useState(false); 
   const [sidebarWidth, setSidebarWidth] = useState(340);
   
-  // Resizing States
   const [isResizingWindow, setIsResizingWindow] = useState(false);
   const [isResizingSplit, setIsResizingSplit] = useState(false);
 
@@ -548,16 +599,25 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
     onMessageSent?.(inputText);
 
     setTimeout(() => {
+      setIsAgentSpeaking(true);
+      const responses = [
+        "I hear you! Let me work my magic on that question. ✨",
+        "Your wish is my command! Processing that now... 🧞‍♂️",
+        "Ah, an interesting query! Let me consult the ancient scrolls.",
+        "Abracadabra! Here is what I found for you."
+      ];
+      const randomResponse = responses[Math.floor(Math.random() * responses.length)];
       setMessages((prev) => [
         ...prev,
         {
           id: Date.now().toString(),
-          text: "I hear you! Let me work my magic on that question. ✨",
+          text: randomResponse,
           sender: "bot",
           timestamp: new Date(),
         },
       ]);
-    }, 1000);
+      setTimeout(() => setIsAgentSpeaking(false), 3000);
+    }, 800);
   };
 
   const handleKeyPress = (e: React.KeyboardEvent) => {
@@ -589,25 +649,17 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   const toggleFullScreen = () => setIsFullScreen(!isFullScreen);
   const toggleTheaterMode = () => setIsTheaterMode(!isTheaterMode);
 
-  // --- GENIE ICON LOGIC: Click to Toggle, Drag to Move ---
   const handleGeniePointerDown = (e: React.PointerEvent) => {
-    dragControls.start(e);
+    if (!isFullScreen) dragControls.start(e);
     dragStartPos.current = { x: e.clientX, y: e.clientY };
   };
 
   const handleGenieClick = (e: React.MouseEvent) => {
     if (!dragStartPos.current) return;
     const dist = Math.hypot(e.clientX - dragStartPos.current.x, e.clientY - dragStartPos.current.y);
-    
-    // Only verify click if moved less than 5px
     if (dist < 5) {
-      if (isFullScreen) {
-         // If Full Screen, Restore Down (Don't close/disappear input)
-         setIsFullScreen(false);
-      } else {
-         // Normal Toggle
-         setIsOpen(!isOpen);
-      }
+      if (isFullScreen) setIsFullScreen(false);
+      else setIsOpen(!isOpen);
     }
     dragStartPos.current = null;
   };
@@ -632,7 +684,7 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
         const anchorX = window.innerWidth - 24;
         const anchorY = window.innerHeight - 24;
         const newWidth = Math.max(500, anchorX - e.clientX);
-        const newHeight = Math.max(500, anchorY - e.clientY);
+        const newHeight = Math.max(300, anchorY - e.clientY);
         setWindowSize({ width: newWidth, height: newHeight });
       }
 
@@ -654,7 +706,6 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
     };
   }, [isResizingWindow, isResizingSplit]);
 
-  // UI Renderer
   const renderUIContent = () => (
     <motion.div
       initial={{ opacity: 0, scale: 0.8, y: 20, originY: 1 }}
@@ -664,103 +715,55 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
       style={isFullScreen ? { position: 'fixed', inset: 0, width: '100vw', height: '100vh', zIndex: 100, borderRadius: 0 } : { width: windowSize.width, height: windowSize.height }}
       className={`bg-cloud-50 shadow-2xl overflow-hidden flex flex-col md:flex-row p-2 gap-2 pointer-events-auto ${!isFullScreen && "absolute bottom-[110%] right-0 border-0 md:border-2 md:border-softgray-100 rounded-none md:rounded-[2rem] origin-bottom-right"}`}
     >
-      
-      {/* Resize Handle */}
       {!isFullScreen && (
-        <div 
-           onMouseDown={handleResizeWindowStart}
-           className="absolute top-0 left-0 w-8 h-8 z-50 cursor-nw-resize flex items-center justify-center hover:bg-black/10 rounded-br-xl transition-colors"
-        >
+        <div onMouseDown={handleResizeWindowStart} className="absolute top-0 left-0 w-8 h-8 z-50 cursor-nw-resize flex items-center justify-center hover:bg-black/10 rounded-br-xl transition-colors pointer-events-auto">
            <Grip className="w-4 h-4 text-softgray-400 rotate-90" />
         </div>
       )}
 
-      {/* LEFT PANEL: CONFERENCE STAGE */}
       <div className="relative flex-1 bg-softgray-50 rounded-[1.5rem] overflow-hidden flex flex-col h-[55%] md:h-full w-full border border-softgray-100 shadow-inner">
-         
-         {/* HEADER */}
-         <div 
-           onPointerDown={(e) => !isFullScreen && dragControls.start(e)}
-           className={`hidden md:flex items-center justify-between px-6 py-3 bg-white/50 backdrop-blur-sm border-b border-softgray-100 ${!isFullScreen && "cursor-move"}`}
-         >
+         <div onPointerDown={(e) => !isFullScreen && dragControls.start(e)} className={`hidden md:flex items-center justify-between px-6 py-3 bg-white/50 backdrop-blur-sm border-b border-softgray-100 ${!isFullScreen && "cursor-move"}`}>
             <div className="flex items-center gap-2">
                <div className="w-6 h-6"><GenieLamp /></div>
                <span className="font-fredoka font-bold text-blueberry-600 select-none">Univox</span>
             </div>
-            
-            {/* Header Controls */}
             <div className="flex items-center gap-2 pointer-events-auto">
                {!isFullScreen && (
-                <div className="flex items-center gap-1 bg-softgray-100 rounded-full px-2 py-1 mr-2">
+                <div 
+                  onPointerDown={(e) => dragControls.start(e)} 
+                  className="flex items-center gap-1 bg-softgray-100 rounded-full px-2 py-1 mr-2 cursor-grab active:cursor-grabbing hover:bg-softgray-200 transition-colors"
+                >
                    <Move className="w-3 h-3 text-softgray-400" />
                    <span className="text-[10px] text-softgray-500 font-medium">Drag</span>
                 </div>
                )}
-
-               {/* THEATER MODE TOGGLE (Tv/Chat Icon) */}
-               <button 
-                onClick={toggleTheaterMode} 
-                className="p-2 hover:bg-softgray-100 rounded-full transition-colors"
-                title={isTheaterMode ? "Show Chat" : "Theater Mode"}
-              >
+               <button onClick={toggleTheaterMode} className="p-2 hover:bg-softgray-100 rounded-full transition-colors" title={isTheaterMode ? "Show Chat" : "Theater Mode"}>
                 {isTheaterMode ? <MessageSquare className="w-4 h-4 text-softgray-500" /> : <Tv className="w-4 h-4 text-softgray-500" />}
               </button>
             </div>
          </div>
-
          <div className="md:hidden flex items-center justify-between px-4 py-3 bg-white border-b border-softgray-100">
-            <div className="flex items-center gap-2">
-               <div className="w-6 h-6"><GenieLamp /></div>
-               <span className="font-fredoka font-bold text-blueberry-600">Univox</span>
-            </div>
-            <button onClick={handleCollapse} className="p-2 bg-softgray-100 rounded-full">
-               <Minimize2 className="w-4 h-4 text-softgray-600" />
-            </button>
+            <div className="flex items-center gap-2"><div className="w-6 h-6"><GenieLamp /></div><span className="font-fredoka font-bold text-blueberry-600">Univox</span></div>
+            <button onClick={handleCollapse} className="p-2 bg-softgray-100 rounded-full"><Minimize2 className="w-4 h-4 text-softgray-600" /></button>
          </div>
-
-         <ConferenceGrid 
-           isMicOn={isMicOn}
-           isCameraOn={isCameraOn}
-           isAgentSpeaking={isAgentSpeaking}
-           voiceStatus={voiceStatus}
-         />
+         <ConferenceGrid isMicOn={isMicOn} isCameraOn={isCameraOn} isAgentSpeaking={isAgentSpeaking} voiceStatus={voiceStatus} />
       </div>
 
-      {/* SPLIT PANE HANDLE */}
       {!isTheaterMode && (
-        <div 
-          onMouseDown={handleSplitStart}
-          className="hidden md:flex w-1 cursor-col-resize items-center justify-center hover:bg-blueberry-100 rounded-full transition-colors mx-0.5"
-        >
-           <GripVertical className="w-3 h-3 text-softgray-300" />
+        <div onMouseDown={handleSplitStart} className="hidden md:block w-1.5 cursor-col-resize group self-stretch relative transition-colors pointer-events-auto">
+          <div className="absolute inset-y-4 left-1/2 -translate-x-1/2 w-[2px] bg-softgray-200 group-hover:bg-blueberry-400 rounded-full transition-colors" />
         </div>
       )}
 
-      {/* RIGHT PANEL: MISSION LOG */}
       {!isTheaterMode && (
-        <div 
-          className="flex flex-col h-[45%] md:h-full w-full bg-white rounded-[1.5rem] border border-softgray-200 relative z-40 overflow-hidden shadow-sm"
-          style={{ width: window.innerWidth > 768 ? sidebarWidth : '100%' }}
-        >
+        <div className="flex flex-col h-[45%] md:h-full w-full bg-white rounded-[1.5rem] border border-softgray-200 relative z-40 overflow-hidden shadow-sm" style={{ width: window.innerWidth > 768 ? sidebarWidth : '100%' }}>
            <div className="hidden md:flex items-center justify-between px-5 py-4 border-b border-softgray-100 bg-white">
-             <div className="flex items-center gap-2">
-               <div className="w-8 h-8 p-1"><GenieLamp /></div>
-               <div>
-                  <h3 className="font-fredoka font-bold text-softgray-800 text-sm">Mission Log</h3>
-                  <p className="text-[10px] text-softgray-400 font-mono uppercase tracking-wider">Online</p>
-               </div>
-             </div>
-             
-             {/* FULL SCREEN TOGGLE (Top Right of Chat History) */}
+             <div className="flex items-center gap-2"><div className="w-8 h-8 p-1"><GenieLamp /></div><div><h3 className="font-fredoka font-bold text-softgray-800 text-sm">Mission Log</h3><p className="text-[10px] text-softgray-400 font-mono uppercase tracking-wider">Online</p></div></div>
              <button onClick={toggleFullScreen} className="p-2 hover:bg-softgray-50 rounded-full transition-colors">
                 {isFullScreen ? <Minimize className="w-4 h-4 text-softgray-400" /> : <Maximize className="w-4 h-4 text-softgray-400" />}
              </button>
            </div>
-
-           <div className="md:hidden px-4 py-2 bg-softgray-50 border-b border-softgray-100">
-              <span className="text-xs font-bold text-softgray-500 uppercase tracking-wide">Recent Activity</span>
-           </div>
-
+           <div className="md:hidden px-4 py-2 bg-softgray-50 border-b border-softgray-100"><span className="text-xs font-bold text-softgray-500 uppercase tracking-wide">Recent Activity</span></div>
            <MessageList messages={messages} messagesEndRef={messagesEndRef} />
         </div>
       )}
@@ -768,135 +771,38 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   );
 
   const renderControlDeck = () => (
-    <div 
-      onPointerDown={(e) => !isFullScreen && dragControls.start(e)}
-      className={`relative pointer-events-auto flex items-center gap-3 ${!isFullScreen && "cursor-move"}`}
-      style={isFullScreen ? { position: 'fixed', bottom: '2rem', left: '50%', transform: 'translateX(-50%)', width: '90%', maxWidth: '800px', zIndex: 110 } : { width: isOpen ? windowSize.width : 'auto' }}
-    >
+    <div className={`relative pointer-events-auto flex items-center gap-3 ${!isFullScreen && "cursor-move"}`} style={isFullScreen ? { position: 'fixed', bottom: '2rem', left: '50%', transform: 'translateX(-50%)', width: '90%', maxWidth: '800px', zIndex: 110 } : { width: isOpen ? windowSize.width : 'auto' }}>
       <AnimatePresence>
         {isOpen && (
-          <motion.div 
-            initial={{ opacity: 0, x: 20 }}
-            animate={{ opacity: 1, x: 0 }}
-            exit={{ opacity: 0, x: 20 }}
-            className="flex-1 flex items-center gap-3 w-full"
-          >
+          <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }} className="flex-1 flex items-center gap-3 w-full">
               <div className="flex-1 min-w-0">
                 <div className="relative bg-white/90 backdrop-blur-xl rounded-full shadow-pop border border-white/40 p-1 flex items-center cursor-text" onPointerDown={(e) => e.stopPropagation()}>
-                   <input
-                      type="text"
-                      value={inputText}
-                      onChange={(e) => setInputText(e.target.value)}
-                      onKeyPress={handleKeyPress}
-                      placeholder="Ask the Genie..."
-                      className="w-full pl-5 pr-12 py-3 rounded-full bg-softgray-50 border border-transparent focus:bg-white focus:border-blueberry-300 focus:outline-none text-base text-softgray-800 placeholder:text-softgray-400 transition-all shadow-inner"
-                   />
-                   <AnimatePresence>
-                      {inputText.trim() && (
-                         <motion.button
-                            initial={{ scale: 0 }} animate={{ scale: 1 }} exit={{ scale: 0 }}
-                            onClick={handleSend}
-                            className="absolute right-2 top-2 bottom-2 aspect-square bg-blueberry-600 rounded-full flex items-center justify-center text-white hover:bg-blueberry-700 shadow-md"
-                         >
-                            <Send className="w-4 h-4" />
-                         </motion.button>
-                      )}
-                   </AnimatePresence>
+                   <input type="text" value={inputText} onChange={(e) => setInputText(e.target.value)} onKeyPress={handleKeyPress} placeholder="Ask the Genie..." className="w-full pl-5 pr-12 py-3 rounded-full bg-softgray-50 border border-transparent focus:bg-white focus:border-blueberry-300 focus:outline-none text-base text-softgray-800 placeholder:text-softgray-400 transition-all shadow-inner" />
+                   <AnimatePresence>{inputText.trim() && (<motion.button initial={{ scale: 0 }} animate={{ scale: 1 }} exit={{ scale: 0 }} onClick={handleSend} className="absolute right-2 top-2 bottom-2 aspect-square bg-blueberry-600 rounded-full flex items-center justify-center text-white hover:bg-blueberry-700 shadow-md"><Send className="w-4 h-4" /></motion.button>)}</AnimatePresence>
                 </div>
               </div>
-
               <div className="flex-none flex items-center gap-2 bg-white/90 backdrop-blur-xl rounded-full shadow-pop border border-white/40 p-2" onPointerDown={(e) => e.stopPropagation()}>
-                <motion.button
-                   whileTap={{ scale: 0.9 }}
-                   onClick={handleMicClick}
-                   className={`w-12 h-12 rounded-full flex items-center justify-center transition-all border-2 ${
-                      isMicOn ? "bg-lime-500 border-lime-400 text-white shadow-lg shadow-lime-500/30" : "bg-softgray-50 border-softgray-100 text-softgray-500 hover:bg-softgray-100"
-                   }`}
-                >
-                   {isMicOn ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />}
-                </motion.button>
-
-                <motion.button
-                   whileTap={{ scale: 0.9 }}
-                   onClick={handleCameraClick}
-                   className={`w-12 h-12 rounded-full flex items-center justify-center transition-all border-2 ${
-                      isCameraOn ? "bg-tangerine-500 border-tangerine-400 text-white shadow-lg shadow-tangerine-500/30" : "bg-softgray-50 border-softgray-100 text-softgray-500 hover:bg-softgray-100"
-                   }`}
-                >
-                   {isCameraOn ? <Camera className="w-5 h-5" /> : <CameraOff className="w-5 h-5" />}
-                </motion.button>
+                <motion.button whileTap={{ scale: 0.9 }} onClick={handleMicClick} className={`w-12 h-12 rounded-full flex items-center justify-center transition-all border-2 ${isMicOn ? "bg-lime-500 border-lime-400 text-white shadow-lg shadow-lime-500/30" : "bg-softgray-50 border-softgray-100 text-softgray-500 hover:bg-softgray-100"}`}>{isMicOn ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />}</motion.button>
+                <motion.button whileTap={{ scale: 0.9 }} onClick={handleCameraClick} className={`w-12 h-12 rounded-full flex items-center justify-center transition-all border-2 ${isCameraOn ? "bg-tangerine-500 border-tangerine-400 text-white shadow-lg shadow-tangerine-500/30" : "bg-softgray-50 border-softgray-100 text-softgray-500 hover:bg-softgray-100"}`}>{isCameraOn ? <Camera className="w-5 h-5" /> : <CameraOff className="w-5 h-5" />}</motion.button>
               </div>
           </motion.div>
         )}
       </AnimatePresence>
-
-      <motion.button
-        onClick={handleGenieClick}
-        onPointerDown={handleGeniePointerDown}
-        whileHover={{ scale: 1.05 }}
-        whileTap={{ scale: 0.95 }}
-        animate={shouldWiggle ? { rotate: [0, -15, 15, -15, 15, 0], scale: [1, 1.1, 1] } : { y: [0, -6, 0] }}
-        transition={shouldWiggle ? { duration: 0.6 } : { duration: 3, repeat: Infinity, ease: "easeInOut" }}
-        className={`relative w-[80px] h-[80px] rounded-full bg-gradient-to-br from-blueberry-600 to-blueberry-500 shadow-pop border-4 border-white flex items-center justify-center transition-all flex-shrink-0 cursor-move`}
-      >
-         <div className="w-12 h-12">
-            <GenieLamp isListening={isMicOn} />
-         </div>
-         {!isOpen && messages.length > 1 && (
-            <div className="absolute -top-1 -right-1 w-6 h-6 bg-tangerine-500 rounded-full border-2 border-white flex items-center justify-center text-[10px] text-white font-bold shadow-sm">
-               {messages.length}
-            </div>
-         )}
-      </motion.button>
+      <motion.div onClick={handleGenieClick} onPointerDown={handleGeniePointerDown} animate={shouldWiggle ? { rotate: [0, -15, 15, 0] } : { y: [0, -6, 0] }} className={`relative w-[80px] h-[80px] rounded-full bg-gradient-to-br from-blueberry-600 to-blueberry-500 shadow-pop border-4 border-white flex items-center justify-center transition-all flex-shrink-0 cursor-move`}>
+         <div className="w-12 h-12 pointer-events-none"><GenieLamp isListening={isMicOn} /></div>
+         {!isOpen && messages.length > 1 && (<div className="absolute -top-1 -right-1 w-6 h-6 bg-tangerine-500 rounded-full border-2 border-white flex items-center justify-center text-[10px] text-white font-bold shadow-sm">{messages.length}</div>)}
+      </motion.div>
     </div>
   );
 
   return (
     <>
-      <VoiceSession 
-         onStatusChange={setVoiceStatus}
-         onAgentSpeakingChange={setIsAgentSpeaking}
-      />
-      <AnimatePresence>
-        {showStuckToast && !isOpen && (
-          <motion.div
-            initial={{ opacity: 0, y: 50 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 20 }}
-            onClick={handleExpand}
-            className="fixed bottom-32 right-6 z-40 cursor-pointer hidden md:block"
-          >
-            <div className="bg-white px-5 py-4 rounded-2xl shadow-xl border-l-4 border-tangerine-500 max-w-[280px]">
-              <p className="font-bold text-sm text-softgray-800">💡 Stuck?</p>
-              <p className="text-xs text-softgray-500">Rub the lamp for a hint!</p>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      <motion.div 
-        drag={!isFullScreen}
-        dragListener={false} 
-        dragControls={dragControls}
-        dragMomentum={false}
-        className="fixed z-50 md:bottom-6 md:right-6 flex flex-col items-end gap-3"
-      >
-        {!isFullScreen && (
-          <>
-            <AnimatePresence>{isOpen && renderUIContent()}</AnimatePresence>
-            {renderControlDeck()}
-          </>
-        )}
+      <VoiceSession onStatusChange={setVoiceStatus} onAgentSpeakingChange={setIsAgentSpeaking} />
+      <AnimatePresence>{showStuckToast && !isOpen && (<motion.div initial={{ opacity: 0, y: 50 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 20 }} onClick={handleExpand} className="fixed bottom-32 right-6 z-40 cursor-pointer hidden md:block"><div className="bg-white px-5 py-4 rounded-2xl shadow-xl border-l-4 border-tangerine-500 max-w-[280px]"><p className="font-bold text-sm text-softgray-800">💡 Stuck?</p><p className="text-xs text-softgray-500">Rub the lamp for a hint!</p></div></motion.div>)}</AnimatePresence>
+      <motion.div drag={!isFullScreen} dragListener={false} dragControls={dragControls} dragMomentum={false} className="fixed z-50 bottom-4 right-4 md:bottom-6 md:right-6 flex flex-col items-end gap-3">
+        {!isFullScreen && (<>{AnimatePresence && isOpen && renderUIContent()}{renderControlDeck()}</>)}
       </motion.div>
-
-      {isFullScreen && (
-        <Portal>
-          <div className="fixed inset-0 z-[100] pointer-events-none">
-             {renderUIContent()}
-             {renderControlDeck()}
-          </div>
-        </Portal>
-      )}
+      {isFullScreen && (<Portal><div className="fixed inset-0 z-[100] pointer-events-none">{renderUIContent()}{renderControlDeck()}</div></Portal>)}
     </>
   );
 };
