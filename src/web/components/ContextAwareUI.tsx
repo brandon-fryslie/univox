@@ -1,14 +1,22 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
-import { motion, AnimatePresence, useAnimation } from "framer-motion";
+import ReactDOM from "react-dom";
+import { motion, AnimatePresence, useDragControls } from "framer-motion";
 import {
   Mic,
   MicOff,
   Camera,
   CameraOff,
   Send,
-  X,
+  Minimize2,
+  Grip,
+  Move,
+  Maximize,
+  Minimize,
+  Tv,
+  MessageSquare,
+  GripVertical
 } from "lucide-react";
 import {
   LiveKitRoom,
@@ -38,58 +46,92 @@ export interface ContextAwareUIProps {
 }
 
 const MIC_OPEN_DURATION = 10000;
+const INITIAL_MESSAGE = "Greetings! 🧞‍♂️ I am your Genie. Rub the lamp (or click the mic) to speak!";
 
 const WAKE_WORDS = [
-  "start", "hi dude", "hey dude", "hello dude", "wake up",
-  "hi genie", "genie", "hey genie", "hello genie",
+  "start", "hi genie", "genie", "hey genie", "hello genie", "abracadabra"
 ];
 
 const INTERRUPT_WORDS = ["stop", "wait", "hold on", "quiet", "shut up"];
 
-const initialMessages: Message[] = [
-  {
-    id: "1",
-    text: "Hey there! 👋 I'm your AI companion. Ask me anything or click the mic to talk!",
-    sender: "bot",
-    timestamp: new Date(),
-  },
-];
+// --- Helper: Portal Component ---
+const Portal = ({ children }: { children: React.ReactNode }) => {
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  if (!mounted) return null;
+  return typeof document !== "undefined"
+    ? ReactDOM.createPortal(children, document.body)
+    : null;
+};
 
-// Robot Face SVG Component
-const RobotFace = ({ isListening, isSpeaking }: { isListening?: boolean; isSpeaking?: boolean }) => (
-  <svg viewBox="0 0 80 80" fill="none" xmlns="http://www.w3.org/2000/svg" className="w-full h-full">
-    <rect x="10" y="18" width="60" height="44" rx="12" fill="#4F46E5" />
-    <rect x="37" y="6" width="6" height="14" rx="3" fill="#818CF8" />
-    <circle cx="40" cy="5" r="5" fill={isListening ? "#84CC16" : "#F97316"} />
-    <rect x="20" y="28" width="14" height="10" rx="4" fill={isSpeaking ? "#FCD34D" : "#E0E7FF"} />
-    <rect x="46" y="28" width="14" height="10" rx="4" fill={isSpeaking ? "#FCD34D" : "#E0E7FF"} />
-    <circle cx="27" cy="33" r="3" fill="#312E81" />
-    <circle cx="53" cy="33" r="3" fill="#312E81" />
+// --- Visual Assets ---
+
+const GenieAvatar = ({ isListening, isSpeaking }: { isListening?: boolean; isSpeaking?: boolean }) => (
+  <svg viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" className="w-full h-full drop-shadow-xl">
+    <circle cx="50" cy="50" r="45" fill="url(#genieGlow)" opacity={isSpeaking ? 0.8 : 0.4} />
+    <defs>
+      <radialGradient id="genieGlow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(50 50) rotate(90) scale(45)">
+        <stop stopColor="#4F46E5" />
+        <stop offset="1" stopColor="#4F46E5" stopOpacity="0" />
+      </radialGradient>
+    </defs>
+    <path d="M20 90 C 20 80, 80 80, 80 90" fill="#4338CA" />
+    <path d="M50 85 C 75 85, 85 60, 85 45 C 85 25, 70 10, 50 10 C 30 10, 15 25, 15 45 C 15 60, 25 85, 50 85 Z" fill="#4F46E5" stroke="#312E81" strokeWidth="2" />
+    <path d="M50 10 C 50 0, 60 0, 60 5" stroke="#312E81" strokeWidth="3" strokeLinecap="round" />
+    <circle cx="60" cy="5" r="3" fill="#FCD34D" />
+    <ellipse cx="38" cy="40" rx="6" ry="8" fill="white" />
+    <ellipse cx="62" cy="40" rx="6" ry="8" fill="white" />
+    <circle cx="38" cy="40" r="2" fill="#1E1B4B" />
+    <circle cx="62" cy="40" r="2" fill="#1E1B4B" />
+    <path d={isListening ? "M30 30 Q38 25 46 30" : "M30 28 Q38 22 46 28"} stroke="#1E1B4B" strokeWidth="2" strokeLinecap="round" />
+    <path d={isListening ? "M54 30 Q62 25 70 30" : "M54 28 Q62 22 70 28"} stroke="#1E1B4B" strokeWidth="2" strokeLinecap="round" />
     {isSpeaking ? (
-      <rect x="24" y="46" width="32" height="8" rx="4" fill="#FCD34D" />
+      <g>
+        <animate attributeName="opacity" values="1;0.8;1" dur="0.2s" repeatCount="indefinite" />
+        <ellipse cx="50" cy="65" rx="10" ry="2" fill="#1E1B4B">
+           <animate attributeName="ry" values="2; 8; 3; 10; 2" dur="0.4s" repeatCount="indefinite" />
+        </ellipse>
+      </g>
     ) : (
-      <path d="M24 50 Q40 58 56 50" stroke="#E0E7FF" strokeWidth="3" strokeLinecap="round" fill="none" />
+      <path d="M40 60 Q50 68 60 60" stroke="#1E1B4B" strokeWidth="3" strokeLinecap="round" fill="none" />
     )}
-    <rect x="4" y="28" width="8" height="16" rx="4" fill="#4338CA" />
-    <rect x="68" y="28" width="8" height="16" rx="4" fill="#4338CA" />
-    <rect x="22" y="60" width="36" height="6" rx="3" fill="#4338CA" />
+    <path d="M50 85 L 53 90 L 47 90 Z" fill="#1E1B4B" />
   </svg>
 );
 
-// Audio Visualizer
+const GenieLamp = ({ isListening }: { isListening?: boolean }) => (
+  <svg viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" className="w-full h-full filter drop-shadow-lg">
+    <path d="M20 60 Q 10 55, 10 45 Q 10 35, 25 35 L 70 35 Q 90 35, 90 55 Q 90 75, 50 75 L 30 75 Q 20 75, 20 60 Z" fill="#FCD34D" stroke="#B45309" strokeWidth="2" />
+    <path d="M25 35 C 20 20, 30 10, 35 15" stroke="#FCD34D" strokeWidth="4" strokeLinecap="round" />
+    <ellipse cx="50" cy="35" rx="20" ry="5" fill="#F59E0B" />
+    {isListening && (
+       <g>
+          <circle cx="90" cy="55" r="2" fill="#60A5FA" opacity="0.8">
+             <animate attributeName="cy" values="55; 40; 30" dur="2s" repeatCount="indefinite" />
+             <animate attributeName="opacity" values="0.8; 0" dur="2s" repeatCount="indefinite" />
+          </circle>
+          <circle cx="85" cy="50" r="1.5" fill="#60A5FA" opacity="0.6">
+             <animate attributeName="cy" values="50; 35; 25" dur="2.5s" repeatCount="indefinite" delay="0.5s" />
+             <animate attributeName="opacity" values="0.6; 0" dur="2.5s" repeatCount="indefinite" delay="0.5s" />
+          </circle>
+       </g>
+    )}
+  </svg>
+);
+
 const AudioVisualizer = ({ active }: { active: boolean }) => {
-  const colors = ["#4F46E5", "#F97316", "#84CC16", "#4F46E5", "#F97316"];
+  const colors = ["#4F46E5", "#F97316", "#84CC16"];
   return (
-    <div className="flex items-center justify-center gap-1.5 h-16">
+    <div className="flex items-end justify-center gap-1 h-4">
       {colors.map((color, i) => (
         <motion.div
           key={i}
-          className="w-2.5 rounded-full"
+          className="w-1.5 rounded-full"
           style={{ backgroundColor: color }}
-          animate={active ? { height: [12, 40, 20, 52, 28, 36, 16] } : { height: 8 }}
+          animate={active ? { height: [4, 16, 8, 14, 4] } : { height: 4 }}
           transition={
             active
-              ? { duration: 0.6, repeat: Infinity, delay: i * 0.12, ease: "easeInOut" }
+              ? { duration: 0.5, repeat: Infinity, delay: i * 0.1, ease: "easeInOut" }
               : { duration: 0.3 }
           }
         />
@@ -98,7 +140,8 @@ const AudioVisualizer = ({ active }: { active: boolean }) => {
   );
 };
 
-// LiveKit Config
+// --- Logic Components ---
+
 const LIVEKIT_CONFIG = {
   wsUrl: process.env.NEXT_PUBLIC_LIVEKIT_URL || "wss://localhost:7880",
   apiUrl: process.env.NEXT_PUBLIC_LIVEKIT_API_URL || "http://localhost:8000",
@@ -113,7 +156,6 @@ const fetchLiveKitToken = async (roomName: string, identity: string): Promise<st
   return data.token;
 };
 
-// Voice Session Component
 const VoiceSession = ({
   onStatusChange,
   onSpeakingChange,
@@ -126,13 +168,11 @@ const VoiceSession = ({
   const [room] = useState(() => new Room());
   const [token, setToken] = useState<string | null>(null);
   const [isConnecting, setIsConnecting] = useState(false);
-  const [connectionError, setConnectionError] = useState<string | null>(null);
 
   useEffect(() => {
     let isMounted = true;
     const connect = async () => {
       setIsConnecting(true);
-      setConnectionError(null);
       onStatusChange?.("Connecting...");
       try {
         const identity = generateUserIdentity();
@@ -143,13 +183,12 @@ const VoiceSession = ({
         await room.connect(LIVEKIT_CONFIG.wsUrl, newToken);
         if (isMounted) {
           setIsConnecting(false);
-          onStatusChange?.("Connected ✓");
+          onStatusChange?.("Connected");
         }
       } catch (error) {
         if (isMounted) {
           setIsConnecting(false);
           const msg = error instanceof Error ? error.message : "Connection failed";
-          setConnectionError(msg);
           onStatusChange?.(`Error: ${msg}`);
         }
       }
@@ -161,24 +200,7 @@ const VoiceSession = ({
     };
   }, [room, onStatusChange]);
 
-  if (isConnecting || !token) {
-    return (
-      <div className="flex flex-col items-center gap-2 py-4">
-        <div className="animate-spin w-6 h-6 border-3 border-blueberry-500 border-t-transparent rounded-full" />
-        <span className="text-xs text-softgray-500">Connecting...</span>
-      </div>
-    );
-  }
-
-  if (connectionError) {
-    return (
-      <div className="flex flex-col items-center gap-2 py-4 px-4 text-center">
-        <span className="text-2xl">⚠️</span>
-        <span className="text-xs text-softgray-600">Voice unavailable</span>
-        <span className="text-[10px] text-softgray-400">{connectionError}</span>
-      </div>
-    );
-  }
+  if (!token) return null;
 
   return (
     <LiveKitRoom room={room} token={token} serverUrl={LIVEKIT_CONFIG.wsUrl} connect={true}>
@@ -192,7 +214,6 @@ const VoiceSession = ({
   );
 };
 
-// LiveKit Voice Controls
 const LiveKitVoiceControls = ({
   onStatusChange,
   onSpeakingChange,
@@ -208,20 +229,18 @@ const LiveKitVoiceControls = ({
   const [isSystemArmed, setIsSystemArmed] = useState(false);
   const [statusMessage, setStatusMessage] = useState("Initializing...");
   const [isChrome, setIsChrome] = useState(false);
-  const [progress, setProgress] = useState(0);
   const recognitionRef = useRef<any>(null);
   const micTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const progressIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
     const isChromium = typeof window !== "undefined" && !!(window as any).chrome;
     setIsChrome(isChromium);
     if (isChromium) {
       setIsSystemArmed(true);
-      setStatusMessage("System Ready");
+      setStatusMessage("Ready");
     } else {
       setIsSystemArmed(false);
-      setStatusMessage("Push Mic to Talk");
+      setStatusMessage("Push Mic");
     }
   }, []);
 
@@ -250,9 +269,9 @@ const LiveKitVoiceControls = ({
       });
       const encoder = new TextEncoder();
       await room.localParticipant.publishData(encoder.encode(payload), { reliable: true });
-      setStatusMessage("🛑 INTERRUPTED");
+      setStatusMessage("Interrupted");
       setTimeout(() => {
-        setStatusMessage(isChrome ? "💤 Standby..." : "Mic Closed");
+        setStatusMessage(isChrome ? "Ready" : "Mic Closed");
       }, 1500);
     } catch (e) {
       console.error("Failed to send barge-in:", e);
@@ -265,17 +284,6 @@ const LiveKitVoiceControls = ({
       if (localParticipant.isMicrophoneEnabled === isOpen && !isOpen) return;
       try {
         await localParticipant.setMicrophoneEnabled(isOpen);
-        if (isOpen) {
-          setProgress(100);
-          if (progressIntervalRef.current) clearInterval(progressIntervalRef.current);
-          const step = 100 / (MIC_OPEN_DURATION / 100);
-          progressIntervalRef.current = setInterval(() => {
-            setProgress((prev) => Math.max(0, prev - step));
-          }, 100);
-        } else {
-          setProgress(0);
-          if (progressIntervalRef.current) clearInterval(progressIntervalRef.current);
-        }
       } catch (e) {
         console.error(e);
       }
@@ -285,10 +293,9 @@ const LiveKitVoiceControls = ({
 
   const resetAutoCloseTimer = useCallback(() => {
     if (micTimeoutRef.current) clearTimeout(micTimeoutRef.current);
-    setProgress(100);
     micTimeoutRef.current = setTimeout(() => {
       setGateState(false);
-      setStatusMessage(isChrome ? "💤 Standby..." : "Mic Closed");
+      setStatusMessage(isChrome ? "Ready" : "Mic Closed");
     }, MIC_OPEN_DURATION);
   }, [setGateState, isChrome]);
 
@@ -299,7 +306,7 @@ const LiveKitVoiceControls = ({
     } else {
       setGateState(true);
       resetAutoCloseTimer();
-      setStatusMessage("listening...");
+      setStatusMessage("Listening...");
     }
   };
 
@@ -332,7 +339,7 @@ const LiveKitVoiceControls = ({
       } else {
         const wakeWord = WAKE_WORDS.find((w) => transcript.includes(w));
         if (wakeWord) {
-          setStatusMessage(`🎯 Detected "${wakeWord}"`);
+          setStatusMessage(`Detected "${wakeWord}"`);
           setGateState(true);
           resetAutoCloseTimer();
         }
@@ -355,31 +362,20 @@ const LiveKitVoiceControls = ({
     return () => {
       recognition.abort();
       if (micTimeoutRef.current) clearTimeout(micTimeoutRef.current);
-      if (progressIntervalRef.current) clearInterval(progressIntervalRef.current);
     };
   }, [isChrome, isSystemArmed, setGateState, localParticipant, resetAutoCloseTimer, triggerBargeIn]);
 
   return (
-    <div className="flex flex-col items-center gap-2 w-full">
-      <span className={`text-xs font-mono transition-colors duration-300 ${isMicrophoneEnabled ? "text-lime-500 font-bold" : "text-softgray-400"}`}>
-        {statusMessage}
-      </span>
-      {isMicrophoneEnabled && (
-        <div className="w-full max-w-[180px] h-1.5 bg-softgray-200 rounded-full overflow-hidden">
-          <div
-            className={`h-full transition-all duration-100 ease-linear rounded-full ${progress > 30 ? "bg-lime-500" : "bg-tangerine-500"}`}
-            style={{ width: `${progress}%` }}
-          />
-        </div>
-      )}
-      <button id="livekit-mic-toggle" onClick={toggleMic} className="hidden" data-mic-enabled={isMicrophoneEnabled ? "true" : "false"} />
-      <button id="livekit-barge-in" onClick={triggerBargeIn} className="hidden" />
+    <div className="hidden">
+      <button id="livekit-mic-toggle" onClick={toggleMic} />
+      <button id="livekit-barge-in" onClick={triggerBargeIn} />
     </div>
   );
 };
 
-// Content Components
-const TextModeContent = ({
+// --- UI Sub-Components ---
+
+const MessageList = ({
   messages,
   messagesEndRef,
 }: {
@@ -390,16 +386,15 @@ const TextModeContent = ({
     {messages.map((msg, idx) => (
       <motion.div
         key={msg.id}
-        initial={{ opacity: 0, scale: 0.85, y: 8 }}
+        initial={{ opacity: 0, scale: 0.95, y: 5 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        transition={{ type: "spring", stiffness: 400, damping: 28, delay: idx === messages.length - 1 ? 0 : 0 }}
         className={`flex ${msg.sender === "user" ? "justify-end" : "justify-start"}`}
       >
         <div
-          className={`max-w-[82%] px-4 py-2.5 text-[15px] leading-relaxed font-inter ${
+          className={`max-w-[85%] px-4 py-2.5 text-[14px] leading-relaxed font-inter ${
             msg.sender === "user"
-              ? "bg-blueberry-500 text-white rounded-[20px] rounded-br-[6px]"
-              : "bg-white text-softgray-800 border-2 border-softgray-100 rounded-[20px] rounded-bl-[6px] shadow-sm"
+              ? "bg-blueberry-500 text-white rounded-[18px] rounded-br-[4px]"
+              : "bg-white text-softgray-800 border border-softgray-200 rounded-[18px] rounded-bl-[4px] shadow-sm"
           }`}
         >
           {msg.text}
@@ -410,57 +405,85 @@ const TextModeContent = ({
   </div>
 );
 
-const AudioModeContent = ({ isListening, statusMessage }: { isListening: boolean; statusMessage: string }) => (
-  <div className="flex-1 flex flex-col items-center justify-center gap-4 px-6">
-    <motion.div
-      className="absolute inset-0 rounded-[2rem] opacity-10"
-      style={{ background: "radial-gradient(circle, #4F46E5 0%, transparent 70%)" }}
-      animate={isListening ? { scale: [1, 1.15, 1] } : { scale: 1 }}
-      transition={{ duration: 1.2, repeat: Infinity, ease: "easeInOut" }}
-    />
-    <AudioVisualizer active={isListening} />
-    <motion.p
-      className="text-[15px] font-fredoka text-blueberry-600 font-semibold text-center"
-      animate={isListening ? { opacity: [1, 0.6, 1] } : { opacity: 1 }}
-      transition={{ duration: 1.5, repeat: Infinity }}
-    >
-      {isListening ? "🎙️ Listening..." : statusMessage}
-    </motion.p>
-    <p className="text-[11px] text-softgray-400 text-center">
-      Say <span className="text-lime-600 font-bold">"hey genie"</span> to wake •{" "}
-      <span className="text-tangerine-500 font-bold">"stop"</span> to interrupt
-    </p>
-  </div>
-);
+const ConferenceGrid = ({
+  isMicOn,
+  isCameraOn,
+  isAgentSpeaking,
+  voiceStatus
+}: {
+  isMicOn: boolean;
+  isCameraOn: boolean;
+  isAgentSpeaking: boolean;
+  voiceStatus: string;
+}) => {
+  const tileVariants = {
+    hidden: { opacity: 0, scale: 0.9 },
+    visible: { opacity: 1, scale: 1 },
+  };
 
-const VideoModeContent = () => (
-  <div className="flex-1 flex flex-col items-center justify-center gap-3 px-4 relative">
-    <div className="absolute inset-2 rounded-2xl border-2 border-blueberry-300 opacity-40 pointer-events-none" />
-    <div className="absolute top-3 left-3 w-4 h-4 border-t-2 border-l-2 border-blueberry-500 rounded-tl-lg" />
-    <div className="absolute top-3 right-3 w-4 h-4 border-t-2 border-r-2 border-blueberry-500 rounded-tr-lg" />
-    <div className="absolute bottom-3 left-3 w-4 h-4 border-b-2 border-l-2 border-blueberry-500 rounded-bl-lg" />
-    <div className="absolute bottom-3 right-3 w-4 h-4 border-b-2 border-r-2 border-blueberry-500 rounded-br-lg" />
-    <div className="w-full aspect-video bg-softgray-900 rounded-xl flex flex-col items-center justify-center gap-3 border border-blueberry-800/30 relative overflow-hidden">
+  return (
+    <div className="w-full h-full p-2 overflow-hidden">
       <div
-        className="absolute inset-0 opacity-5 pointer-events-none"
+        className="grid gap-4 w-full h-full content-center items-center justify-center"
         style={{
-          backgroundImage:
-            "repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(255,255,255,0.1) 2px, rgba(255,255,255,0.1) 4px)",
+          gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
         }}
-      />
-      <span className="text-4xl">📹</span>
-      <span className="text-softgray-400 text-sm font-fredoka">Video coming soon</span>
-      <span className="text-softgray-600 text-xs">Camera mode is experimental</span>
-    </div>
-    <div className="flex gap-2 text-lg">
-      <span>🚀</span>
-      <span>⚡</span>
-      <span>🌟</span>
-    </div>
-  </div>
-);
+      >
+        {/* 1. USER TILE (Left - First Child) */}
+        <motion.div
+          variants={tileVariants}
+          initial="hidden"
+          animate="visible"
+          className="relative aspect-video rounded-[24px] overflow-hidden bg-softgray-800 border-2 border-softgray-700 shadow-inner group w-full h-full max-h-[250px]"
+        >
+          {isCameraOn ? (
+            <div className="absolute inset-0 bg-softgray-700 flex items-center justify-center">
+              <span className="text-4xl">📷</span>
+              <p className="absolute bottom-4 text-white/50 text-xs">Camera Feed</p>
+            </div>
+          ) : (
+            <div className="absolute inset-0 flex flex-col items-center justify-center">
+              <div className="w-20 h-20 rounded-full bg-softgray-600 flex items-center justify-center text-4xl border-4 border-softgray-500">
+                👤
+              </div>
+              <p className="mt-3 text-softgray-400 text-sm font-medium">You</p>
+            </div>
+          )}
+          
+          <div className="absolute bottom-3 left-3 bg-black/40 backdrop-blur-md px-2 py-1 rounded-full border border-white/10 flex items-center gap-1.5">
+            <div className={`w-2 h-2 rounded-full ${isMicOn ? "bg-lime-500 animate-pulse" : "bg-red-500"}`} />
+            <span className="text-white/90 text-[10px] font-medium">
+               {isMicOn ? "Mic On" : "Mic Off"}
+            </span>
+          </div>
+        </motion.div>
 
-// Main Component
+        {/* 2. AGENT TILE (Right - Second Child) */}
+        <motion.div
+          variants={tileVariants}
+          initial="hidden"
+          animate="visible"
+          className={`relative aspect-video rounded-[24px] overflow-hidden border-2 shadow-lg transition-colors duration-500 w-full h-full max-h-[250px] ${
+            isAgentSpeaking ? "border-lime-400 bg-blueberry-900" : "border-blueberry-200 bg-gradient-to-br from-blueberry-600 to-blueberry-800"
+          }`}
+        >
+          <div className="absolute inset-0 flex flex-col items-center justify-center p-4">
+            <div className="w-28 h-28 relative">
+               <GenieAvatar isSpeaking={isAgentSpeaking} isListening={isMicOn} />
+            </div>
+            <div className="mt-2 flex items-center gap-2 bg-black/20 backdrop-blur-md px-3 py-1 rounded-full">
+               <span className="text-white text-xs font-bold tracking-wide">GENIE AI</span>
+               {isAgentSpeaking && <AudioVisualizer active={true} />}
+            </div>
+          </div>
+        </motion.div>
+      </div>
+    </div>
+  );
+};
+
+// --- Main Component ---
+
 export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   currentQuestionId,
   currentQuestionText,
@@ -470,7 +493,9 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [interactionMode, setInteractionMode] = useState<InteractionMode>("text");
-  const [messages, setMessages] = useState<Message[]>(initialMessages);
+  const [messages, setMessages] = useState<Message[]>([
+    { id: "init", text: INITIAL_MESSAGE, sender: "bot", timestamp: new Date() }
+  ]);
   const [inputText, setInputText] = useState("");
   const [shouldWiggle, setShouldWiggle] = useState(false);
   const [showStuckToast, setShowStuckToast] = useState(false);
@@ -478,12 +503,20 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   const [isAgentSpeaking, setIsAgentSpeaking] = useState(false);
   const [isMicOn, setIsMicOn] = useState(false);
   const [isCameraOn, setIsCameraOn] = useState(false);
-  const [newMessagePop, setNewMessagePop] = useState(false);
+  
+  // Window State
+  const [windowSize, setWindowSize] = useState({ width: 900, height: 600 });
+  const [isFullScreen, setIsFullScreen] = useState(false);
+  const [isTheaterMode, setIsTheaterMode] = useState(false); // Theater Mode Toggle
+  const [sidebarWidth, setSidebarWidth] = useState(340);
+  
+  // Resizing States
+  const [isResizingWindow, setIsResizingWindow] = useState(false);
+  const [isResizingSplit, setIsResizingSplit] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const stuckTimerRef = useRef<NodeJS.Timeout | null>(null);
-  const lastQuestionIdRef = useRef<string | undefined>(undefined);
-  const robotControls = useAnimation();
+  const dragControls = useDragControls();
+  const dragStartPos = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     onModeChange?.(interactionMode);
@@ -493,65 +526,14 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
     if (isOpen) return;
     const interval = setInterval(() => {
       setShouldWiggle(true);
-      setTimeout(() => setShouldWiggle(false), 1000);
+      setTimeout(() => setShouldWiggle(false), 2000);
     }, 10000);
     return () => clearInterval(interval);
   }, [isOpen]);
 
   useEffect(() => {
-    if (isAgentSpeaking) {
-      robotControls.start({
-        rotate: [0, -4, 4, -4, 4, 0],
-        transition: { duration: 0.5, repeat: Infinity },
-      });
-    } else {
-      robotControls.stop();
-      robotControls.set({ rotate: 0 });
-    }
-  }, [isAgentSpeaking, robotControls]);
-
-  useEffect(() => {
-    if (stuckTimerRef.current) {
-      clearTimeout(stuckTimerRef.current);
-      stuckTimerRef.current = null;
-    }
-    setShowStuckToast(false);
-    if (currentQuestionId && !isOpen) {
-      stuckTimerRef.current = setTimeout(() => {
-        if (lastQuestionIdRef.current === currentQuestionId) {
-          setShowStuckToast(true);
-          setShouldWiggle(true);
-          setTimeout(() => setShouldWiggle(false), 1500);
-        }
-      }, 15000);
-      lastQuestionIdRef.current = currentQuestionId;
-    }
-    return () => {
-      if (stuckTimerRef.current) clearTimeout(stuckTimerRef.current);
-    };
-  }, [currentQuestionId, isOpen]);
-
-  useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
-
-  useEffect(() => {
-    if (messages.length > 1) {
-      setNewMessagePop(true);
-      setTimeout(() => setNewMessagePop(false), 400);
-    }
-  }, [messages.length]);
-
-  const handleStuckToastClick = useCallback(() => {
-    setShowStuckToast(false);
-    setIsOpen(true);
-    const hintText =
-      hint || currentQuestionText || "Let me help you think through this! What part is confusing you?";
-    setMessages((prev) => [
-      ...prev,
-      { id: Date.now().toString(), text: `💡 ${hintText}`, sender: "bot", timestamp: new Date() },
-    ]);
-  }, [currentQuestionText, hint]);
 
   const handleSend = () => {
     if (!inputText.trim()) return;
@@ -566,18 +548,11 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
     onMessageSent?.(inputText);
 
     setTimeout(() => {
-      const responses = [
-        "🧪 Great question! Let me think about that...",
-        "🔬 Science is all about curiosity! What else would you like to know?",
-        "🌟 Excellent! You're thinking like a true scientist!",
-        "⚡ Wow! That's an interesting observation!",
-        "🎯 Let me help you discover the answer together!",
-      ];
       setMessages((prev) => [
         ...prev,
         {
-          id: (Date.now() + 1).toString(),
-          text: responses[Math.floor(Math.random() * responses.length)],
+          id: Date.now().toString(),
+          text: "I hear you! Let me work my magic on that question. ✨",
           sender: "bot",
           timestamp: new Date(),
         },
@@ -599,7 +574,6 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
       setInteractionMode("audio");
       document.getElementById("livekit-mic-toggle")?.click();
     } else {
-      setInteractionMode("text");
       document.getElementById("livekit-mic-toggle")?.click();
     }
   };
@@ -607,307 +581,322 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   const handleCameraClick = () => {
     const newCamState = !isCameraOn;
     setIsCameraOn(newCamState);
-    setInteractionMode(newCamState ? "video" : "text");
+    if (newCamState) setInteractionMode("video");
   };
 
-  const bubbleVariants = {
-    text: { width: 360, height: 380, borderRadius: "2rem" },
-    audio: { width: 320, height: 280, borderRadius: "3rem" },
-    video: { width: 400, height: 420, borderRadius: "1.5rem" },
+  const handleExpand = () => setIsOpen(true);
+  const handleCollapse = () => setIsOpen(false);
+  const toggleFullScreen = () => setIsFullScreen(!isFullScreen);
+  const toggleTheaterMode = () => setIsTheaterMode(!isTheaterMode);
+
+  // --- GENIE ICON LOGIC: Click to Toggle, Drag to Move ---
+  const handleGeniePointerDown = (e: React.PointerEvent) => {
+    dragControls.start(e);
+    dragStartPos.current = { x: e.clientX, y: e.clientY };
   };
+
+  const handleGenieClick = (e: React.MouseEvent) => {
+    if (!dragStartPos.current) return;
+    const dist = Math.hypot(e.clientX - dragStartPos.current.x, e.clientY - dragStartPos.current.y);
+    
+    // Only verify click if moved less than 5px
+    if (dist < 5) {
+      if (isFullScreen) {
+         // If Full Screen, Restore Down (Don't close/disappear input)
+         setIsFullScreen(false);
+      } else {
+         // Normal Toggle
+         setIsOpen(!isOpen);
+      }
+    }
+    dragStartPos.current = null;
+  };
+
+  const handleResizeWindowStart = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsResizingWindow(true);
+  };
+
+  const handleSplitStart = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsResizingSplit(true);
+  };
+
+  useEffect(() => {
+    if (!isResizingWindow && !isResizingSplit) return;
+
+    const handleMouseMove = (e: MouseEvent) => {
+      if (isResizingWindow) {
+        const anchorX = window.innerWidth - 24;
+        const anchorY = window.innerHeight - 24;
+        const newWidth = Math.max(500, anchorX - e.clientX);
+        const newHeight = Math.max(500, anchorY - e.clientY);
+        setWindowSize({ width: newWidth, height: newHeight });
+      }
+
+      if (isResizingSplit) {
+        setSidebarWidth((prev) => Math.max(250, Math.min(600, prev - e.movementX)));
+      }
+    };
+
+    const handleMouseUp = () => {
+      setIsResizingWindow(false);
+      setIsResizingSplit(false);
+    };
+
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+    return () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+    };
+  }, [isResizingWindow, isResizingSplit]);
+
+  // UI Renderer
+  const renderUIContent = () => (
+    <motion.div
+      initial={{ opacity: 0, scale: 0.8, y: 20, originY: 1 }}
+      animate={{ opacity: 1, scale: 1, y: 0 }}
+      exit={{ opacity: 0, scale: 0.8, y: 20 }}
+      transition={{ type: "spring", stiffness: 250, damping: 25 }}
+      style={isFullScreen ? { position: 'fixed', inset: 0, width: '100vw', height: '100vh', zIndex: 100, borderRadius: 0 } : { width: windowSize.width, height: windowSize.height }}
+      className={`bg-cloud-50 shadow-2xl overflow-hidden flex flex-col md:flex-row p-2 gap-2 pointer-events-auto ${!isFullScreen && "absolute bottom-[110%] right-0 border-0 md:border-2 md:border-softgray-100 rounded-none md:rounded-[2rem] origin-bottom-right"}`}
+    >
+      
+      {/* Resize Handle */}
+      {!isFullScreen && (
+        <div 
+           onMouseDown={handleResizeWindowStart}
+           className="absolute top-0 left-0 w-8 h-8 z-50 cursor-nw-resize flex items-center justify-center hover:bg-black/10 rounded-br-xl transition-colors"
+        >
+           <Grip className="w-4 h-4 text-softgray-400 rotate-90" />
+        </div>
+      )}
+
+      {/* LEFT PANEL: CONFERENCE STAGE */}
+      <div className="relative flex-1 bg-softgray-50 rounded-[1.5rem] overflow-hidden flex flex-col h-[55%] md:h-full w-full border border-softgray-100 shadow-inner">
+         
+         {/* HEADER */}
+         <div 
+           onPointerDown={(e) => !isFullScreen && dragControls.start(e)}
+           className={`hidden md:flex items-center justify-between px-6 py-3 bg-white/50 backdrop-blur-sm border-b border-softgray-100 ${!isFullScreen && "cursor-move"}`}
+         >
+            <div className="flex items-center gap-2">
+               <div className="w-6 h-6"><GenieLamp /></div>
+               <span className="font-fredoka font-bold text-blueberry-600 select-none">Univox</span>
+            </div>
+            
+            {/* Header Controls */}
+            <div className="flex items-center gap-2 pointer-events-auto">
+               {!isFullScreen && (
+                <div className="flex items-center gap-1 bg-softgray-100 rounded-full px-2 py-1 mr-2">
+                   <Move className="w-3 h-3 text-softgray-400" />
+                   <span className="text-[10px] text-softgray-500 font-medium">Drag</span>
+                </div>
+               )}
+
+               {/* THEATER MODE TOGGLE (Tv/Chat Icon) */}
+               <button 
+                onClick={toggleTheaterMode} 
+                className="p-2 hover:bg-softgray-100 rounded-full transition-colors"
+                title={isTheaterMode ? "Show Chat" : "Theater Mode"}
+              >
+                {isTheaterMode ? <MessageSquare className="w-4 h-4 text-softgray-500" /> : <Tv className="w-4 h-4 text-softgray-500" />}
+              </button>
+            </div>
+         </div>
+
+         <div className="md:hidden flex items-center justify-between px-4 py-3 bg-white border-b border-softgray-100">
+            <div className="flex items-center gap-2">
+               <div className="w-6 h-6"><GenieLamp /></div>
+               <span className="font-fredoka font-bold text-blueberry-600">Univox</span>
+            </div>
+            <button onClick={handleCollapse} className="p-2 bg-softgray-100 rounded-full">
+               <Minimize2 className="w-4 h-4 text-softgray-600" />
+            </button>
+         </div>
+
+         <ConferenceGrid 
+           isMicOn={isMicOn}
+           isCameraOn={isCameraOn}
+           isAgentSpeaking={isAgentSpeaking}
+           voiceStatus={voiceStatus}
+         />
+      </div>
+
+      {/* SPLIT PANE HANDLE */}
+      {!isTheaterMode && (
+        <div 
+          onMouseDown={handleSplitStart}
+          className="hidden md:flex w-1 cursor-col-resize items-center justify-center hover:bg-blueberry-100 rounded-full transition-colors mx-0.5"
+        >
+           <GripVertical className="w-3 h-3 text-softgray-300" />
+        </div>
+      )}
+
+      {/* RIGHT PANEL: MISSION LOG */}
+      {!isTheaterMode && (
+        <div 
+          className="flex flex-col h-[45%] md:h-full w-full bg-white rounded-[1.5rem] border border-softgray-200 relative z-40 overflow-hidden shadow-sm"
+          style={{ width: window.innerWidth > 768 ? sidebarWidth : '100%' }}
+        >
+           <div className="hidden md:flex items-center justify-between px-5 py-4 border-b border-softgray-100 bg-white">
+             <div className="flex items-center gap-2">
+               <div className="w-8 h-8 p-1"><GenieLamp /></div>
+               <div>
+                  <h3 className="font-fredoka font-bold text-softgray-800 text-sm">Mission Log</h3>
+                  <p className="text-[10px] text-softgray-400 font-mono uppercase tracking-wider">Online</p>
+               </div>
+             </div>
+             
+             {/* FULL SCREEN TOGGLE (Top Right of Chat History) */}
+             <button onClick={toggleFullScreen} className="p-2 hover:bg-softgray-50 rounded-full transition-colors">
+                {isFullScreen ? <Minimize className="w-4 h-4 text-softgray-400" /> : <Maximize className="w-4 h-4 text-softgray-400" />}
+             </button>
+           </div>
+
+           <div className="md:hidden px-4 py-2 bg-softgray-50 border-b border-softgray-100">
+              <span className="text-xs font-bold text-softgray-500 uppercase tracking-wide">Recent Activity</span>
+           </div>
+
+           <MessageList messages={messages} messagesEndRef={messagesEndRef} />
+        </div>
+      )}
+    </motion.div>
+  );
+
+  const renderControlDeck = () => (
+    <div 
+      onPointerDown={(e) => !isFullScreen && dragControls.start(e)}
+      className={`relative pointer-events-auto flex items-center gap-3 ${!isFullScreen && "cursor-move"}`}
+      style={isFullScreen ? { position: 'fixed', bottom: '2rem', left: '50%', transform: 'translateX(-50%)', width: '90%', maxWidth: '800px', zIndex: 110 } : { width: isOpen ? windowSize.width : 'auto' }}
+    >
+      <AnimatePresence>
+        {isOpen && (
+          <motion.div 
+            initial={{ opacity: 0, x: 20 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: 20 }}
+            className="flex-1 flex items-center gap-3 w-full"
+          >
+              <div className="flex-1 min-w-0">
+                <div className="relative bg-white/90 backdrop-blur-xl rounded-full shadow-pop border border-white/40 p-1 flex items-center cursor-text" onPointerDown={(e) => e.stopPropagation()}>
+                   <input
+                      type="text"
+                      value={inputText}
+                      onChange={(e) => setInputText(e.target.value)}
+                      onKeyPress={handleKeyPress}
+                      placeholder="Ask the Genie..."
+                      className="w-full pl-5 pr-12 py-3 rounded-full bg-softgray-50 border border-transparent focus:bg-white focus:border-blueberry-300 focus:outline-none text-base text-softgray-800 placeholder:text-softgray-400 transition-all shadow-inner"
+                   />
+                   <AnimatePresence>
+                      {inputText.trim() && (
+                         <motion.button
+                            initial={{ scale: 0 }} animate={{ scale: 1 }} exit={{ scale: 0 }}
+                            onClick={handleSend}
+                            className="absolute right-2 top-2 bottom-2 aspect-square bg-blueberry-600 rounded-full flex items-center justify-center text-white hover:bg-blueberry-700 shadow-md"
+                         >
+                            <Send className="w-4 h-4" />
+                         </motion.button>
+                      )}
+                   </AnimatePresence>
+                </div>
+              </div>
+
+              <div className="flex-none flex items-center gap-2 bg-white/90 backdrop-blur-xl rounded-full shadow-pop border border-white/40 p-2" onPointerDown={(e) => e.stopPropagation()}>
+                <motion.button
+                   whileTap={{ scale: 0.9 }}
+                   onClick={handleMicClick}
+                   className={`w-12 h-12 rounded-full flex items-center justify-center transition-all border-2 ${
+                      isMicOn ? "bg-lime-500 border-lime-400 text-white shadow-lg shadow-lime-500/30" : "bg-softgray-50 border-softgray-100 text-softgray-500 hover:bg-softgray-100"
+                   }`}
+                >
+                   {isMicOn ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />}
+                </motion.button>
+
+                <motion.button
+                   whileTap={{ scale: 0.9 }}
+                   onClick={handleCameraClick}
+                   className={`w-12 h-12 rounded-full flex items-center justify-center transition-all border-2 ${
+                      isCameraOn ? "bg-tangerine-500 border-tangerine-400 text-white shadow-lg shadow-tangerine-500/30" : "bg-softgray-50 border-softgray-100 text-softgray-500 hover:bg-softgray-100"
+                   }`}
+                >
+                   {isCameraOn ? <Camera className="w-5 h-5" /> : <CameraOff className="w-5 h-5" />}
+                </motion.button>
+              </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <motion.button
+        onClick={handleGenieClick}
+        onPointerDown={handleGeniePointerDown}
+        whileHover={{ scale: 1.05 }}
+        whileTap={{ scale: 0.95 }}
+        animate={shouldWiggle ? { rotate: [0, -15, 15, -15, 15, 0], scale: [1, 1.1, 1] } : { y: [0, -6, 0] }}
+        transition={shouldWiggle ? { duration: 0.6 } : { duration: 3, repeat: Infinity, ease: "easeInOut" }}
+        className={`relative w-[80px] h-[80px] rounded-full bg-gradient-to-br from-blueberry-600 to-blueberry-500 shadow-pop border-4 border-white flex items-center justify-center transition-all flex-shrink-0 cursor-move`}
+      >
+         <div className="w-12 h-12">
+            <GenieLamp isListening={isMicOn} />
+         </div>
+         {!isOpen && messages.length > 1 && (
+            <div className="absolute -top-1 -right-1 w-6 h-6 bg-tangerine-500 rounded-full border-2 border-white flex items-center justify-center text-[10px] text-white font-bold shadow-sm">
+               {messages.length}
+            </div>
+         )}
+      </motion.button>
+    </div>
+  );
 
   return (
     <>
-      {/* Stuck Toast */}
+      <VoiceSession 
+         onStatusChange={setVoiceStatus}
+         onAgentSpeakingChange={setIsAgentSpeaking}
+      />
       <AnimatePresence>
-        {showStuckToast && (
+        {showStuckToast && !isOpen && (
           <motion.div
-            initial={{ opacity: 0, y: 50, scale: 0.9 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 20, scale: 0.9 }}
-            onClick={handleStuckToastClick}
-            className="fixed bottom-32 right-6 z-50 cursor-pointer"
+            initial={{ opacity: 0, y: 50 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 20 }}
+            onClick={handleExpand}
+            className="fixed bottom-32 right-6 z-40 cursor-pointer hidden md:block"
           >
-            <div className="bg-gradient-to-r from-tangerine-500 to-blueberry-500 text-white px-5 py-4 rounded-2xl shadow-pop border-2 border-white/30 max-w-[280px]">
-              <div className="flex items-start gap-3">
-                <span className="text-2xl animate-bounce">💡</span>
-                <div>
-                  <p className="font-bold text-sm mb-1">Need some help?</p>
-                  <p className="text-xs opacity-90 leading-relaxed">
-                    Tap here for a hint! I'm here to help you explore science together! 🔬
-                  </p>
-                </div>
-              </div>
+            <div className="bg-white px-5 py-4 rounded-2xl shadow-xl border-l-4 border-tangerine-500 max-w-[280px]">
+              <p className="font-bold text-sm text-softgray-800">💡 Stuck?</p>
+              <p className="text-xs text-softgray-500">Rub the lamp for a hint!</p>
             </div>
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* Main Widget */}
-      <div className="fixed bottom-6 right-6 z-50 flex flex-col items-end gap-3">
-        {/* Dynamic Speech Bubble */}
-        <AnimatePresence>
-          {isOpen && (
-            <motion.div
-              layoutId="speech-bubble"
-              key="speech-bubble"
-              initial={{ opacity: 0, scale: 0.7, y: 30, originX: 1, originY: 1 }}
-              animate={{ opacity: 1, scale: 1, y: 0, ...bubbleVariants[interactionMode] }}
-              exit={{ opacity: 0, scale: 0.7, y: 30 }}
-              transition={{ type: "spring", stiffness: 320, damping: 28 }}
-              className="relative bg-white shadow-pop border-2 border-softgray-100 overflow-hidden flex flex-col"
-              style={{
-                width: bubbleVariants[interactionMode].width,
-                height: bubbleVariants[interactionMode].height,
-                borderRadius: bubbleVariants[interactionMode].borderRadius,
-              }}
-            >
-              <AnimatePresence>
-                {newMessagePop && interactionMode === "text" && (
-                  <motion.div
-                    key="pop"
-                    initial={{ scale: 1 }}
-                    animate={{ scale: [1, 1.03, 1] }}
-                    exit={{ scale: 1 }}
-                    transition={{ duration: 0.3, type: "spring" }}
-                    className="absolute inset-0 pointer-events-none"
-                  />
-                )}
-              </AnimatePresence>
+      <motion.div 
+        drag={!isFullScreen}
+        dragListener={false} 
+        dragControls={dragControls}
+        dragMomentum={false}
+        className="fixed z-50 md:bottom-6 md:right-6 flex flex-col items-end gap-3"
+      >
+        {!isFullScreen && (
+          <>
+            <AnimatePresence>{isOpen && renderUIContent()}</AnimatePresence>
+            {renderControlDeck()}
+          </>
+        )}
+      </motion.div>
 
-              {/* Header */}
-              <div
-                className={`flex items-center justify-between px-4 py-3 border-b border-softgray-100 ${
-                  interactionMode === "audio"
-                    ? "bg-gradient-to-r from-blueberry-500 to-blueberry-600"
-                    : interactionMode === "video"
-                    ? "bg-gradient-to-r from-softgray-900 to-blueberry-900"
-                    : "bg-gradient-to-r from-blueberry-500 to-blueberry-600"
-                }`}
-              >
-                <div className="flex items-center gap-2">
-                  <div className="w-8 h-8">
-                    <RobotFace isListening={interactionMode === "audio" && isMicOn} isSpeaking={isAgentSpeaking} />
-                  </div>
-                  <div>
-                    <h3 className="font-fredoka font-bold text-white text-base leading-tight">Univox</h3>
-                    <p className="text-white/70 text-[10px] leading-tight">
-                      {interactionMode === "audio"
-                        ? isMicOn
-                          ? "🎙️ Listening..."
-                          : "Voice Mode"
-                        : interactionMode === "video"
-                        ? "📹 Video Mode"
-                        : isAgentSpeaking
-                        ? "🤖 Speaking..."
-                        : "Your AI Companion"}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  onClick={() => setIsOpen(false)}
-                  className="w-7 h-7 rounded-full bg-white/20 hover:bg-white/30 flex items-center justify-center transition-colors"
-                >
-                  <X className="w-4 h-4 text-white" />
-                </button>
-              </div>
-
-              {/* Content Area */}
-              <AnimatePresence mode="wait">
-                {interactionMode === "text" && (
-                  <motion.div
-                    key="text-content"
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ duration: 0.2 }}
-                    className="flex-1 flex flex-col overflow-hidden bg-cloud-50"
-                  >
-                    <TextModeContent messages={messages} messagesEndRef={messagesEndRef} />
-                  </motion.div>
-                )}
-
-                {interactionMode === "audio" && (
-                  <motion.div
-                    key="audio-content"
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ duration: 0.2 }}
-                    className="flex-1 flex flex-col overflow-hidden bg-blueberry-50 relative"
-                  >
-                    <AudioModeContent isListening={isMicOn} statusMessage={voiceStatus} />
-                    <div className="px-4 pb-3">
-                      <VoiceSession
-                        onStatusChange={setVoiceStatus}
-                        onAgentSpeakingChange={setIsAgentSpeaking}
-                      />
-                    </div>
-                  </motion.div>
-                )}
-
-                {interactionMode === "video" && (
-                  <motion.div
-                    key="video-content"
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ duration: 0.2 }}
-                    className="flex-1 flex flex-col overflow-hidden bg-softgray-900"
-                  >
-                    <VideoModeContent />
-                  </motion.div>
-                )}
-              </AnimatePresence>
-
-              {/* Bubble tail */}
-              <div className="absolute -bottom-3 right-10 w-5 h-5 bg-white border-r-2 border-b-2 border-softgray-100 transform rotate-45" />
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {/* Floating Action Bar */}
-        <AnimatePresence>
-          {isOpen && (
-            <motion.div
-              initial={{ opacity: 0, y: 10, scale: 0.9 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 10, scale: 0.9 }}
-              transition={{ type: "spring", stiffness: 300, damping: 25, delay: 0.05 }}
-              className="flex items-center gap-2 bg-white rounded-full shadow-pop border-2 border-softgray-100 px-3 py-2"
-              style={{ width: bubbleVariants[interactionMode].width }}
-            >
-              <AnimatePresence>
-                {interactionMode === "text" && (
-                  <motion.div
-                    key="text-input"
-                    initial={{ opacity: 0, width: 0 }}
-                    animate={{ opacity: 1, width: "auto", flex: 1 }}
-                    exit={{ opacity: 0, width: 0 }}
-                    transition={{ duration: 0.25 }}
-                    className="overflow-hidden"
-                  >
-                    <input
-                      type="text"
-                      value={inputText}
-                      onChange={(e) => setInputText(e.target.value)}
-                      onKeyPress={handleKeyPress}
-                      placeholder="Ask me anything..."
-                      className="w-full px-4 py-2 rounded-full bg-cloud-50 border border-softgray-200 focus:border-blueberry-400 focus:outline-none text-[15px] text-softgray-800 placeholder:text-softgray-400 font-inter"
-                    />
-                  </motion.div>
-                )}
-              </AnimatePresence>
-
-              <AnimatePresence>
-                {interactionMode === "text" && (
-                  <motion.button
-                    key="send-btn"
-                    initial={{ opacity: 0, scale: 0 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0 }}
-                    whileTap={{ scale: 0.9 }}
-                    onClick={handleSend}
-                    disabled={!inputText.trim()}
-                    className="w-10 h-10 rounded-full bg-blueberry-500 hover:bg-blueberry-600 disabled:bg-softgray-200 disabled:cursor-not-allowed flex items-center justify-center transition-colors flex-shrink-0"
-                  >
-                    <Send className="w-4 h-4 text-white" />
-                  </motion.button>
-                )}
-              </AnimatePresence>
-
-              {interactionMode !== "text" && (
-                <div className="flex-1 text-center">
-                  <span className="text-xs text-softgray-400 font-inter">
-                    {interactionMode === "audio"
-                      ? isMicOn
-                        ? "🎙️ Mic is open"
-                        : "Click mic to speak"
-                      : "📹 Camera mode"}
-                  </span>
-                </div>
-              )}
-
-              {/* Mic Button */}
-              <motion.button
-                whileTap={{ scale: 0.9 }}
-                whileHover={{ scale: 1.05 }}
-                onClick={handleMicClick}
-                className={`w-12 h-12 rounded-full flex items-center justify-center transition-all flex-shrink-0 border-2 ${
-                  isMicOn
-                    ? "bg-lime-500 border-lime-400 text-white shadow-[0_0_12px_rgba(132,204,22,0.5)]"
-                    : "bg-blueberry-100 border-blueberry-200 text-blueberry-600 hover:bg-blueberry-200"
-                }`}
-              >
-                {isMicOn ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />}
-              </motion.button>
-
-              {/* Camera Button */}
-              <motion.button
-                whileTap={{ scale: 0.9 }}
-                whileHover={{ scale: 1.05 }}
-                onClick={handleCameraClick}
-                className={`w-12 h-12 rounded-full flex items-center justify-center transition-all flex-shrink-0 border-2 ${
-                  isCameraOn
-                    ? "bg-tangerine-500 border-tangerine-400 text-white shadow-[0_0_12px_rgba(249,115,22,0.5)]"
-                    : "bg-tangerine-50 border-tangerine-200 text-tangerine-600 hover:bg-tangerine-100"
-                }`}
-              >
-                {isCameraOn ? <Camera className="w-5 h-5" /> : <CameraOff className="w-5 h-5" />}
-              </motion.button>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {/* Robot Mascot Button */}
-        <motion.button
-          onClick={() => setIsOpen(!isOpen)}
-          whileHover={{ scale: 1.06 }}
-          whileTap={{ scale: 0.94 }}
-          animate={
-            shouldWiggle
-              ? { rotate: [0, -12, 12, -12, 12, 0], scale: [1, 1.1, 1, 1.1, 1] }
-              : {}
-          }
-          transition={
-            shouldWiggle ? { duration: 0.5, ease: "easeInOut" } : { type: "spring", stiffness: 300, damping: 20 }
-          }
-          className="relative w-[72px] h-[72px] rounded-full bg-gradient-to-br from-blueberry-500 to-blueberry-700 shadow-[0_8px_24px_rgba(79,70,229,0.4)] border-4 border-white flex items-center justify-center"
-        >
-          <motion.div animate={robotControls} className="w-12 h-12">
-            <RobotFace isListening={isMicOn} isSpeaking={isAgentSpeaking} />
-          </motion.div>
-
-          {!isOpen && (
-            <motion.div
-              initial={{ opacity: 0, scale: 0 }}
-              animate={{ opacity: [0, 1, 0], scale: [0.5, 1.3, 0.5] }}
-              transition={{ duration: 2, repeat: Infinity, delay: 1.5 }}
-              className="absolute -top-1 -right-1 text-sunshine-400 text-lg"
-            >
-              ✨
-            </motion.div>
-          )}
-
-          {!isOpen && messages.length > 1 && (
-            <motion.div
-              initial={{ scale: 0 }}
-              animate={{ scale: 1 }}
-              className="absolute -top-1 -right-1 w-5 h-5 bg-tangerine-500 rounded-full border-2 border-white flex items-center justify-center"
-            >
-              <span className="text-[9px] text-white font-bold">{messages.length > 9 ? "9+" : messages.length - 1}</span>
-            </motion.div>
-          )}
-
-          {isMicOn && (
-            <motion.div
-              animate={{ scale: [1, 1.4, 1], opacity: [0.8, 0.3, 0.8] }}
-              transition={{ duration: 1, repeat: Infinity }}
-              className="absolute inset-0 rounded-full border-4 border-lime-400"
-            />
-          )}
-        </motion.button>
-      </div>
+      {isFullScreen && (
+        <Portal>
+          <div className="fixed inset-0 z-[100] pointer-events-none">
+             {renderUIContent()}
+             {renderControlDeck()}
+          </div>
+        </Portal>
+      )}
     </>
   );
 };
