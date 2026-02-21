@@ -443,10 +443,14 @@ async def _handle_ping(transport, data, participant_id):
     })
     
     try:
-        await transport.local_participant.publish_data(
-            pong_payload.encode('utf-8'),
-            reliable=True
-        )
+        # Access local_participant through _client.room
+        if hasattr(transport, "_client") and transport._client and transport._client.room:
+            await transport._client.room.local_participant.publish_data(
+                pong_payload.encode('utf-8'),
+                reliable=True
+            )
+        else:
+            logger.warning(f"⚠️ [Ping] Transport not connected, skipping pong")
     except Exception as e:
         logger.error(f"❌ [Ping] Failed to send pong: {e}")
 
@@ -479,10 +483,12 @@ async def _send_status(transport, participant_id, status, details=None):
     })
     
     try:
-        await transport.local_participant.publish_data(
-            payload.encode('utf-8'),
-            reliable=True
-        )
+        # Access local_participant through _client.room
+        if hasattr(transport, "_client") and transport._client and transport._client.room:
+            await transport._client.room.local_participant.publish_data(
+                payload.encode('utf-8'),
+                reliable=True
+            )
     except Exception as e:
         logger.error(f"❌ [Status] Failed to send: {e}")
 
@@ -500,10 +506,12 @@ async def _send_error(transport, participant_id, code, message):
     })
     
     try:
-        await transport.local_participant.publish_data(
-            payload.encode('utf-8'),
-            reliable=True
-        )
+        # Access local_participant through _client.room
+        if hasattr(transport, "_client") and transport._client and transport._client.room:
+            await transport._client.room.local_participant.publish_data(
+                payload.encode('utf-8'),
+                reliable=True
+            )
     except Exception as e:
         logger.error(f"❌ [Error] Failed to send error: {e}")
 

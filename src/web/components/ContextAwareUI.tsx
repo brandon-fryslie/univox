@@ -56,8 +56,8 @@ const WAKE_WORDS = [
 const INTERRUPT_WORDS = ["stop", "wait", "hold on", "quiet", "shut up"];
 
 const LIVEKIT_CONFIG = {
-  wsUrl: process.env.NEXT_PUBLIC_LIVEKIT_URL || "wss://localhost:7880",
-  apiUrl: process.env.NEXT_PUBLIC_LIVEKIT_API_URL || "http://localhost:8000",
+  wsUrl: process.env.NEXT_PUBLIC_LIVEKIT_URL || "ws://localhost:7880",
+  tokenUrl: process.env.NEXT_PUBLIC_LIVEKIT_TOKEN_URL || "http://localhost:8080",
 };
 
 // --- Helper: Portal Component ---
@@ -204,10 +204,12 @@ const AudioVisualizer = ({ active }: { active: boolean }) => {
 
 // --- Logic Components ---
 
-const generateUserIdentity = () => `user-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+const generateUserIdentity = () => `user-${Math.floor(Math.random() * 10000)}`;
 
-const fetchLiveKitToken = async (roomName: string, identity: string): Promise<string> => {
-  const response = await fetch(`${LIVEKIT_CONFIG.apiUrl}/api/token?room=${roomName}&identity=${identity}`);
+const fetchLiveKitToken = async (roomName: string, username: string, codec: string = "opus"): Promise<string> => {
+  const response = await fetch(
+    `${LIVEKIT_CONFIG.tokenUrl}/token?room=${roomName}&username=${username}&codec=${codec}`
+  );
   if (!response.ok) throw new Error("Failed to fetch token");
   const data = await response.json();
   return data.token;
@@ -432,6 +434,78 @@ const LiveKitVoiceControls = ({
 
 // --- UI Sub-Components ---
 
+// Inner component that has access to LiveKit Room context
+// MUST be defined outside ContextAwareUI to prevent infinite re-renders
+const RoomContent = ({
+  showStuckToast,
+  isOpen,
+  isFullScreen,
+  handleExpand,
+  setVoiceStatus,
+  setIsAgentSpeaking,
+  renderUIContent,
+  renderControlDeck,
+  dragControls,
+}: {
+  showStuckToast: boolean;
+  isOpen: boolean;
+  isFullScreen: boolean;
+  handleExpand: () => void;
+  setVoiceStatus: (status: string) => void;
+  setIsAgentSpeaking: (speaking: boolean) => void;
+  renderUIContent: () => React.ReactNode;
+  renderControlDeck: () => React.ReactNode;
+  dragControls: ReturnType<typeof useDragControls>;
+}) => {
+  return (
+    <>
+      <RoomAudioRenderer />
+      <LiveKitVoiceControls 
+        onStatusChange={setVoiceStatus} 
+        onAgentSpeakingChange={setIsAgentSpeaking} 
+      />
+      <AnimatePresence>
+        {showStuckToast && !isOpen && (
+          <motion.div
+            initial={{ opacity: 0, y: 50 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 20 }}
+            onClick={handleExpand}
+            className="fixed bottom-32 right-6 z-40 cursor-pointer hidden md:block"
+          >
+            <div className="bg-white px-5 py-4 rounded-2xl shadow-xl border-l-4 border-tangerine-500 max-w-[280px]">
+              <p className="font-bold text-sm text-softgray-800">💡 Stuck?</p>
+              <p className="text-xs text-softgray-500">Rub the lamp for a hint!</p>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+      <motion.div
+        drag={!isFullScreen}
+        dragListener={false}
+        dragControls={dragControls}
+        dragMomentum={false}
+        className="fixed z-50 bottom-4 right-4 md:bottom-6 md:right-6 flex flex-col items-end gap-3"
+      >
+        {!isFullScreen && (
+          <>
+            {isOpen && renderUIContent()}
+            {renderControlDeck()}
+          </>
+        )}
+      </motion.div>
+      {isFullScreen && (
+        <Portal>
+          <div className="fixed inset-0 z-[100] pointer-events-none">
+            {renderUIContent()}
+            {renderControlDeck()}
+          </div>
+        </Portal>
+      )}
+    </>
+  );
+};
+
 const MessageList = ({
   messages,
   messagesEndRef,
@@ -466,12 +540,18 @@ const ConferenceGrid = ({
   isMicOn,
   isCameraOn,
   isAgentSpeaking,
-  voiceStatus
+  isTheaterMode,
+  isFullScreen,
+  toggleTheaterMode,
+  toggleFullScreen
 }: {
   isMicOn: boolean;
   isCameraOn: boolean;
   isAgentSpeaking: boolean;
-  voiceStatus: string;
+  isTheaterMode: boolean;
+  isFullScreen: boolean;
+  toggleTheaterMode: () => void;
+  toggleFullScreen: () => void;
 }) => {
   const { layout, participantTiles, gridStyles } = useVideoGridLayout();
   const participants = useParticipants();
@@ -609,13 +689,41 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const dragControls = useDragControls();
   const dragStartPos = useRef<{ x: number; y: number } | null>(null);
+  const roomRef = useRef<Room | null>(null);
 
   // Mobile responsive hook
   const { isMobile, getResponsiveWindowStyles } = useMobileResponsive();
 
-  // Genie communication hook (for token, use a state or prop in real implementation)
-  const [token, setToken] = useState<string>("");
+  // Token state for LiveKit connection
+  const [token, setToken] = useState<string | null>(null);
+  const [isConnecting, setIsConnecting] = useState(false);
   
+  // Fetch token on mount
+  useEffect(() => {
+    let isMounted = true;
+    const fetchToken = async () => {
+      setIsConnecting(true);
+      try {
+        const username = generateUserIdentity();
+        const roomName = "univox-room";
+        const newToken = await fetchLiveKitToken(roomName, username, "opus");
+        if (isMounted) {
+          setToken(newToken);
+          // Initialize room ref
+          if (!roomRef.current) {
+            roomRef.current = new Room();
+          }
+        }
+      } catch (error) {
+        console.error("Failed to fetch LiveKit token:", error);
+      } finally {
+        if (isMounted) setIsConnecting(false);
+      }
+    };
+    fetchToken();
+    return () => { isMounted = false; };
+  }, []);
+
   const { state: commState, actions: commActions } = useGenieCommunication({
     liveKitUrl: LIVEKIT_CONFIG.wsUrl,
     token: token || "",
@@ -803,7 +911,15 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
             <div className="flex items-center gap-2"><div className="w-6 h-6"><GenieLamp /></div><span className="font-fredoka font-bold text-blueberry-600">Univox</span></div>
             <button onClick={handleCollapse} className="p-2 bg-softgray-100 rounded-full"><Minimize2 className="w-4 h-4 text-softgray-600" /></button>
          </div>
-         <ConferenceGrid isMicOn={isMicOn} isCameraOn={isCameraOn} isAgentSpeaking={isAgentSpeaking} voiceStatus={voiceStatus} />
+          <ConferenceGrid 
+            isMicOn={isMicOn} 
+            isCameraOn={isCameraOn} 
+            isAgentSpeaking={isAgentSpeaking}
+            isTheaterMode={isTheaterMode}
+            isFullScreen={isFullScreen}
+            toggleTheaterMode={toggleTheaterMode}
+            toggleFullScreen={toggleFullScreen}
+          />
       </div>
 
       {!isTheaterMode && (
@@ -852,15 +968,54 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
     </div>
   );
 
+  // Show loading state while connecting
+  if (isConnecting) {
+    return (
+      <div className="fixed z-50 bottom-4 right-4 md:bottom-6 md:right-6">
+        <div className="w-[80px] h-[80px] rounded-full bg-gradient-to-br from-blueberry-600 to-blueberry-500 shadow-pop border-4 border-white flex items-center justify-center">
+          <div className="w-6 h-6 border-2 border-white border-t-transparent rounded-full animate-spin" />
+        </div>
+      </div>
+    );
+  }
+
+  // Don't render until we have a token
+  if (!token || !roomRef.current) {
+    return (
+      <div className="fixed z-50 bottom-4 right-4 md:bottom-6 md:right-6">
+        <motion.div
+          animate={{ y: [0, -6, 0] }}
+          transition={{ duration: 2, repeat: Infinity }}
+          className="w-[80px] h-[80px] rounded-full bg-gradient-to-br from-blueberry-600 to-blueberry-500 shadow-pop border-4 border-white flex items-center justify-center cursor-pointer"
+          onClick={() => setIsOpen(!isOpen)}
+        >
+          <div className="w-12 h-12 pointer-events-none">
+            <GenieLamp />
+          </div>
+        </motion.div>
+      </div>
+    );
+  }
+
   return (
-    <>
-      <VoiceSession onStatusChange={setVoiceStatus} onAgentSpeakingChange={setIsAgentSpeaking} />
-      <AnimatePresence>{showStuckToast && !isOpen && (<motion.div initial={{ opacity: 0, y: 50 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 20 }} onClick={handleExpand} className="fixed bottom-32 right-6 z-40 cursor-pointer hidden md:block"><div className="bg-white px-5 py-4 rounded-2xl shadow-xl border-l-4 border-tangerine-500 max-w-[280px]"><p className="font-bold text-sm text-softgray-800">💡 Stuck?</p><p className="text-xs text-softgray-500">Rub the lamp for a hint!</p></div></motion.div>)}</AnimatePresence>
-      <motion.div drag={!isFullScreen} dragListener={false} dragControls={dragControls} dragMomentum={false} className="fixed z-50 bottom-4 right-4 md:bottom-6 md:right-6 flex flex-col items-end gap-3">
-        {!isFullScreen && (<>{isOpen && renderUIContent()}{renderControlDeck()}</>)}
-      </motion.div>
-      {isFullScreen && (<Portal><div className="fixed inset-0 z-[100] pointer-events-none">{renderUIContent()}{renderControlDeck()}</div></Portal>)}
-    </>
+    <LiveKitRoom
+      room={roomRef.current}
+      token={token}
+      serverUrl={LIVEKIT_CONFIG.wsUrl}
+      connect={true}
+    >
+      <RoomContent
+        showStuckToast={showStuckToast}
+        isOpen={isOpen}
+        isFullScreen={isFullScreen}
+        handleExpand={handleExpand}
+        setVoiceStatus={setVoiceStatus}
+        setIsAgentSpeaking={setIsAgentSpeaking}
+        renderUIContent={renderUIContent}
+        renderControlDeck={renderControlDeck}
+        dragControls={dragControls}
+      />
+    </LiveKitRoom>
   );
 };
 
