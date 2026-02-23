@@ -177,10 +177,24 @@ class TransportMonitor(FrameProcessor):
         logger.info("🔍 [TransportMonitor] Initialized")
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
+        # Log all frame types for debugging
+        frame_type = type(frame).__name__
         if isinstance(frame, (StartFrame, StopFrame, EndFrame)):
-            logger.info(f"🔍 [TransportMonitor] {type(frame).__name__} | Dir: {direction}")
+            logger.info(f"🔍 [TransportMonitor] {frame_type} | Dir: {direction}")
+        elif isinstance(frame, (UserStartedSpeakingFrame, UserStoppedSpeakingFrame)):
+            logger.info(f"🔍 [TransportMonitor] {frame_type} | Dir: {direction}")
+        elif isinstance(frame, TranscriptionFrame):
+            logger.info(f"🔍 [TransportMonitor] {frame_type}: '{frame.text[:200]}...' | Dir: {direction}")
+        elif isinstance(frame, TextFrame):
+            logger.info(f"🔍 [TransportMonitor] {frame_type}: '{frame.text[:200]}...' | Dir: {direction}")
+        elif isinstance(frame, LLMConfigureOutputFrame):
+            logger.info(f"🔍 [TransportMonitor] {frame_type}: skip_tts={frame.skip_tts} | Dir: {direction}")
+        else:
+            # Log other frame types at debug level
+            logger.debug(f"🔍 [TransportMonitor] {frame_type} | Dir: {direction}")
+        
         await super().process_frame(frame, direction)
-
+        await self.push_frame(frame, direction)
 
 # =============================================================================
 # EVENT HANDLERS
@@ -284,17 +298,38 @@ def register_event_handlers(
 
     @transport.event_handler("on_first_participant_joined")
     async def on_first_participant_joined(transport, participant, *args):
-        """Called when the first participant joins. Triggers greeting message."""
+        """
+        Called when the first participant joins. Triggers greeting message.
+        
+        NOTE: Pipecat's PipelineTask automatically queues an internal StartFrame
+        when runner.run(task) is called. This handler queues a SECOND StartFrame
+        to re-initialize all downstream processors after the first participant joins.
+        
+        This is intentional: the internal StartFrame initializes the pipeline
+        infrastructure, while this StartFrame ensures all processors (including
+        LLMUserAggregator) are ready to process user input after a participant joins.
+        
+        InputManager handles both StartFrames correctly by clearing and re-setting
+        _pipeline_started for each one, ensuring text inputs wait until the LATEST
+        StartFrame has propagated to all downstream processors.
+        
+        The greeting TextFrame is queued AFTER StartFrame so that all processors
+        have initialized before the first LLM/TTS response is generated.
+        """
         p_id = get_participant_id(participant)
         logger.info(f"🥇 [Participant] First joined: {p_id}")
         
-        # Unmute the participant and send greeting
-        await asyncio.sleep(1)  # Brief delay for connection stabilization
+        # Brief delay for connection stabilization before unmuting
+        await asyncio.sleep(1)
         await transport.unmute_participant(p_id)
         
-        # Queue greeting to trigger TTS
+        # Queue StartFrame to re-initialize all downstream processors.
+        # This ensures LLMUserAggregator and other processors have _started=True
+        # before we push the greeting TextFrame.
+        logger.info("🎬 [Pipeline] Queuing StartFrame for participant initialization")
         await task.queue_frame(StartFrame())
         await task.queue_frame(TextFrame(GREETING_MESSAGE))
+        logger.info(f"👋 [Greeting] Queued greeting for participant: {p_id}")
 
     @transport.event_handler("on_audio_track_subscribed")
     async def on_audio_track_subscribed(transport, track, publication=None, participant=None):
@@ -669,8 +704,9 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     # -------------------------------------------------------------------------
     stt_url, llm_url, tts_url = initialize_services()
     
-    # Shared state for interruption coordination
-    speaking_state = {"is_speaking": False}
+    # Shared state for interruption coordination and input mode tracking
+    # input_mode: "voice" or "text" - determines if TTS should synthesize
+    speaking_state = {"is_speaking": False, "input_mode": "voice"}
     
     # STT Service
     stt = SenseVoiceSTTService(
@@ -727,7 +763,8 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         voice_timeout_secs=0.8, # Wait 0.8s after silence before sending voice
         text_priority_boost=True,
         text_barge_in_enabled=text_barge_in_enabled,
-        text_interruption_keywords=text_interruption_keywords
+        text_interruption_keywords=text_interruption_keywords,
+        speaking_state=speaking_state  # Pass shared state for input_mode tracking
     )
     
     # -------------------------------------------------------------------------
@@ -775,14 +812,14 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         pipeline_processors.append(keyword_interrupter)
     
     pipeline_processors.extend([
-        stt,                    
-        input_manager,          # <--- Inserted here!
+        stt,
+        input_manager,          # Routes voice/text inputs, sets output mode
         user_aggregator,        
         llm,                    
         tts,                    
+        chat_publisher,         # Captures TextFrames for chat history (before transport.output)
         transport.output(),     
         assistant_aggregator,   
-        chat_publisher,         
     ])
     
     pipeline = Pipeline(pipeline_processors)
@@ -816,9 +853,14 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     # -------------------------------------------------------------------------
     # Run Pipeline
     # -------------------------------------------------------------------------
+    # NOTE: StartFrame is NOT queued here. It is queued exclusively in
+    # on_first_participant_joined to ensure all downstream processors
+    # (LLMUserAggregator, etc.) are initialized AFTER a participant joins.
+    # Queuing StartFrame here would cause a race condition: the pipeline
+    # would initialize before any participant is present, and a second
+    # StartFrame from on_first_participant_joined would reset processor state.
     try:
-        await task.queue_frame(StartFrame())
-        logger.info("▶️ [Pipeline] Starting...")
+        logger.info("▶️ [Pipeline] Starting runner (waiting for first participant to queue StartFrame)...")
         return await runner.run(task)
     except asyncio.CancelledError:
         logger.info("🔌 [Pipeline] Cancelled")

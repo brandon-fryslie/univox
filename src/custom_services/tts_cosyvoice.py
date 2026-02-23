@@ -54,6 +54,8 @@ from pipecat.frames.frames import (
     CancelFrame,
     TTSAudioRawFrame,
     InterruptionFrame,
+    TextFrame,
+    LLMFullResponseEndFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.tts_service import TTSService
@@ -617,6 +619,28 @@ class CosyVoiceTTSService(TTSService):
                 await self.cancel(frame)
             else:
                 logger.debug("🔇 [CosyVoice TTS] Barge-in disabled - ignoring InterruptionFrame")
+        
+        # Handle TextFrames - check if TTS should be bypassed (text chat mode)
+        if isinstance(frame, TextFrame):
+            # Check shared state for input_mode (primary) and frame attribute (fallback)
+            state_input_mode = self._speaking.get("input_mode", "voice") if self._speaking else "voice"
+            skip_tts = (state_input_mode == "text") or getattr(frame, 'skip_tts', False)
+            
+            if skip_tts:
+                # Bypass TTS synthesis - pass TextFrame directly to downstream (chat history)
+                logger.debug(f"⏭️ [CosyVoice TTS] Bypassing TTS for text mode")
+                await self.push_frame(frame, direction)
+                return
+        
+        # Handle LLMFullResponseEndFrame - pass through for text mode
+        if isinstance(frame, LLMFullResponseEndFrame):
+            state_input_mode = self._speaking.get("input_mode", "voice") if self._speaking else "voice"
+            skip_tts = (state_input_mode == "text") or getattr(frame, 'skip_tts', False)
+            
+            if skip_tts:
+                logger.debug(f"⏭️ [CosyVoice TTS] Bypassing TTS for text mode (response end)")
+                await self.push_frame(frame, direction)
+                return
         
         await super().process_frame(frame, direction)
     

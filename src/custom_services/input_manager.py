@@ -58,6 +58,7 @@ from pipecat.frames.frames import (
     UserStoppedSpeakingFrame,
     LLMFullResponseStartFrame,
     LLMFullResponseEndFrame,
+    LLMConfigureOutputFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
@@ -66,7 +67,14 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 # Enums and Data Classes
 # =============================================================================
 class InputMode(Enum):
-    """Input mode types."""
+    """Input mode types for routing decisions.
+    
+    Attributes:
+        IDLE: No active input.
+        VOICE: Voice input from STT, routes through TTS.
+        TEXT: Text input from chat, bypasses TTS.
+        BOTH: Simultaneous voice and text input.
+    """
     IDLE = auto()
     VOICE = auto()
     TEXT = auto()
@@ -74,7 +82,14 @@ class InputMode(Enum):
 
 
 class InputPriority(Enum):
-    """Input priority levels."""
+    """Input priority levels for queue ordering.
+    
+    Attributes:
+        LOW: Background processing.
+        NORMAL: Standard user input.
+        HIGH: Prioritized input (e.g., text with priority boost).
+        URGENT: Immediate processing required.
+    """
     LOW = 0
     NORMAL = 1
     HIGH = 2
@@ -83,7 +98,17 @@ class InputPriority(Enum):
 
 @dataclass
 class InputItem:
-    """Represents a single input item."""
+    """Represents a single input item for queue processing.
+    
+    Attributes:
+        text: The input text content.
+        mode: Input mode (VOICE or TEXT).
+        user_id: Identifier for the user.
+        timestamp: Unix timestamp of input.
+        priority: Queue priority level.
+        message_id: Unique message identifier.
+        metadata: Additional metadata dict.
+    """
     text: str
     mode: InputMode
     user_id: str
@@ -99,7 +124,17 @@ class InputItem:
 
 @dataclass
 class InputState:
-    """Current input state."""
+    """Current input state for tracking and coordination.
+    
+    Attributes:
+        mode: Current input mode (IDLE, VOICE, TEXT, BOTH).
+        current_user_id: ID of the current user.
+        voice_active: Whether voice input is active.
+        text_active: Whether text input is active.
+        llm_processing: Whether LLM is processing a request.
+        last_input_time: Timestamp of last input.
+        queue_size: Number of items in queue.
+    """
     mode: InputMode = InputMode.IDLE
     current_user_id: Optional[str] = None
     voice_active: bool = False
@@ -113,22 +148,23 @@ class InputState:
 # Input Manager Class
 # =============================================================================
 class InputManager(FrameProcessor):
-    """
-    Manages concurrent voice and text input streams.
+    """Manages concurrent voice and text input streams with output routing.
     
-    This class ensures:
-    - No duplicate responses from simultaneous inputs
-    - Proper queuing and prioritization
-    - Context coherence across input modes
-    - Clear visual feedback to users
+    Coordinates input from voice (STT) and text (chat) sources, ensuring proper
+    output routing based on input mode:
+    - VOICE input: Routes through TTS for speech synthesis
+    - TEXT input: Bypasses TTS, sends directly to chat history
     
     Attributes:
-        _input_queue: Priority queue for input items
-        _state: Current input state
-        _lock: Async lock for thread-safe operations
-        _callbacks: Registered state change callbacks
-        _voice_buffer: Buffer for accumulating voice transcription
-        _current_voice_user: Current voice input user
+        _input_queue: Priority queue for input items.
+        _state: Current input state tracking.
+        _lock: Async lock for thread-safe operations.
+        _speaking_state: Shared dict for TTS coordination (input_mode key).
+        _pipeline_started: Event signaling pipeline readiness.
+    
+    Example:
+        >>> manager = InputManager(transport, speaking_state={"is_speaking": False})
+        >>> await manager.receive_text("Hello", "user123")  # Text mode
     """
 
     def __init__(
@@ -137,19 +173,21 @@ class InputManager(FrameProcessor):
         voice_timeout_secs: float = 2.0,
         text_priority_boost: bool = True,
         text_barge_in_enabled: bool = True,
-        text_interruption_keywords: Optional[List[str]] = None, # <--- NEW PARAMETER
+        text_interruption_keywords: Optional[List[str]] = None,
+        speaking_state: Optional[dict] = None,
         **kwargs
     ):
-        """
-        Initialize the InputManager.
+        """Initialize the InputManager.
         
         Args:
-            transport: Optional transport for publishing state updates
-            voice_timeout_secs: Seconds to wait after voice stops before processing
-            text_priority_boost: Whether text input gets priority over voice
-            text_barge_in_enabled: Whether text input should interrupt ongoing speech
-            text_interruption_keywords: List of keywords that trigger interruption
-            **kwargs: Additional arguments passed to FrameProcessor
+            transport: Transport for publishing state updates via LiveKit.
+            voice_timeout_secs: Seconds to wait after voice stops before processing.
+            text_priority_boost: Whether text input gets HIGH priority.
+            text_barge_in_enabled: Whether text can interrupt ongoing speech.
+            text_interruption_keywords: Keywords that trigger barge-in.
+            speaking_state: Shared state dict for TTS coordination. Must contain
+                'input_mode' key set by this manager ('voice' or 'text').
+            **kwargs: Additional arguments passed to FrameProcessor.
         """
         super().__init__(**kwargs)
         
@@ -159,6 +197,9 @@ class InputManager(FrameProcessor):
         self._text_priority_boost = text_priority_boost
         self._text_barge_in_enabled = text_barge_in_enabled
         self._text_interruption_keywords = text_interruption_keywords if text_interruption_keywords else []
+        
+        # Shared state for TTS coordination
+        self._speaking_state = speaking_state if speaking_state is not None else {}
         
         # State management
         self._state = InputState()
@@ -203,28 +244,49 @@ class InputManager(FrameProcessor):
         # This ensures downstream processors (like LLMUserAggregator) receive
         # StartFrame before we start pushing new frames from the queue.
         if isinstance(frame, StartFrame):
-            # CRITICAL: Clear the event first to prevent race conditions
-            # where old _pipeline_started state allows processing before
-            # the new StartFrame has propagated to all downstream processors
+            # CRITICAL ORDERING: Clear the event BEFORE propagating StartFrame.
+            # This prevents a race condition where:
+            # 1. _pipeline_started is already set from a previous session
+            # 2. A queued text input starts processing immediately
+            # 3. LLMUserAggregator hasn't processed the new StartFrame yet
+            # By clearing first, we ensure all queue processing waits until
+            # the new StartFrame has fully propagated to all downstream processors.
             self._pipeline_started.clear()
+            logger.info("🚦 [InputManager] StartFrame received - clearing pipeline_started, propagating downstream")
             
-            # First propagate to downstream processors
+            # IMPORTANT: In Pipecat 0.0.101, super().process_frame() only handles
+            # internal state (sets _started=True, etc.) but does NOT propagate the
+            # frame to the next processor. Frame propagation requires push_frame().
+            # We must call BOTH:
+            # 1. super().process_frame() - to set internal _started state on THIS processor
+            # 2. push_frame() - to actually propagate the frame to downstream processors
             await super().process_frame(frame, direction)
             
-            # Add a delay to allow the StartFrame to fully propagate through
-            # the entire pipeline before enabling queue processing.
-            # This is critical: LLMUserAggregator must receive StartFrame
-            # before we push UserStartedSpeakingFrame from the queue.
-            # 500ms ensures all processors have processed the StartFrame.
-            await asyncio.sleep(0.5)  # 500ms delay for full pipeline propagation
+            # Propagate StartFrame to all downstream processors (TransportMonitor,
+            # LLMUserAggregator, etc.). Since StartFrame is a SystemFrame, it is
+            # processed immediately by each processor's input task handler.
+            # push_frame() enqueues it in the next processor's input queue.
+            await self.push_frame(frame, direction)
             
-            # THEN enable queue processing
-            logger.info("🚦 [InputManager] StartFrame propagated - pipeline ready")
+            # Yield control to the event loop to allow downstream processors
+            # to dequeue and process StartFrame from their input queues.
+            # Each processor runs in its own asyncio task, so we need to yield
+            # multiple times to allow the frame to propagate through the chain:
+            # InputManager → TransportMonitor → user_aggregator → llm → tts → ...
+            # Each yield allows one processor to run its dequeue loop iteration.
+            # The pipeline has ~7 processors after InputManager, so 15 yields
+            # provides a safety margin without introducing a fixed time delay.
+            for _ in range(15):
+                await asyncio.sleep(0)
+            
+            # Now that StartFrame has been enqueued and downstream processors
+            # have had a chance to process it, enable queue processing.
+            logger.info("🚦 [InputManager] StartFrame propagated - pipeline ready for input")
             self._pipeline_started.set()
-            return  # Early return to avoid double propagation
+            return  # Early return - frame already propagated via push_frame() above
         
         elif isinstance(frame, (StopFrame, EndFrame)):
-            logger.info("🛑 [InputManager] StopFrame received - disabling queue processing")
+            logger.info("🛑 [InputManager] StopFrame/EndFrame received - disabling queue processing")
             self._pipeline_started.clear()
 
         # Handle voice input start
@@ -254,8 +316,12 @@ class InputManager(FrameProcessor):
                 if not self._processing_task or self._processing_task.done():
                     self._processing_task = asyncio.create_task(self._process_queue())
         
-        # Always propagate frame downstream
-        await super().process_frame(frame, direction)
+        # IMPORTANT: In Pipecat 0.0.101, super().process_frame() only handles
+        # internal state but does NOT propagate frames downstream.
+        # We must call super().process_frame() for internal state AND push_frame()
+        # for actual downstream propagation.
+        await super().process_frame(frame, direction)  # Handle internal state
+        await self.push_frame(frame, direction)         # Propagate to next processor
 
     async def _handle_voice_start(self) -> None:
         """Handle voice input start."""
@@ -319,7 +385,7 @@ class InputManager(FrameProcessor):
                 await self._input_queue.put((item.priority.value, time.time(), item))
                 self._voice_buffer = ""
                 
-                logger.info(f"🎤 [InputManager] Voice input queued: {item.text[:50]}...")
+                logger.info(f"🎤 [InputManager] Voice input queued: {item.text[:200]}...")
                 
                 # Start processing if not already running
                 if not self._state.llm_processing:
@@ -338,17 +404,22 @@ class InputManager(FrameProcessor):
         message_id: str = "",
         metadata: Optional[Dict[str, Any]] = None
     ) -> str:
-        """
-        Receive text input from external source (e.g., LiveKit data channel).
+        """Receive text input from external source (e.g., LiveKit data channel).
+        
+        Queues text for processing through the LLM pipeline. Text input bypasses
+        TTS synthesis - responses go directly to chat history.
         
         Args:
-            text: The text message
-            user_id: ID of the user sending the message
-            message_id: Optional message ID
-            metadata: Optional metadata
-            
+            text: The text message content.
+            user_id: ID of the user sending the message.
+            message_id: Optional client-side message ID for tracking.
+            metadata: Optional metadata dict (timestamp, source, etc.).
+        
         Returns:
-            The assigned message ID
+            The assigned message ID for tracking.
+        
+        Note:
+            Sets speaking_state['input_mode'] = 'text' to signal TTS bypass.
         """
         async with self._lock:
             priority = InputPriority.HIGH if self._text_priority_boost else InputPriority.NORMAL
@@ -373,7 +444,7 @@ class InputManager(FrameProcessor):
             
             await self._notify_state_change()
             
-            logger.info(f"💬 [InputManager] Text input queued: {text[:50]}... (id: {item.message_id})")
+            logger.info(f"💬 [InputManager] Text input queued: {text[:200]}... (id: {item.message_id})")
             
             # Start processing if not already running
             if not self._state.llm_processing:
@@ -424,75 +495,52 @@ class InputManager(FrameProcessor):
             await self._notify_state_change()
 
     async def _process_input(self, item: InputItem) -> None:
-        """
-        Process a single input item and push frames to the pipeline.
+        """Process a single input item and push frames to the pipeline.
         
-        CRITICAL: Text inputs should NOT send InterruptionFrame by default.
-        InterruptionFrame is only appropriate when:
-        1. TTS is actively playing audio AND
-        2. User wants to interrupt with voice-like urgency
-        
-        Text inputs flow cleanly through the pipeline without disrupting TTS,
-        allowing the natural LLM response cycle to complete.
+        Routes output based on input mode:
+        - TEXT mode: Sets input_mode='text', bypasses TTS synthesis.
+        - VOICE mode: Sets input_mode='voice', routes through TTS.
         
         Args:
-            item: The input item to process
+            item: The input item containing text, mode, and metadata.
+        
+        Note:
+            Sets speaking_state['input_mode'] for TTS coordination and pushes
+            LLMConfigureOutputFrame to signal output mode to the LLM.
         """
-        # SAFETY CHECK: Ensure pipeline is ready before processing
+        # Wait for pipeline to be ready (StartFrame propagated)
         if not self._pipeline_started.is_set():
-            logger.warning(f"⏳ [InputManager] Pipeline not ready, waiting for StartFrame...")
+            logger.warning(f"⏳ [InputManager] Pipeline not ready, waiting for StartFrame")
             await self._pipeline_started.wait()
-            # Add a delay after waiting to ensure full propagation
-            # This ensures LLMUserAggregator has processed StartFrame
-            await asyncio.sleep(0.2)
         
-        logger.info(f"🔄 [InputManager] Processing input: {item.text[:50]}... (mode: {item.mode.name})")
+        logger.info(f"🔄 [InputManager] Processing: {item.text[:200]}... (mode: {item.mode.name})")
         
-        # Create frames for pipeline
+        # Set output mode via shared state (for TTS coordination)
+        skip_tts = (item.mode == InputMode.TEXT)
+        if self._speaking_state is not None:
+            self._speaking_state["input_mode"] = "text" if skip_tts else "voice"
+        
+        # Push LLMConfigureOutputFrame to signal output mode
+        await self.push_frame(LLMConfigureOutputFrame(skip_tts=skip_tts), FrameDirection.DOWNSTREAM)
+        
+        # Yield to allow LLMConfigureOutputFrame to be processed before user input
+        for _ in range(5):
+            await asyncio.sleep(0)
+        
+        # Build frames for pipeline
         frames = []
 
-        # =========================================================================
-        # BARGE-IN LOGIC (VOICE ONLY)
-        # =========================================================================
-        # InterruptionFrame should ONLY be sent for VOICE inputs that need to
-        # interrupt ongoing TTS. Text inputs should flow cleanly without disruption.
-        #
-        # Rationale:
-        # - Text inputs are deliberate and don't need "urgency" handling
-        # - Sending InterruptionFrame for text causes TTS cancellation errors
-        # - The LLM will naturally process the text and generate a new response
-        # =========================================================================
-        
-        should_interrupt = False
-        
-        if item.mode == InputMode.VOICE:
-            # Voice input: Check if barge-in is enabled and keywords match
-            text_content_lower = item.text.lower()
-            contains_keyword = False
-            
-            if self._text_interruption_keywords:
-                contains_keyword = any(k.lower() in text_content_lower for k in self._text_interruption_keywords)
-            
-            # Interrupt if: enabled AND (keywords match OR urgent priority)
-            should_interrupt = self._text_barge_in_enabled and contains_keyword
-            
-            if item.priority == InputPriority.URGENT:
-                should_interrupt = True
-        
-        # Only add InterruptionFrame if we should interrupt AND TTS is likely playing
-        # Note: We check should_interrupt for voice, but for text we skip entirely
-        if should_interrupt:
-            frames.append(InterruptionFrame())
-            logger.debug(f"🛑 [InputManager] InterruptionFrame added for voice barge-in")
+        # Voice barge-in: Add InterruptionFrame if keyword detected
+        if item.mode == InputMode.VOICE and self._text_barge_in_enabled:
+            text_lower = item.text.lower()
+            if any(k.lower() in text_lower for k in self._text_interruption_keywords):
+                frames.append(InterruptionFrame())
+                logger.debug(f"🛑 [InputManager] Barge-in triggered")
 
-        # Create the standard input frames
+        # Standard input frames
         frames.extend([
             UserStartedSpeakingFrame(),
-            TranscriptionFrame(
-                user_id=item.user_id,
-                timestamp=str(item.timestamp * 1000),
-                text=item.text,
-            ),
+            TranscriptionFrame(user_id=item.user_id, timestamp=str(item.timestamp * 1000), text=item.text),
             UserStoppedSpeakingFrame(),
         ])
         
@@ -500,7 +548,7 @@ class InputManager(FrameProcessor):
         for frame in frames:
             await self.push_frame(frame, FrameDirection.DOWNSTREAM)
         
-        logger.debug(f"✅ [InputManager] Input pushed to pipeline: {item.message_id} (mode: {item.mode.name}, interrupt: {should_interrupt})")
+        logger.debug(f"✅ [InputManager] Pushed {len(frames)} frames (mode: {item.mode.name})")
 
     # -------------------------------------------------------------------------
     # State Management & Cleanup

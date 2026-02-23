@@ -126,8 +126,12 @@ class TextOutputService(FrameProcessor):
         elif isinstance(frame, UserStartedSpeakingFrame):
             await self._handle_user_started_speaking()
         
-        # Always propagate frame downstream
-        await super().process_frame(frame, direction)
+        # IMPORTANT: In Pipecat 0.0.101, super().process_frame() only handles
+        # internal state but does NOT propagate frames downstream.
+        # We must call BOTH super().process_frame() AND push_frame() to ensure
+        # all frames (including TTSAudioRawFrame) reach transport.output()
+        await super().process_frame(frame, direction)  # Handle internal state
+        await self.push_frame(frame, direction)         # Propagate to next processor
 
     async def _handle_text_frame(self, frame: TextFrame) -> None:
         """
