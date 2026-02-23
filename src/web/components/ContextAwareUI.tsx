@@ -49,6 +49,14 @@ export interface ContextAwareUIProps {
 const MIC_OPEN_DURATION = 10000;
 const INITIAL_MESSAGE = "Greetings! 🧞‍♂️ I am your Genie. Rub the lamp (or click the mic) to speak!";
 
+// Genie Button Drag Constants
+const GENIE_BUTTON_SIZE = 80;
+const GENIE_BUTTON_STORAGE_KEY = "genie-button-position";
+// Responsive spacing: 1rem (16px) on mobile, 1.5rem (24px) on md+
+const GENIE_BUTTON_SPACING_MOBILE = 16; // bottom-4 right-4
+const GENIE_BUTTON_SPACING_DESKTOP = 24; // bottom-6 right-6
+const MOBILE_BREAKPOINT = 768; // md breakpoint
+
 const WAKE_WORDS = [
   "start", "hi genie", "genie", "hey genie", "hello genie", "abracadabra"
 ];
@@ -669,13 +677,109 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   const [isResizingWindow, setIsResizingWindow] = useState(false);
   const [isResizingSplit, setIsResizingSplit] = useState(false);
 
+  // --- Genie Button Drag State ---
+  // Helper function to calculate default position based on viewport size
+  const getDefaultGeniePosition = useCallback(() => {
+    if (typeof window === 'undefined') return { x: 0, y: 0 };
+    const viewportWidth = window.innerWidth;
+    const viewportHeight = window.innerHeight;
+    const spacing = viewportWidth < MOBILE_BREAKPOINT ? GENIE_BUTTON_SPACING_MOBILE : GENIE_BUTTON_SPACING_DESKTOP;
+    
+    // Calculate position: bottom-right corner with responsive spacing
+    const x = viewportWidth - GENIE_BUTTON_SIZE - spacing;
+    const y = viewportHeight - GENIE_BUTTON_SIZE - spacing;
+    
+    // Return as percentages for responsive behavior
+    return {
+      x: x / viewportWidth,
+      y: y / viewportHeight
+    };
+  }, []);
+  
+  // Initialize with approximate bottom-right position to prevent flash of wrong position
+  // The useEffect will calculate and set the precise position on mount
+  const [geniePosition, setGeniePosition] = useState<{ x: number; y: number }>({ x: 0.9, y: 0.9 });
+  const [isDragging, setIsDragging] = useState(false);
+  const [hasDragged, setHasDragged] = useState(false);
+  const genieButtonRef = useRef<HTMLDivElement>(null);
+  const dragStartPos = useRef<{ x: number; y: number } | null>(null);
+  const lastDragTime = useRef<number>(0);
+  const isInitialMount = useRef(true);
+
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const dragControls = useDragControls();
-  const dragStartPos = useRef<{ x: number; y: number } | null>(null);
   const roomRef = useRef<Room | null>(null);
 
   // Mobile responsive hook
   const { isMobile, getResponsiveWindowStyles } = useMobileResponsive();
+  
+  // --- Genie Button Position Persistence ---
+  // Load position from localStorage on mount, clear on hard refresh
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    
+    // Check if this is a hard refresh (navigation type)
+    // Use performance.navigation or PerformanceNavigationTiming
+    const isHardRefresh = typeof performance !== 'undefined' &&
+      performance.getEntriesByType('navigation').length > 0 &&
+      (performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming)?.type === 'reload';
+    
+    if (isHardRefresh) {
+      // Clear stored position on hard refresh
+      localStorage.removeItem(GENIE_BUTTON_STORAGE_KEY);
+      const defaultPos = getDefaultGeniePosition();
+      setGeniePosition(defaultPos);
+      console.log('[ContextAwareUI] Hard refresh detected, reset genie position to default:', defaultPos);
+    } else {
+      // Try to load saved position
+      const savedPosition = localStorage.getItem(GENIE_BUTTON_STORAGE_KEY);
+      if (savedPosition) {
+        try {
+          const parsed = JSON.parse(savedPosition);
+          // Validate the position is within bounds
+          if (typeof parsed.x === 'number' && typeof parsed.y === 'number' &&
+              parsed.x >= 0 && parsed.x <= 1 && parsed.y >= 0 && parsed.y <= 1) {
+            setGeniePosition(parsed);
+            console.log('[ContextAwareUI] Loaded genie position from localStorage:', parsed);
+          } else {
+            // Invalid saved position, use default
+            setGeniePosition(getDefaultGeniePosition());
+          }
+        } catch (e) {
+          console.warn('[ContextAwareUI] Failed to parse saved position:', e);
+          setGeniePosition(getDefaultGeniePosition());
+        }
+      } else {
+        // No saved position, use default
+        const defaultPos = getDefaultGeniePosition();
+        setGeniePosition(defaultPos);
+        console.log('[ContextAwareUI] No saved position, using default:', defaultPos);
+      }
+    }
+    
+    isInitialMount.current = false;
+  }, [getDefaultGeniePosition]);
+  
+  // Save position to localStorage when it changes
+  useEffect(() => {
+    if (isInitialMount.current || typeof window === 'undefined') return;
+    localStorage.setItem(GENIE_BUTTON_STORAGE_KEY, JSON.stringify(geniePosition));
+  }, [geniePosition]);
+  
+  // Handle window resize - recalculate position to stay within bounds
+  useEffect(() => {
+    const handleResize = () => {
+      // Position is percentage-based, so it automatically adjusts
+      // Just ensure it stays within bounds
+      setGeniePosition(prev => ({
+        x: Math.min(1, Math.max(0, prev.x)),
+        y: Math.min(1, Math.max(0, prev.y))
+      }));
+    };
+    
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
   
   // Track route changes for context-aware behavior
   useEffect(() => {
@@ -840,26 +944,153 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   const toggleFullScreen = () => setIsFullScreen(!isFullScreen);
   const toggleTheaterMode = () => setIsTheaterMode(!isTheaterMode);
 
+  // --- Genie Button Drag Handlers ---
   const handleGeniePointerDown = (e: React.PointerEvent) => {
-    if (!isFullScreen) dragControls.start(e);
+    // Only start drag on left mouse button or touch
+    if (e.button !== 0 && e.pointerType !== 'touch') return;
+    
+    e.preventDefault();
+    e.stopPropagation();
+    
+    // Prevent text selection while dragging
+    document.body.style.userSelect = 'none';
+    document.body.style.webkitUserSelect = 'none';
+    
+    // Capture pointer for reliable move/end events
+    if (genieButtonRef.current) {
+      genieButtonRef.current.setPointerCapture(e.pointerId);
+    }
+    
     dragStartPos.current = { x: e.clientX, y: e.clientY };
+    lastDragTime.current = Date.now();
+    setIsDragging(true);
+    setHasDragged(false);
   };
 
-  const handleGenieClick = (e: React.MouseEvent) => {
-    if (!dragStartPos.current) return;
-    const dist = Math.hypot(e.clientX - dragStartPos.current.x, e.clientY - dragStartPos.current.y);
-    if (dist < 5) {
-      if (isFullScreen) setIsFullScreen(false);
-      else {
-        // Initialize connection when user opens the chat
-        if (!hasConnected) {
-          initializeConnection();
-        }
-        setIsOpen(!isOpen);
+  const handleGeniePointerMove = useCallback((e: PointerEvent) => {
+    if (!isDragging || !dragStartPos.current) return;
+    
+    const deltaX = e.clientX - dragStartPos.current.x;
+    const deltaY = e.clientY - dragStartPos.current.y;
+    const distance = Math.hypot(deltaX, deltaY);
+    
+    // Mark as dragged if moved more than 5px
+    if (distance > 5) {
+      setHasDragged(true);
+    }
+    
+    // Calculate new position as percentage of viewport
+    const viewportWidth = window.innerWidth;
+    const viewportHeight = window.innerHeight;
+    
+    // Convert current position to pixels, add delta, then back to percentage
+    const currentX = geniePosition.x * viewportWidth;
+    const currentY = geniePosition.y * viewportHeight;
+    
+    const newX = currentX + deltaX;
+    const newY = currentY + deltaY;
+    
+    // Constrain within viewport boundaries (accounting for button size)
+    const margin = 10; // 10px margin from edges
+    const constrainedX = Math.max(margin, Math.min(viewportWidth - GENIE_BUTTON_SIZE - margin, newX));
+    const constrainedY = Math.max(margin, Math.min(viewportHeight - GENIE_BUTTON_SIZE - margin, newY));
+    
+    // Convert to percentage
+    const newPercentX = constrainedX / viewportWidth;
+    const newPercentY = constrainedY / viewportHeight;
+    
+    setGeniePosition({ x: newPercentX, y: newPercentY });
+    
+    // Update drag start position for next delta calculation
+    dragStartPos.current = { x: e.clientX, y: e.clientY };
+  }, [isDragging, geniePosition]);
+
+  const handleGeniePointerUp = useCallback((e: PointerEvent) => {
+    if (!isDragging) return;
+    
+    // Restore text selection
+    document.body.style.userSelect = '';
+    document.body.style.webkitUserSelect = '';
+    
+    // Release pointer capture
+    if (genieButtonRef.current) {
+      try {
+        genieButtonRef.current.releasePointerCapture(e.pointerId);
+      } catch (err) {
+        // Ignore if already released
       }
     }
+    
+    setIsDragging(false);
     dragStartPos.current = null;
+    
+    // If we dragged, prevent the click event from firing
+    if (hasDragged) {
+      // Reset hasDragged after a short delay to allow click event to be processed
+      setTimeout(() => setHasDragged(false), 100);
+    }
+  }, [isDragging, hasDragged]);
+
+  // Set up pointer move and up listeners when dragging
+  useEffect(() => {
+    if (!isDragging) return;
+    
+    window.addEventListener('pointermove', handleGeniePointerMove);
+    window.addEventListener('pointerup', handleGeniePointerUp);
+    window.addEventListener('pointercancel', handleGeniePointerUp);
+    
+    return () => {
+      window.removeEventListener('pointermove', handleGeniePointerMove);
+      window.removeEventListener('pointerup', handleGeniePointerUp);
+      window.removeEventListener('pointercancel', handleGeniePointerUp);
+    };
+  }, [isDragging, handleGeniePointerMove, handleGeniePointerUp]);
+
+  const handleGenieClick = (e: React.MouseEvent) => {
+    // Prevent click if we just dragged
+    if (hasDragged || isDragging) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    
+    // Also check time since last drag to prevent accidental clicks
+    const timeSinceDrag = Date.now() - lastDragTime.current;
+    if (timeSinceDrag < 100 && hasDragged) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    
+    if (isFullScreen) {
+      setIsFullScreen(false);
+    } else {
+      // Initialize connection when user opens the chat
+      if (!hasConnected) {
+        initializeConnection();
+      }
+      setIsOpen(!isOpen);
+    }
   };
+
+  // Calculate genie button position in pixels
+  const getGenieButtonStyle = useCallback(() => {
+    if (typeof window === 'undefined') return {};
+    
+    const x = geniePosition.x * window.innerWidth;
+    const y = geniePosition.y * window.innerHeight;
+    
+    return {
+      position: 'fixed' as const,
+      left: `${x}px`,
+      top: `${y}px`,
+      zIndex: isDragging ? 9999 : 50,
+      transition: isDragging ? 'none' : 'transform 0.2s ease-out, box-shadow 0.2s ease-out',
+      userSelect: 'none' as const,
+      WebkitUserSelect: 'none' as const,
+      touchAction: 'none' as const,
+    };
+  }, [geniePosition, isDragging]);
 
   const handleResizeWindowStart = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -993,7 +1224,15 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
           </motion.div>
         )}
       </AnimatePresence>
-      <motion.div onClick={handleGenieClick} onPointerDown={handleGeniePointerDown} animate={shouldWiggle ? { rotate: [0, -15, 15, 0] } : { y: [0, -6, 0] }} className={`relative w-[80px] h-[80px] rounded-full bg-gradient-to-br from-blueberry-600 to-blueberry-500 shadow-pop border-4 border-white flex items-center justify-center transition-all flex-shrink-0 cursor-move`}>
+      <motion.div
+        ref={genieButtonRef}
+        onClick={handleGenieClick}
+        onPointerDown={handleGeniePointerDown}
+        animate={shouldWiggle ? { rotate: [0, -15, 15, 0] } : isDragging ? { scale: 1.1, opacity: 0.9 } : { y: [0, -6, 0], scale: 1 }}
+        transition={isDragging ? { duration: 0.15, ease: 'easeOut' } : { y: { duration: 2, repeat: Infinity }, scale: { duration: 0.2 } }}
+        className={`relative w-[80px] h-[80px] rounded-full bg-gradient-to-br from-blueberry-600 to-blueberry-500 shadow-pop border-4 border-white flex items-center justify-center flex-shrink-0 ${isDragging ? 'cursor-grabbing shadow-2xl shadow-blueberry-500/50' : 'cursor-grab hover:shadow-lg'}`}
+        style={{ willChange: isDragging ? 'transform' : 'auto' }}
+      >
          <div className="w-12 h-12 pointer-events-none"><GenieLamp isListening={isMicOn} /></div>
          {!isOpen && messages.length > 1 && (<div className="absolute -top-1 -right-1 w-6 h-6 bg-tangerine-500 rounded-full border-2 border-white flex items-center justify-center text-[10px] text-white font-bold shadow-sm">{messages.length}</div>)}
       </motion.div>
@@ -1002,11 +1241,10 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
 
   // Show loading state while connecting (after user clicks)
   if (isConnecting && hasConnected) {
+    const buttonStyle = getGenieButtonStyle();
     return (
-      <div className="fixed z-50 bottom-4 right-4 md:bottom-6 md:right-6">
-        <div className="w-[80px] h-[80px] rounded-full bg-gradient-to-br from-blueberry-600 to-blueberry-500 shadow-pop border-4 border-white flex items-center justify-center">
-          <div className="w-6 h-6 border-2 border-white border-t-transparent rounded-full animate-spin" />
-        </div>
+      <div style={buttonStyle} className="w-[80px] h-[80px] rounded-full bg-gradient-to-br from-blueberry-600 to-blueberry-500 shadow-pop border-4 border-white flex items-center justify-center cursor-wait">
+        <div className="w-6 h-6 border-2 border-white border-t-transparent rounded-full animate-spin" />
       </div>
     );
   }
@@ -1014,23 +1252,31 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   // Show Genie lamp button (always visible, even without token)
   // Connection is deferred until user clicks to open
   if (!token || !roomRef.current) {
+    const buttonStyle = getGenieButtonStyle();
     return (
-      <div className="fixed z-50 bottom-4 right-4 md:bottom-6 md:right-6">
-        <motion.div
-          animate={{ y: [0, -6, 0] }}
-          transition={{ duration: 2, repeat: Infinity }}
-          className="w-[80px] h-[80px] rounded-full bg-gradient-to-br from-blueberry-600 to-blueberry-500 shadow-pop border-4 border-white flex items-center justify-center cursor-pointer"
-          onClick={() => {
-            // Initialize connection when user clicks
-            initializeConnection();
-            setIsOpen(true);
-          }}
-        >
-          <div className="w-12 h-12 pointer-events-none">
-            <GenieLamp />
-          </div>
-        </motion.div>
-      </div>
+      <motion.div
+        ref={genieButtonRef}
+        style={buttonStyle}
+        animate={isDragging ? { scale: 1.1, opacity: 0.9 } : { y: [0, -6, 0] }}
+        transition={isDragging ? { duration: 0.15, ease: 'easeOut' } : { duration: 2, repeat: Infinity }}
+        className={`w-[80px] h-[80px] rounded-full bg-gradient-to-br from-blueberry-600 to-blueberry-500 shadow-pop border-4 border-white flex items-center justify-center ${isDragging ? 'cursor-grabbing shadow-2xl shadow-blueberry-500/50' : 'cursor-grab hover:shadow-lg'}`}
+        onPointerDown={handleGeniePointerDown}
+        onClick={(e) => {
+          // Prevent click if we just dragged
+          if (hasDragged || isDragging) {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
+          // Initialize connection when user clicks
+          initializeConnection();
+          setIsOpen(true);
+        }}
+      >
+        <div className="w-12 h-12 pointer-events-none">
+          <GenieLamp />
+        </div>
+      </motion.div>
     );
   }
 
