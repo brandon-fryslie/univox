@@ -145,7 +145,7 @@ class TextOutputService(FrameProcessor):
             self._current_response = ""
         
         self._current_response += frame.text
-        logger.debug(f"📝 [TextOutput] Collecting: {frame.text[:30]}...")
+        logger.debug(f"📝 [TextOutput] Collecting: {frame.text[:200]}...")
 
     async def _handle_response_end(self) -> None:
         """
@@ -232,7 +232,7 @@ class TextOutputService(FrameProcessor):
             return
         
         response_text = self._current_response.strip()
-        logger.info(f"📤 [TextOutput] Publishing response: {response_text[:50]}...")
+        logger.info(f"📤 [TextOutput] Publishing response: {response_text[:200]}...")
         
         payload = json.dumps({
             "type": "chat_message",
@@ -294,7 +294,7 @@ class TextOutputService(FrameProcessor):
             logger.warning("⚠️ [TextOutput] Cannot publish empty text")
             return
         
-        logger.info(f"📤 [TextOutput] Publishing direct text: {text[:50]}...")
+        logger.info(f"📤 [TextOutput] Publishing direct text: {text[:200]}...")
         
         payload = json.dumps({
             "type": "chat_message",

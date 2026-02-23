@@ -672,7 +672,7 @@ class CosyVoiceTTSService(TTSService):
             return
         
         # Log synthesis request (truncate long text for readability)
-        text_preview = text[:100] + "..." if len(text) > 100 else text
+        text_preview = text[:200] + "..." if len(text) > 100 else text
         logger.info(f"🗣️ [CosyVoice TTS] Synthesizing: '{text_preview}'")
         
         # Set speaking state for coordination with other services

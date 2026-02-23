@@ -131,7 +131,7 @@ class TextInputService(FrameProcessor):
             logger.warning("⚠️ [TextInput] Received empty text, ignoring")
             return
         
-        logger.info(f"💬 [TextInput] Received text from {user_id}: {text[:50]}...")
+        logger.info(f"💬 [TextInput] Received text from {user_id}: {text[:200]}...")
         
         # Store context for frame generation
         self._current_user_id = user_id
@@ -255,7 +255,7 @@ class TextInputService(FrameProcessor):
         Args:
             text: The text message to process.
         """
-        logger.info(f"🔄 [TextInput] Processing text: {text[:50]}...")
+        logger.info(f"🔄 [TextInput] Processing text: {text[:200]}...")
         
         # Create frames for pipeline processing
         # NOTE: We use TranscriptionFrame to bypass STT and go directly to LLM
@@ -370,7 +370,7 @@ class TextResponseAggregator(FrameProcessor):
                 self._current_response = ""
             
             self._current_response += frame.text
-            logger.debug(f"📝 [TextResponseAggregator] Collecting: {frame.text[:30]}...")
+            logger.debug(f"📝 [TextResponseAggregator] Collecting: {frame.text[:200]}...")
         
         # When response ends, publish it
         if isinstance(frame, LLMFullResponseEndFrame):
@@ -409,7 +409,7 @@ class TextResponseAggregator(FrameProcessor):
             return
         
         response_text = self._current_response.strip()
-        logger.info(f"📤 [TextResponseAggregator] Publishing response: {response_text[:50]}...")
+        logger.info(f"📤 [TextResponseAggregator] Publishing response: {response_text[:200]}...")
         
         # Publish via TextInputService
         await self._text_input.publish_response(

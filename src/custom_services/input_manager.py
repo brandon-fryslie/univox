@@ -12,6 +12,7 @@ Features:
     - Conversation context coherence management
     - Visual feedback coordination
     - Configurable Text Barge-In (interrupt voice with text)
+    - STT transcription routing to chat history and LLM context
 
 Architecture:
     The InputManager acts as a central coordinator between:
@@ -25,6 +26,12 @@ Input Handling Strategy:
     2. Text input can interrupt voice input (barge-in)
     3. Simultaneous inputs are queued and processed sequentially
     4. Context is maintained across input mode switches
+
+STT Transcription Routing:
+    When STT produces a transcription (VOICE mode):
+    - TranscriptionFrame is pushed to LLM context via user_aggregator
+    - Transcription is published to chat history for UI display
+    - Both routes ensure consistent conversation visibility
 
 """
 
@@ -324,7 +331,11 @@ class InputManager(FrameProcessor):
         await self.push_frame(frame, direction)         # Propagate to next processor
 
     async def _handle_voice_start(self) -> None:
-        """Handle voice input start."""
+        """Handle voice input start from STT.
+        
+        Called when UserStartedSpeakingFrame is received from STT.
+        Initializes voice buffer and updates input mode state.
+        """
         async with self._lock:
             self._state.voice_active = True
             self._voice_buffer = ""
@@ -335,30 +346,43 @@ class InputManager(FrameProcessor):
                 self._state.mode = InputMode.VOICE
             
             await self._notify_state_change()
-            logger.debug("🎤 [InputManager] Voice input started")
+            logger.info("🎤 [InputManager] Voice input started - buffering STT transcription")
 
     async def _handle_transcription(self, frame: TranscriptionFrame) -> None:
-        """Handle transcription frame from STT."""
+        """Handle transcription frame from STT.
+        
+        Buffers incoming transcription text from STT service. Multiple
+        TranscriptionFrames may arrive during a single utterance.
+        
+        Args:
+            frame: The TranscriptionFrame containing STT output.
+        """
         async with self._lock:
             self._voice_buffer += frame.text
             self._current_voice_user = frame.user_id
             
-            # Cancel any pending voice timer
+            # Cancel any pending voice timer (new transcription extends utterance)
             if self._voice_timer and not self._voice_timer.done():
                 self._voice_timer.cancel()
             
-            logger.debug(f"📝 [InputManager] Voice transcription: {frame.text[:30]}...")
+            logger.info(f"📝 [InputManager] STT transcription buffered: {frame.text[:200]}...")
 
     async def _handle_voice_end(self) -> None:
-        """Handle voice input end with timeout."""
+        """Handle voice input end from STT.
+        
+        Called when UserStoppedSpeakingFrame is received from STT.
+        Starts a timer to allow for additional transcription before processing.
+        """
         async with self._lock:
             self._state.voice_active = False
             
             # Start timer to process voice input after timeout
+            # This allows for multi-part transcriptions to be combined
             if self._voice_buffer.strip():
                 self._voice_timer = asyncio.create_task(
                     self._voice_timeout_handler()
                 )
+                logger.debug(f"⏱️ [InputManager] Voice timeout timer started ({self._voice_timeout_secs}s)")
             
             if self._state.text_active:
                 self._state.mode = InputMode.TEXT
@@ -366,10 +390,15 @@ class InputManager(FrameProcessor):
                 self._state.mode = InputMode.IDLE
             
             await self._notify_state_change()
-            logger.debug("🎤 [InputManager] Voice input ended")
+            logger.info("🎤 [InputManager] Voice input ended - waiting for timeout")
 
     async def _voice_timeout_handler(self) -> None:
-        """Handle voice timeout - process accumulated voice input."""
+        """Handle voice timeout - process accumulated voice input.
+        
+        Called after voice timeout expires. Creates an InputItem from
+        the buffered transcription and queues it for LLM processing.
+        The transcription will be routed to both LLM context and chat history.
+        """
         await asyncio.sleep(self._voice_timeout_secs)
         
         async with self._lock:
@@ -385,7 +414,7 @@ class InputManager(FrameProcessor):
                 await self._input_queue.put((item.priority.value, time.time(), item))
                 self._voice_buffer = ""
                 
-                logger.info(f"🎤 [InputManager] Voice input queued: {item.text[:200]}...")
+                logger.info(f"🎤 [InputManager] Voice input queued for LLM: {item.text[:200]}...")
                 
                 # Start processing if not already running
                 if not self._state.llm_processing:
@@ -406,8 +435,11 @@ class InputManager(FrameProcessor):
     ) -> str:
         """Receive text input from external source (e.g., LiveKit data channel).
         
-        Queues text for processing through the LLM pipeline. Text input bypasses
-        TTS synthesis - responses go directly to chat history.
+        Queues text for processing through the LLM pipeline. Text input is
+        handled differently from voice input:
+        - TEXT mode bypass: Responses skip TTS synthesis, go directly to chat
+        - Text is already visible in chat (sent by frontend via data channel)
+        - No need to publish user text to chat history (frontend handles this)
         
         Args:
             text: The text message content.
@@ -420,6 +452,7 @@ class InputManager(FrameProcessor):
         
         Note:
             Sets speaking_state['input_mode'] = 'text' to signal TTS bypass.
+            LLMConfigureOutputFrame with skip_tts=True is pushed during processing.
         """
         async with self._lock:
             priority = InputPriority.HIGH if self._text_priority_boost else InputPriority.NORMAL
@@ -444,7 +477,7 @@ class InputManager(FrameProcessor):
             
             await self._notify_state_change()
             
-            logger.info(f"💬 [InputManager] Text input queued: {text[:200]}... (id: {item.message_id})")
+            logger.info(f"💬 [InputManager] Text input queued (TTS bypass): {text[:200]}... (id: {item.message_id})")
             
             # Start processing if not already running
             if not self._state.llm_processing:
@@ -497,9 +530,11 @@ class InputManager(FrameProcessor):
     async def _process_input(self, item: InputItem) -> None:
         """Process a single input item and push frames to the pipeline.
         
-        Routes output based on input mode:
+        Routes input to both LLM context and chat history based on mode:
         - TEXT mode: Sets input_mode='text', bypasses TTS synthesis.
+          Text input is already visible in chat (sent by frontend).
         - VOICE mode: Sets input_mode='voice', routes through TTS.
+          STT transcription is published to chat history for visibility.
         
         Args:
             item: The input item containing text, mode, and metadata.
@@ -507,6 +542,7 @@ class InputManager(FrameProcessor):
         Note:
             Sets speaking_state['input_mode'] for TTS coordination and pushes
             LLMConfigureOutputFrame to signal output mode to the LLM.
+            For VOICE mode, also publishes transcription to chat history.
         """
         # Wait for pipeline to be ready (StartFrame propagated)
         if not self._pipeline_started.is_set():
@@ -516,11 +552,14 @@ class InputManager(FrameProcessor):
         logger.info(f"🔄 [InputManager] Processing: {item.text[:200]}... (mode: {item.mode.name})")
         
         # Set output mode via shared state (for TTS coordination)
+        # TEXT mode: skip_tts=True (responses go to chat only)
+        # VOICE mode: skip_tts=False (responses go through TTS)
         skip_tts = (item.mode == InputMode.TEXT)
         if self._speaking_state is not None:
             self._speaking_state["input_mode"] = "text" if skip_tts else "voice"
+            logger.debug(f"🎯 [InputManager] Set input_mode: {self._speaking_state['input_mode']}")
         
-        # Push LLMConfigureOutputFrame to signal output mode
+        # Push LLMConfigureOutputFrame to signal output mode to downstream processors
         await self.push_frame(LLMConfigureOutputFrame(skip_tts=skip_tts), FrameDirection.DOWNSTREAM)
         
         # Yield to allow LLMConfigureOutputFrame to be processed before user input
@@ -535,20 +574,26 @@ class InputManager(FrameProcessor):
             text_lower = item.text.lower()
             if any(k.lower() in text_lower for k in self._text_interruption_keywords):
                 frames.append(InterruptionFrame())
-                logger.debug(f"🛑 [InputManager] Barge-in triggered")
+                logger.info(f"🛑 [InputManager] Barge-in keyword detected in voice input")
 
-        # Standard input frames
+        # Standard input frames for LLM context
         frames.extend([
             UserStartedSpeakingFrame(),
             TranscriptionFrame(user_id=item.user_id, timestamp=str(item.timestamp * 1000), text=item.text),
             UserStoppedSpeakingFrame(),
         ])
         
-        # Push frames to pipeline
+        # Push frames to pipeline for LLM processing
         for frame in frames:
             await self.push_frame(frame, FrameDirection.DOWNSTREAM)
         
-        logger.debug(f"✅ [InputManager] Pushed {len(frames)} frames (mode: {item.mode.name})")
+        logger.debug(f"✅ [InputManager] Pushed {len(frames)} frames to LLM context (mode: {item.mode.name})")
+        
+        # Route STT transcription to chat history for VOICE mode
+        # TEXT mode inputs are already visible in chat (sent by frontend via data channel)
+        if item.mode == InputMode.VOICE:
+            await self._publish_user_transcription(item)
+            logger.debug(f"📤 [InputManager] Published voice transcription to chat history")
 
     # -------------------------------------------------------------------------
     # State Management & Cleanup
@@ -601,6 +646,54 @@ class InputManager(FrameProcessor):
                 )
         except Exception as e:
             logger.debug(f"⚠️ [InputManager] Failed to publish state: {e}")
+
+    async def _publish_user_transcription(self, item: InputItem) -> None:
+        """Publish user voice transcription to chat history.
+        
+        This method publishes STT transcription output to the chat history
+        via the LiveKit data channel, ensuring voice input is visible in
+        the chat UI alongside text messages.
+        
+        Args:
+            item: The input item containing the transcribed text and metadata.
+        
+        Note:
+            Only called for VOICE mode inputs. TEXT mode inputs are already
+            visible in chat (sent by frontend via data channel).
+            Uses the same message format as TextOutputService for consistency.
+        """
+        if not item.text or not item.text.strip():
+            logger.debug("🔇 [InputManager] Empty transcription, skipping chat publish")
+            return
+        
+        transcription_text = item.text.strip()
+        logger.info(f"📤 [InputManager] Publishing voice transcription to chat: {transcription_text[:200]}...")
+        
+        # Build chat message payload matching TextOutputService format
+        payload = json.dumps({
+            "type": "chat_message",
+            "messageId": item.message_id,
+            "timestamp": item.timestamp * 1000,
+            "sender": "user",
+            "text": transcription_text,
+            "metadata": {
+                "source": "stt_transcription",
+                "inputMode": "voice",
+                "userId": item.user_id,
+            }
+        })
+        
+        try:
+            if (hasattr(self._transport, "_client") and 
+                self._transport._client and 
+                self._transport._client.room):
+                await self._transport._client.room.local_participant.publish_data(
+                    payload.encode('utf-8'),
+                    reliable=True
+                )
+                logger.debug(f"✅ [InputManager] Voice transcription published to chat history")
+        except Exception as e:
+            logger.warning(f"⚠️ [InputManager] Failed to publish transcription to chat: {e}")
 
     def get_state(self) -> InputState:
         """Get current input state."""
