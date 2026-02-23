@@ -161,9 +161,17 @@ export function useLiveKitConnection(config: ConnectionConfig) {
 
   // Connect to LiveKit room
   const connect = useCallback(async () => {
-    if (roomRef.current?.state === ConnectionState.Connected) {
-      console.log('[LiveKitConnection] Already connected');
-      return;
+    // CRITICAL: Clean up any existing room first to prevent stale peer connections
+    // This fixes the "could not createOffer with closed peer connection" error
+    if (roomRef.current) {
+      console.log('[LiveKitConnection] Cleaning up existing room before connecting');
+      try {
+        // Disconnect the old room and clear the reference
+        await roomRef.current.disconnect();
+      } catch (err) {
+        console.warn('[LiveKitConnection] Error disconnecting old room:', err);
+      }
+      roomRef.current = null;
     }
 
     setState((prev) => ({
@@ -173,6 +181,7 @@ export function useLiveKitConnection(config: ConnectionConfig) {
     }));
 
     try {
+      // Create a fresh Room instance
       const room = new Room({
         adaptiveStream: true,
         dynacast: true,

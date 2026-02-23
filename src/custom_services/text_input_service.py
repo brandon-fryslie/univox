@@ -243,11 +243,14 @@ class TextInputService(FrameProcessor):
         """
         Process a single text message through the pipeline.
         
+        CRITICAL: Text inputs should NOT send InterruptionFrame.
+        Text flows cleanly through the pipeline without disrupting TTS,
+        allowing the natural LLM response cycle to complete.
+        
         This method creates and pushes the appropriate frames:
-            1. InterruptionFrame - Stop any ongoing TTS (barge-in)
-            2. UserStartedSpeakingFrame - Signal start of user input
-            3. TranscriptionFrame - The actual text (bypasses STT)
-            4. UserStoppedSpeakingFrame - Signal end of user input
+            1. UserStartedSpeakingFrame - Signal start of user input
+            2. TranscriptionFrame - The actual text (bypasses STT)
+            3. UserStoppedSpeakingFrame - Signal end of user input
         
         Args:
             text: The text message to process.
@@ -257,8 +260,9 @@ class TextInputService(FrameProcessor):
         # Create frames for pipeline processing
         # NOTE: We use TranscriptionFrame to bypass STT and go directly to LLM
         # This is the proper way to inject text into the pipeline
+        # NOTE: We do NOT send InterruptionFrame for text inputs - text should
+        # flow cleanly without disrupting ongoing TTS
         frames = [
-            InterruptionFrame(),  # Stop any ongoing TTS
             UserStartedSpeakingFrame(),  # Signal start of user input
             TranscriptionFrame(
                 user_id=self._current_user_id or "user",
@@ -271,16 +275,6 @@ class TextInputService(FrameProcessor):
         # Push frames into the pipeline
         for frame in frames:
             await self.push_frame(frame, FrameDirection.DOWNSTREAM)
-            
-            # IMPORTANT: Mark InterruptionFrame as complete after pushing
-            # This prevents "has not completed after 2.0s" warnings
-            if isinstance(frame, InterruptionFrame):
-                if hasattr(frame, 'complete') and callable(getattr(frame, 'complete', None)):
-                    try:
-                        await frame.complete()
-                        logger.debug("✅ [TextInput] InterruptionFrame marked as complete")
-                    except Exception as e:
-                        logger.warning(f"⚠️ [TextInput] Failed to complete InterruptionFrame: {e}")
         
         logger.debug("✅ [TextInput] Text frames pushed to pipeline")
 
@@ -393,11 +387,16 @@ class TextResponseAggregator(FrameProcessor):
             self._is_collecting = False
             self._current_response = ""
             
-            # IMPORTANT: Mark InterruptionFrame as complete
+            # NOTE: In Pipecat 0.0.101, InterruptionFrame.complete() may return None
+            # instead of a coroutine. We safely handle this by checking if awaitable.
             if hasattr(frame, 'complete') and callable(getattr(frame, 'complete', None)):
                 try:
-                    await frame.complete()
-                    logger.debug("✅ [TextResponseAggregator] InterruptionFrame marked as complete")
+                    result = frame.complete()
+                    if result is not None and hasattr(result, '__await__'):
+                        await result
+                        logger.debug("✅ [TextResponseAggregator] InterruptionFrame marked as complete")
+                    else:
+                        logger.debug("✅ [TextResponseAggregator] InterruptionFrame complete() called (non-async)")
                 except Exception as e:
                     logger.warning(f"⚠️ [TextResponseAggregator] Failed to complete frame: {e}")
         

@@ -3,10 +3,13 @@
  *
  * Composed hook that integrates all communication functionality
  * for use in ContextAwareUI
+ * 
+ * UPDATED: Now accepts an optional existing Room instance to prevent
+ * duplicate connections when used inside LiveKitRoom context.
  */
 
 import { useCallback, useEffect } from 'react';
-import { Room, DataPacket_Kind } from 'livekit-client';
+import { Room, DataPacket_Kind, RoomEvent } from 'livekit-client';
 import { useLiveKitConnection, ConnectionStatus } from './useLiveKitConnection';
 import { useAudioManager } from './useAudioManager';
 import { useSpeechRecognition } from './useSpeechRecognition';
@@ -21,6 +24,8 @@ export interface GenieCommunicationConfig {
   interruptWords?: string[];
   onAgentMessage?: (text: string, metadata?: Record<string, unknown>) => void;
   onConnectionStateChange?: (state: ConnectionStatus) => void;
+  /** Optional existing Room instance to reuse instead of creating a new one */
+  existingRoom?: Room | null;
 }
 
 export interface GenieCommunicationState {
@@ -60,12 +65,16 @@ export function useGenieCommunication(
   state: GenieCommunicationState;
   actions: GenieCommunicationActions;
 } {
-  // Connection management
-  const { room, state: connState, connect, disconnect } = useLiveKitConnection({
+  // Connection management - skip if existing room is provided
+  const shouldCreateConnection = !config.existingRoom;
+  const { room: connectionRoom, state: connState, connect, disconnect } = useLiveKitConnection({
     url: config.liveKitUrl,
     token: config.token,
     roomName: config.roomName,
   });
+  
+  // Use existing room if provided, otherwise use the one from connection hook
+  const room = config.existingRoom || connectionRoom;
 
   // Audio management
   const {
@@ -134,11 +143,11 @@ export function useGenieCommunication(
       }
     };
 
-    // Register the data received handler
-    room.on('data-received', handleDataReceived);
+    // Register the data received handler using RoomEvent
+    room.on(RoomEvent.DataReceived, handleDataReceived);
 
     return () => {
-      room.off('data-received', handleDataReceived);
+      room.off(RoomEvent.DataReceived, handleDataReceived);
     };
   }, [room, config]);
 
@@ -173,13 +182,16 @@ export function useGenieCommunication(
     await triggerBargeIn('user_interrupt');
   }, [triggerBargeIn]);
 
-  // Connect on mount
-  useEffect(() => {
-    connect();
-    return () => {
-      disconnect();
-    };
-  }, [connect, disconnect]);
+  // Connect on mount - REMOVED: Connection is now deferred until explicit button click
+  // The connect() action must be called manually when the user opens the chat UI
+  // useEffect(() => {
+  //   if (shouldCreateConnection) {
+  //     connect();
+  //     return () => {
+  //       disconnect();
+  //     };
+  //   }
+  // }, [connect, disconnect, shouldCreateConnection]);
 
   // Notify state changes
   useEffect(() => {

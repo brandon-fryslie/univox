@@ -103,8 +103,13 @@ export function useVideoGridLayout() {
       });
     }
 
-    // Add remote participants
+    // Add remote participants (filter out local participant - already added above)
+    // Note: useParticipants() returns ALL participants including local
     participants.forEach((p) => {
+      // Skip local participant to prevent duplicate keys
+      if (localParticipant && p.sid === localParticipant.sid) {
+        return;
+      }
       tiles.push({
         id: p.sid,
         identity: p.identity,

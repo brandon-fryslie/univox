@@ -697,32 +697,39 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   // Token state for LiveKit connection
   const [token, setToken] = useState<string | null>(null);
   const [isConnecting, setIsConnecting] = useState(false);
+  const [hasConnected, setHasConnected] = useState(false); // Track if user initiated connection
   
-  // Fetch token on mount
-  useEffect(() => {
-    let isMounted = true;
-    const fetchToken = async () => {
-      setIsConnecting(true);
-      try {
-        const username = generateUserIdentity();
-        const roomName = "univox-room";
-        const newToken = await fetchLiveKitToken(roomName, username, "opus");
-        if (isMounted) {
-          setToken(newToken);
-          // Initialize room ref
-          if (!roomRef.current) {
-            roomRef.current = new Room();
-          }
-        }
-      } catch (error) {
-        console.error("Failed to fetch LiveKit token:", error);
-      } finally {
-        if (isMounted) setIsConnecting(false);
+  // Fetch token and connect ONLY when user opens the chat (not on mount)
+  // This prevents automatic connection attempts before user interaction
+  const initializeConnection = useCallback(async () => {
+    if (hasConnected || token) return; // Already connected or connecting
+    
+    setIsConnecting(true);
+    try {
+      const username = generateUserIdentity();
+      const roomName = "univox-room";
+      const newToken = await fetchLiveKitToken(roomName, username, "opus");
+      setToken(newToken);
+      // Initialize room ref
+      if (!roomRef.current) {
+        roomRef.current = new Room();
       }
-    };
-    fetchToken();
-    return () => { isMounted = false; };
-  }, []);
+      setHasConnected(true);
+      console.log('[ContextAwareUI] Token fetched, connection ready');
+    } catch (error) {
+      console.error("Failed to fetch LiveKit token:", error);
+    } finally {
+      setIsConnecting(false);
+    }
+  }, [hasConnected, token]);
+  
+  // Connect to LiveKit after token is available and user has initiated connection
+  useEffect(() => {
+    if (token && hasConnected && roomRef.current) {
+      console.log('[ContextAwareUI] Token available, connecting to LiveKit...');
+      // The LiveKitRoom component will handle the connection when token is provided
+    }
+  }, [token, hasConnected]);
 
   const { state: commState, actions: commActions } = useGenieCommunication({
     liveKitUrl: LIVEKIT_CONFIG.wsUrl,
@@ -730,6 +737,8 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
     roomName: "univox-room",
     wakeWords: WAKE_WORDS,
     interruptWords: INTERRUPT_WORDS,
+    // Pass existing room to prevent duplicate connections
+    existingRoom: roomRef.current,
     onAgentMessage: (text) => {
       setMessages((prev) => [
         ...prev,
@@ -824,7 +833,13 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
     const dist = Math.hypot(e.clientX - dragStartPos.current.x, e.clientY - dragStartPos.current.y);
     if (dist < 5) {
       if (isFullScreen) setIsFullScreen(false);
-      else setIsOpen(!isOpen);
+      else {
+        // Initialize connection when user opens the chat
+        if (!hasConnected) {
+          initializeConnection();
+        }
+        setIsOpen(!isOpen);
+      }
     }
     dragStartPos.current = null;
   };
@@ -968,8 +983,8 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
     </div>
   );
 
-  // Show loading state while connecting
-  if (isConnecting) {
+  // Show loading state while connecting (after user clicks)
+  if (isConnecting && hasConnected) {
     return (
       <div className="fixed z-50 bottom-4 right-4 md:bottom-6 md:right-6">
         <div className="w-[80px] h-[80px] rounded-full bg-gradient-to-br from-blueberry-600 to-blueberry-500 shadow-pop border-4 border-white flex items-center justify-center">
@@ -979,7 +994,8 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
     );
   }
 
-  // Don't render until we have a token
+  // Show Genie lamp button (always visible, even without token)
+  // Connection is deferred until user clicks to open
   if (!token || !roomRef.current) {
     return (
       <div className="fixed z-50 bottom-4 right-4 md:bottom-6 md:right-6">
@@ -987,7 +1003,11 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
           animate={{ y: [0, -6, 0] }}
           transition={{ duration: 2, repeat: Infinity }}
           className="w-[80px] h-[80px] rounded-full bg-gradient-to-br from-blueberry-600 to-blueberry-500 shadow-pop border-4 border-white flex items-center justify-center cursor-pointer"
-          onClick={() => setIsOpen(!isOpen)}
+          onClick={() => {
+            // Initialize connection when user clicks
+            initializeConnection();
+            setIsOpen(true);
+          }}
         >
           <div className="w-12 h-12 pointer-events-none">
             <GenieLamp />
@@ -1002,7 +1022,7 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
       room={roomRef.current}
       token={token}
       serverUrl={LIVEKIT_CONFIG.wsUrl}
-      connect={true}
+      connect={hasConnected} // Only connect when user has initiated
     >
       <RoomContent
         showStuckToast={showStuckToast}
