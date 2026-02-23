@@ -683,6 +683,12 @@ class InputManager(FrameProcessor):
             }
         })
         
+        # Diagnostic logging for transport state
+        logger.debug(f"🔍 [InputManager] Transport state: transport={self._transport is not None}, "
+                    f"has_client={hasattr(self._transport, '_client') if self._transport else False}, "
+                    f"client={self._transport._client is not None if hasattr(self._transport, '_client') and self._transport._client else False}, "
+                    f"room={self._transport._client.room is not None if hasattr(self._transport, '_client') and self._transport._client and hasattr(self._transport._client, 'room') else False}")
+        
         try:
             if (hasattr(self._transport, "_client") and 
                 self._transport._client and 
@@ -691,7 +697,11 @@ class InputManager(FrameProcessor):
                     payload.encode('utf-8'),
                     reliable=True
                 )
-                logger.debug(f"✅ [InputManager] Voice transcription published to chat history")
+                logger.info(f"✅ [InputManager] Voice transcription published to chat history")
+            else:
+                logger.warning(f"⚠️ [InputManager] Cannot publish transcription - transport not available "
+                              f"(transport={self._transport is not None}, "
+                              f"has_client={hasattr(self._transport, '_client') if self._transport else False})")
         except Exception as e:
             logger.warning(f"⚠️ [InputManager] Failed to publish transcription to chat: {e}")
 

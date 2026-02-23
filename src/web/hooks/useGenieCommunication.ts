@@ -23,6 +23,7 @@ export interface GenieCommunicationConfig {
   wakeWords?: string[];
   interruptWords?: string[];
   onAgentMessage?: (text: string, metadata?: Record<string, unknown>) => void;
+  onUserMessage?: (text: string, metadata?: Record<string, unknown>) => void;
   onConnectionStateChange?: (state: ConnectionStatus) => void;
   /** Optional existing Room instance to reuse instead of creating a new one */
   existingRoom?: Room | null;
@@ -122,6 +123,12 @@ export function useGenieCommunication(
         if (data.type === 'chat_message' && data.sender === 'assistant') {
           console.log('[GenieCommunication] Agent message:', data.text);
           config.onAgentMessage?.(data.text, data.metadata);
+        }
+
+        // Handle user messages from STT transcription (voice input)
+        if (data.type === 'chat_message' && data.sender === 'user') {
+          console.log('[GenieCommunication] User voice transcription:', data.text);
+          config.onUserMessage?.(data.text, data.metadata);
         }
 
         // Handle message acknowledgments

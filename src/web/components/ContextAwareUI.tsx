@@ -750,6 +750,18 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
         },
       ]);
     },
+    onUserMessage: (text) => {
+      // Handle user voice transcription from STT
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: Date.now().toString(),
+          text,
+          sender: "user",
+          timestamp: new Date(),
+        },
+      ]);
+    },
     onConnectionStateChange: (status) => {
       const statusMap: Record<string, string> = {
         connected: "Connected",
