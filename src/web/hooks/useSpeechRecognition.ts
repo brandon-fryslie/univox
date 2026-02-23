@@ -62,12 +62,13 @@ export function useSpeechRecognition(
 
   // Check if browser supports SpeechRecognition
   const isSupported = useCallback((): boolean => {
+    if (typeof window === 'undefined') return false;
     return !!(window.SpeechRecognition || window.webkitSpeechRecognition);
   }, []);
 
   // Start recognition
   const startListening = useCallback(() => {
-    if (!isSupported()) {
+    if (typeof window === 'undefined' || !isSupported()) {
       setState((prev) => ({ ...prev, error: 'Speech recognition not supported' }));
       return;
     }

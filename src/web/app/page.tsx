@@ -2,7 +2,6 @@
 
 import Link from "next/link";
 import { HelpCircle, Target, Calendar } from "lucide-react";
-import { ContextAwareUI } from "@/components/ContextAwareUI";
 
 // Simple quiz data inline to avoid type conflicts
 const quizzes = [
@@ -138,12 +137,6 @@ export default function HomePage() {
           Schedule time with a science expert
         </p>
       </section>
-
-      {/* Context-Aware UI Companion - Unified Component */}
-      <ContextAwareUI
-        onMessageSent={(message: string) => console.log("Message sent:", message)}
-        onModeChange={(mode: "text" | "audio" | "video") => console.log("Mode changed:", mode)}
-      />
     </div>
   );
 }

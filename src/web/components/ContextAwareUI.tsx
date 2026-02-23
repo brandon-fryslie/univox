@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import ReactDOM from "react-dom";
+import { usePathname } from "next/navigation";
 import { motion, AnimatePresence, useDragControls } from "framer-motion";
 import {
   Mic,
@@ -15,8 +16,7 @@ import {
   Maximize,
   Minimize,
   Tv,
-  MessageSquare,
-  GripVertical
+  MessageSquare
 } from "lucide-react";
 import {
   LiveKitRoom,
@@ -173,8 +173,8 @@ const GenieLamp = ({ isListening }: { isListening?: boolean }) => (
              <animate attributeName="opacity" values="0.8; 0" dur="2s" repeatCount="indefinite" />
           </circle>
           <circle cx="85" cy="50" r="1.5" fill="#60A5FA" opacity="0.6">
-             <animate attributeName="cy" values="50; 35; 25" dur="2.5s" repeatCount="indefinite" delay="0.5s" />
-             <animate attributeName="opacity" values="0.6; 0" dur="2.5s" repeatCount="indefinite" delay="0.5s" />
+             <animate attributeName="cy" values="50; 35; 25" dur="2.5s" repeatCount="indefinite" begin="0.5s" />
+             <animate attributeName="opacity" values="0.6; 0" dur="2.5s" repeatCount="indefinite" begin="0.5s" />
           </circle>
        </g>
     )}
@@ -437,20 +437,16 @@ const LiveKitVoiceControls = ({
 // Inner component that has access to LiveKit Room context
 // MUST be defined outside ContextAwareUI to prevent infinite re-renders
 const RoomContent = ({
-  showStuckToast,
   isOpen,
   isFullScreen,
-  handleExpand,
   setVoiceStatus,
   setIsAgentSpeaking,
   renderUIContent,
   renderControlDeck,
   dragControls,
 }: {
-  showStuckToast: boolean;
   isOpen: boolean;
   isFullScreen: boolean;
-  handleExpand: () => void;
   setVoiceStatus: (status: string) => void;
   setIsAgentSpeaking: (speaking: boolean) => void;
   renderUIContent: () => React.ReactNode;
@@ -464,22 +460,6 @@ const RoomContent = ({
         onStatusChange={setVoiceStatus} 
         onAgentSpeakingChange={setIsAgentSpeaking} 
       />
-      <AnimatePresence>
-        {showStuckToast && !isOpen && (
-          <motion.div
-            initial={{ opacity: 0, y: 50 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 20 }}
-            onClick={handleExpand}
-            className="fixed bottom-32 right-6 z-40 cursor-pointer hidden md:block"
-          >
-            <div className="bg-white px-5 py-4 rounded-2xl shadow-xl border-l-4 border-tangerine-500 max-w-[280px]">
-              <p className="font-bold text-sm text-softgray-800">💡 Stuck?</p>
-              <p className="text-xs text-softgray-500">Rub the lamp for a hint!</p>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
       <motion.div
         drag={!isFullScreen}
         dragListener={false}
@@ -665,6 +645,10 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   onMessageSent,
   onModeChange,
 }) => {
+  // Route detection for context-awareness
+  const pathname = usePathname();
+  const [currentRoute, setCurrentRoute] = useState<string>("");
+  
   const [isOpen, setIsOpen] = useState(false);
   const [interactionMode, setInteractionMode] = useState<InteractionMode>("text");
   const [messages, setMessages] = useState<Message[]>([
@@ -672,7 +656,6 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   ]);
   const [inputText, setInputText] = useState("");
   const [shouldWiggle, setShouldWiggle] = useState(false);
-  const [showStuckToast, setShowStuckToast] = useState(false);
   const [voiceStatus, setVoiceStatus] = useState("Ready");
   const [isAgentSpeaking, setIsAgentSpeaking] = useState(false);
   const [isMicOn, setIsMicOn] = useState(false);
@@ -693,6 +676,28 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
 
   // Mobile responsive hook
   const { isMobile, getResponsiveWindowStyles } = useMobileResponsive();
+  
+  // Track route changes for context-aware behavior
+  useEffect(() => {
+    if (pathname) {
+      setCurrentRoute(pathname);
+      console.log('[ContextAwareUI] Route changed to:', pathname);
+      
+      // Optional: Add contextual message when route changes
+      // You can customize this based on the route
+      const routeContext: Record<string, string> = {
+        '/': 'Home',
+        '/appointment': 'Appointment Booking',
+        '/profile': 'Profile',
+        '/call': 'Call',
+      };
+      
+      // Check if it's a quiz page
+      if (pathname.startsWith('/quiz/')) {
+        console.log('[ContextAwareUI] Quiz page detected');
+      }
+    }
+  }, [pathname]);
 
   // Token state for LiveKit connection
   const [token, setToken] = useState<string | null>(null);
@@ -1037,10 +1042,8 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
       connect={hasConnected} // Only connect when user has initiated
     >
       <RoomContent
-        showStuckToast={showStuckToast}
         isOpen={isOpen}
         isFullScreen={isFullScreen}
-        handleExpand={handleExpand}
         setVoiceStatus={setVoiceStatus}
         setIsAgentSpeaking={setIsAgentSpeaking}
         renderUIContent={renderUIContent}

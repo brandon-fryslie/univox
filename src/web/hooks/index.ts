@@ -40,10 +40,3 @@ export type { MobileResponsiveState, WindowDimensions } from './useMobileRespons
 
 export { useVideoGridLayout } from './useVideoGridLayout';
 export type { GridLayoutType, GridLayoutConfig, ParticipantTileData } from './useVideoGridLayout';
-
-// Existing hooks
-export { useConferenceStore } from './useConferenceStore';
-export type { Participant, ChatMessage } from './useConferenceStore';
-
-export { useLiveKit } from './useLiveKit';
-export { useSurveyStore } from './useSurveyStore';

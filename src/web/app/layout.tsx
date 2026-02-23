@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Nunito, Fredoka, Inter } from "next/font/google";
 import "./globals.css";
 import { Navigation } from "@/components/Navigation";
+import { ContextAwareUI } from "@/components/ContextAwareUI";
 
 const nunito = Nunito({
   subsets: ["latin"],
@@ -77,6 +78,9 @@ export default function RootLayout({
             {children}
           </main>
         </div>
+        
+        {/* Context-Aware UI Companion - Available on all pages */}
+        <ContextAwareUI />
       </body>
     </html>
   );
