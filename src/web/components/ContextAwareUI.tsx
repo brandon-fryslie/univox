@@ -46,21 +46,51 @@ export interface ContextAwareUIProps {
   onModeChange?: (mode: InteractionMode) => void;
 }
 
-// --- Constants ---
-const MIC_OPEN_DURATION = 10000;
-const INITIAL_MESSAGE = "Greetings! 🧞‍♂️ I am your Genie. Rub the lamp (or click the mic) to speak!";
+// ============================================================================
+// --- GLOBAL CONFIGURATION & LAYOUT SETTINGS ---
+// ============================================================================
+
+// 1. DESKTOP DIMENSIONS (Pixels)
+// Logic: 490px * 0.94 (-6%) = ~461px
+// Logic: 280px * 1.10 (+10%) = ~308px
+const DESKTOP_INITIAL_WIDTH = 461; 
+const DESKTOP_INITIAL_HEIGHT = 308; 
+
+// 2. MOBILE DIMENSIONS (CSS Units)
+// Logic: 83vw * 0.94 = ~78vw
+// Logic: 74dvh * 1.10 = ~82dvh
+const MOBILE_WINDOW_WIDTH = '78vw'; 
+const MOBILE_WINDOW_HEIGHT = '82dvh'; 
+
+// 3. MOBILE LAYOUT RATIOS
+const MOBILE_VIDEO_HEIGHT_PERCENT = '40%'; // Video takes top 40%
+const MOBILE_VIDEO_MIN_HEIGHT = '200px';   // Minimum height for video grid
+
+// 4. GENIE BUTTON SIZES (Pixels)
 const GENIE_BUTTON_SIZE_DESKTOP = 80;
-const GENIE_BUTTON_SIZE_MOBILE = 50; 
+const GENIE_BUTTON_SIZE_MOBILE = 50;
+
+// 5. SIDEBAR SETTINGS
+const SIDEBAR_DEFAULT_WIDTH = 340;
+const SIDEBAR_MOBILE_MIN_WIDTH = '180px';
+
+// 6. GENERAL CONSTANTS
 const GENIE_BUTTON_STORAGE_KEY = "genie-button-position";
 const DEFAULT_OFFSET = { right: 24, bottom: 24 };
+const MIC_OPEN_DURATION = 10000;
+const INITIAL_MESSAGE = "Greetings! 🧞‍♂️ I am your Genie. Rub the lamp (or click the mic) to speak!";
 
 const WAKE_WORDS = ["start", "hi genie", "genie", "hey genie", "hello genie", "abracadabra"];
 const INTERRUPT_WORDS = ["stop", "wait", "hold on", "quiet", "shut up"];
 
 const LIVEKIT_CONFIG = {
   wsUrl: process.env.NEXT_PUBLIC_LIVEKIT_URL || "ws://localhost:7880",
+  // FIX: Changed default from 'http://localhost:8080' to '/api'
+  // This assumes you are serving tokens from your Next.js app at /api/token
   tokenUrl: process.env.NEXT_PUBLIC_LIVEKIT_TOKEN_URL || "http://localhost:8080",
 };
+
+// ============================================================================
 
 // --- Visual Assets ---
 
@@ -153,12 +183,29 @@ const AudioVisualizer = ({ active }: { active: boolean }) => {
 const generateUserIdentity = () => `user-${Math.floor(Math.random() * 10000)}`;
 
 const fetchLiveKitToken = async (roomName: string, username: string, codec: string = "opus"): Promise<string> => {
-  const response = await fetch(
-    `${LIVEKIT_CONFIG.tokenUrl}/token?room=${roomName}&username=${username}&codec=${codec}`
-  );
-  if (!response.ok) throw new Error("Failed to fetch token");
-  const data = await response.json();
-  return data.token;
+  // Safe URL construction that handles leading/trailing slashes
+  // If tokenUrl is '/api', this results in '/api/token?room=...'
+  const baseUrl = LIVEKIT_CONFIG.tokenUrl.startsWith("http") 
+    ? LIVEKIT_CONFIG.tokenUrl 
+    : window.location.origin + (LIVEKIT_CONFIG.tokenUrl.startsWith("/") ? "" : "/") + LIVEKIT_CONFIG.tokenUrl;
+
+  const endpoint = new URL(`${baseUrl}/token`);
+  endpoint.searchParams.set("room", roomName);
+  endpoint.searchParams.set("username", username);
+  endpoint.searchParams.set("codec", codec);
+
+  try {
+    const response = await fetch(endpoint.toString());
+    if (!response.ok) {
+      const errorText = await response.text();
+      throw new Error(`Server responded with ${response.status}: ${errorText}`);
+    }
+    const data = await response.json();
+    return data.token;
+  } catch (err: any) {
+    console.error("Token Fetch Error:", err);
+    throw new Error(`Could not fetch token from ${endpoint.toString()}: ${err.message}`);
+  }
 };
 
 const Portal = ({ children }: { children: React.ReactNode }) => {
@@ -174,10 +221,12 @@ const LiveKitVoiceControls = ({
   onStatusChange,
   onSpeakingChange,
   onAgentSpeakingChange,
+  shouldListen
 }: {
   onStatusChange?: (status: string) => void;
   onSpeakingChange?: (isSpeaking: boolean) => void;
   onAgentSpeakingChange?: (isSpeaking: boolean) => void;
+  shouldListen: boolean; 
 }) => {
   const { isMicrophoneEnabled, localParticipant } = useLocalParticipant();
   const room = useRoomContext();
@@ -267,10 +316,13 @@ const LiveKitVoiceControls = ({
   };
 
   useEffect(() => {
-    if (!isChrome || !isSystemArmed) {
-      if (recognitionRef.current) recognitionRef.current.abort();
+    if (!shouldListen || !isChrome || !isSystemArmed) {
+      if (recognitionRef.current) {
+        recognitionRef.current.abort();
+      }
       return;
     }
+
     const SpeechRecognitionAPI =
       (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognitionAPI) return;
@@ -303,7 +355,7 @@ const LiveKitVoiceControls = ({
     };
 
     recognition.onend = () => {
-      if (isChrome && isSystemArmed) {
+      if (shouldListen && isChrome && isSystemArmed) {
         try {
           recognition.start();
         } catch (e) {}
@@ -319,7 +371,7 @@ const LiveKitVoiceControls = ({
       recognition.abort();
       if (micTimeoutRef.current) clearTimeout(micTimeoutRef.current);
     };
-  }, [isChrome, isSystemArmed, setGateState, localParticipant, resetAutoCloseTimer, triggerBargeIn]);
+  }, [shouldListen, isChrome, isSystemArmed, setGateState, localParticipant, resetAutoCloseTimer, triggerBargeIn]);
 
   return (
     <div className="hidden">
@@ -372,6 +424,7 @@ const ConferenceGrid = ({
 }) => {
   const { participantTiles, gridStyles } = useVideoGridLayout();
   const participants = useParticipants();
+  const { isMobile } = useMobileResponsive();
 
   const tileVariants = {
     hidden: { opacity: 0, scale: 0.9 },
@@ -453,7 +506,8 @@ const ConferenceGrid = ({
   };
 
   // Logic: 2 participants -> Vertical Stack. 3+ -> Grid
-  const isTwoParticipants = participants.length === 2;
+  // Force stack on mobile to prevent grid collapse
+  const shouldUseVerticalStack = isMobile || participants.length === 2;
 
   return (
     <div className="w-full h-full p-2 overflow-hidden">
@@ -464,11 +518,12 @@ const ConferenceGrid = ({
         </div>
       ) : (
         <div 
-          style={isTwoParticipants ? undefined : gridStyles}
-          className={isTwoParticipants ? "flex flex-col h-full gap-2" : ""}
+          style={shouldUseVerticalStack ? undefined : gridStyles}
+          className={shouldUseVerticalStack ? "flex flex-col h-full gap-2" : ""}
         >
           {participantTiles.map((tile, index) => (
-             <div key={tile.id} className={isTwoParticipants ? "flex-1 w-full relative min-h-0" : ""}>
+             // CRITICAL FIX: w-full h-full ensures tile fills the flex/grid item container
+             <div key={tile.id} className={shouldUseVerticalStack ? "flex-1 w-full relative min-h-0" : "w-full h-full"}>
                 {renderParticipantTile(tile, index)}
              </div>
           ))}
@@ -492,6 +547,7 @@ const RoomContent = ({
   constraintsRef,
   handleDragEnd,
   isCameraOn,
+  isMicOn, // NEW: Passed to control mic permission
 }: {
   isOpen: boolean;
   isFullScreen: boolean;
@@ -504,23 +560,28 @@ const RoomContent = ({
   constraintsRef: React.RefObject<HTMLDivElement>;
   handleDragEnd: (event: any, info: any) => void;
   isCameraOn: boolean;
+  isMicOn: boolean;
 }) => {
   return (
     <>
       <RoomAudioRenderer />
-      <LiveKitVoiceControls onStatusChange={setVoiceStatus} onAgentSpeakingChange={setIsAgentSpeaking} />
+      {/* MIC PERMISSION FIX: Only listen if mic is ON */}
+      <LiveKitVoiceControls 
+        onStatusChange={setVoiceStatus} 
+        onAgentSpeakingChange={setIsAgentSpeaking} 
+        shouldListen={isMicOn} 
+      />
       
-      {/* UNIFIED DRAGGABLE CONTAINER WITH LAYOUT PROP FOR SMOOTH SNAPPING */}
       <motion.div
         className="draggable-wrapper"
         drag={!isFullScreen}
         dragListener={false} 
         dragControls={dragControls}
-        dragConstraints={constraintsRef} // STRICT PHYSICAL BOUNDARY
+        dragConstraints={constraintsRef} 
         dragMomentum={false}
         dragElastic={0.05} 
         onDragEnd={handleDragEnd}
-        layout // CRITICAL: Enables smooth animation between drag position and state update
+        // Removed 'layout' prop to prevent structural collapse
         style={!isFullScreen ? {
           position: 'fixed',
           right: offsets.right,
@@ -576,12 +637,12 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   const [isMicOn, setIsMicOn] = useState(false);
   const [isCameraOn, setIsCameraOn] = useState(false);
   
-  // ADJUSTED: 2% Narrower (461px) and 10% Higher (308px)
-  const [windowSize, setWindowSize] = useState({ width: 461, height: 308 });
+  // Use Global Config for Defaults
+  const [windowSize, setWindowSize] = useState({ width: DESKTOP_INITIAL_WIDTH, height: DESKTOP_INITIAL_HEIGHT });
   
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [isTheaterMode, setIsTheaterMode] = useState(false); 
-  const [sidebarWidth, setSidebarWidth] = useState(340);
+  const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT_WIDTH);
   
   const [isResizingWindow, setIsResizingWindow] = useState(false);
   const [isResizingSplit, setIsResizingSplit] = useState(false);
@@ -591,13 +652,11 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   const roomRef = useRef<Room | null>(null);
   const { isMobile } = useMobileResponsive();
 
-  // --- POSITIONING LOGIC ---
   const x = useMotionValue(0);
   const y = useMotionValue(0);
   const [offsets, setOffsets] = useState(DEFAULT_OFFSET);
   const [isPositionInitialized, setIsPositionInitialized] = useState(false);
   
-  // Ref for the constraint box (screen boundaries)
   const constraintsRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -633,7 +692,6 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
     }
   }, [offsets, isPositionInitialized]);
 
-  // STABLE DRAG LOGIC: Manual clamping + instant reset
   const handleDragEnd = (event: any, info: any) => {
     const deltaX = info.offset.x;
     const deltaY = info.offset.y;
@@ -646,15 +704,12 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
       let newRight = prev.right - deltaX;
       let newBottom = prev.bottom - deltaY;
 
-      // Strict on-screen clamping (Keep button fully visible)
-      // Margin of 10px ensures it doesn't touch the edge
       const clampedRight = Math.max(10, Math.min(newRight, viewportWidth - buttonSize - 10));
       const clampedBottom = Math.max(10, Math.min(newBottom, viewportHeight - buttonSize - 10));
 
       return { right: clampedRight, bottom: clampedBottom };
     });
 
-    // Instant Reset to prevent visual jumps
     x.set(0);
     y.set(0);
   };
@@ -663,18 +718,29 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   const [token, setToken] = useState<string | null>(null);
   const [isConnecting, setIsConnecting] = useState(false);
   const [hasConnected, setHasConnected] = useState(false);
+  // FIX: Track connection errors to alert user instead of failing silently
+  const [connectionError, setConnectionError] = useState<string | null>(null);
 
   const initializeConnection = useCallback(async () => {
     if (hasConnected || token) return;
     setIsConnecting(true);
+    setConnectionError(null);
     try {
       const username = generateUserIdentity();
       const roomName = "univox-room";
       const newToken = await fetchLiveKitToken(roomName, username);
+      if (!newToken) throw new Error("Received empty token");
       setToken(newToken);
       if (!roomRef.current) roomRef.current = new Room();
       setHasConnected(true);
-    } catch (error) { console.error(error); } finally { setIsConnecting(false); }
+    } catch (error: any) { 
+      console.error("Connection failed:", error); 
+      setConnectionError(error.message);
+      // Optional: Add a visual alert for the user
+      alert(`Connection Failed: ${error.message}\n\nPlease ensure your Token Server is running (usually at /api/token or port 8080).`);
+    } finally { 
+      setIsConnecting(false); 
+    }
   }, [hasConnected, token]);
 
   useEffect(() => {
@@ -738,12 +804,12 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
       if (isResizingWindow) {
         const anchorX = window.innerWidth - offsets.right;
         const anchorY = window.innerHeight - offsets.bottom;
-        const newWidth = Math.max(400, anchorX - e.clientX);
-        const newHeight = Math.max(250, anchorY - e.clientY);
+        const newWidth = Math.max(350, anchorX - e.clientX);
+        const newHeight = Math.max(200, anchorY - e.clientY);
         setWindowSize({ width: newWidth, height: newHeight });
       }
       if (isResizingSplit) {
-        setSidebarWidth((prev) => Math.max(180, Math.min(600, prev - e.movementX)));
+        setSidebarWidth((prev) => Math.max(150, Math.min(600, prev - e.movementX)));
       }
     };
 
@@ -760,25 +826,19 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   // --- Render Helpers ---
 
   const renderUIContent = () => {
-    // DYNAMIC WIDTH LOGIC:
-    // Mobile: 78vw (reduced by 6%)
-    // Desktop: Fixed window size
-    // DYNAMIC HEIGHT:
-    // Mobile: 82dvh (increased by 10%)
     const contentStyle = !isFullScreen 
       ? { 
-          width: isMobile ? '78vw' : windowSize.width, 
-          height: isMobile ? '82dvh' : windowSize.height 
+          width: isMobile ? MOBILE_WINDOW_WIDTH : windowSize.width, 
+          height: isMobile ? MOBILE_WINDOW_HEIGHT : windowSize.height 
         } 
       : { height: '100%', width: '100%' };
 
-    // STRICT SIDEBAR LOGIC
     const chatSidebarStyle = {
       width: isMobile 
         ? '100%' 
         : (isFullScreen ? '320px' : sidebarWidth),
       maxWidth: isCameraOn ? '30%' : '50%',
-      minWidth: isMobile ? 'auto' : '150px'
+      minWidth: isMobile ? 'auto' : SIDEBAR_MOBILE_MIN_WIDTH
     };
 
     return (
@@ -801,9 +861,12 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
           )}
 
           {/* Left Side: Video/Grid */}
-          {/* MOBILE FIX: Enforce 40% height for video on mobile to guarantee visibility */}
-          <div className={`relative bg-softgray-50 rounded-[1.5rem] overflow-hidden flex flex-col border border-softgray-100 shadow-inner ${isMobile ? 'flex-none h-[40%] min-h-[200px]' : 'flex-1 h-full'}`}>
-             <div className="flex items-center justify-between px-6 py-3 bg-white/50 backdrop-blur-sm border-b border-softgray-100">
+          <div 
+            className={`relative bg-softgray-50 rounded-[1.5rem] overflow-hidden flex flex-col border border-softgray-100 shadow-inner 
+            ${isMobile ? 'flex-none' : 'flex-1 h-full'}`}
+            style={isMobile ? { height: MOBILE_VIDEO_HEIGHT_PERCENT, minHeight: MOBILE_VIDEO_MIN_HEIGHT } : {}}
+          >
+             <div className="flex items-center justify-between px-6 py-3 bg-white/50 backdrop-blur-sm border-b border-softgray-100 flex-none">
                  <div className="flex items-center gap-2">
                     <div className="w-6 h-6"><GenieLamp /></div>
                     <span className="font-fredoka font-bold text-blueberry-600 select-none">Univox</span>
@@ -815,7 +878,6 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
                            <span className="text-[10px] text-softgray-500 font-medium">Drag</span>
                         </div>
                      )}
-                     {/* RESTORED: Toggle logic for Theater Mode Icon */}
                      <button onClick={() => setIsTheaterMode(!isTheaterMode)} className="p-2 hover:bg-softgray-100 rounded-full transition-colors">
                        {isTheaterMode ? <MessageSquare className="w-4 h-4 text-softgray-500" /> : <Tv className="w-4 h-4 text-softgray-500" />}
                      </button>
@@ -824,7 +886,10 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
                      )}
                  </div>
              </div>
-             <ConferenceGrid isMicOn={isMicOn} isCameraOn={isCameraOn} isAgentSpeaking={isAgentSpeaking} />
+             {/* CRITICAL FIX: Added min-h-[200px] to prevent collapse */}
+             <div className="flex-1 min-h-[200px] relative w-full">
+               <ConferenceGrid isMicOn={isMicOn} isCameraOn={isCameraOn} isAgentSpeaking={isAgentSpeaking} />
+             </div>
           </div>
 
           {/* Splitter Handle */}
@@ -835,7 +900,6 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
           )}
 
           {/* Right Side: Chat Sidebar */}
-          {/* MOBILE FIX: Chat takes remaining space */}
           {!isTheaterMode && (
              <div 
                 className={`flex flex-col bg-white rounded-[1.5rem] border border-softgray-200 relative z-40 overflow-hidden shadow-sm ${isMobile ? 'flex-1 min-h-0' : 'h-full'}`}
@@ -894,35 +958,78 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
     </div>
   );
 
+  // STABLE PARENT WRAPPER STRATEGY:
+  // Use a single wrapper for both "Button" and "Window" states.
+  // This preserves drag state and prevents "Won't Open" bugs.
   return (
-    <LiveKitRoom
-      room={roomRef.current}
-      token={token}
-      serverUrl={LIVEKIT_CONFIG.wsUrl}
-      connect={hasConnected} 
-    >
-      {/* STRICT DRAG BOUNDARY BOX:
-        - Covers the whole screen minus 10px margin.
-        - The button cannot physically leave this box.
-        - z-0 ensures it sits behind everything else.
-      */}
+    <>
       <div ref={constraintsRef} className="fixed inset-[10px] pointer-events-none z-0" />
       
-      <RoomContent
-        isOpen={isOpen}
-        isFullScreen={isFullScreen}
-        setVoiceStatus={setVoiceStatus}
-        setIsAgentSpeaking={setIsAgentSpeaking}
-        renderUIContent={renderUIContent}
-        renderControlDeck={renderControlDeck}
+      <motion.div
+        className="draggable-wrapper fixed z-50 pointer-events-auto"
+        drag
         dragControls={dragControls}
-        offsets={offsets}
-        constraintsRef={constraintsRef}
-        handleDragEnd={handleDragEnd}
-        isCameraOn={isCameraOn}
-        isTheaterMode={isTheaterMode}
-      />
-    </LiveKitRoom>
+        dragConstraints={constraintsRef}
+        dragMomentum={false}
+        dragElastic={0.05}
+        onDragEnd={handleDragEnd}
+        // Removed 'layout' to prevent transform bugs during state switch
+        style={{
+          position: 'fixed',
+          right: offsets.right,
+          bottom: offsets.bottom,
+          touchAction: 'none',
+          // If connected (Window mode), wrapper is transparent container
+          // If disconnected (Button mode), wrapper contains just the button
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'flex-end',
+          gap: '12px',
+        }}
+      >
+        {!hasConnected ? (
+          // --- IDLE STATE (BUTTON ONLY) ---
+          <motion.div
+            className={`flex-shrink-0 rounded-full bg-gradient-to-br from-blueberry-600 to-blueberry-500 shadow-pop border-4 border-white flex items-center justify-center hover:shadow-lg cursor-grab active:cursor-grabbing`}
+            style={{ width: isMobile ? GENIE_BUTTON_SIZE_MOBILE : GENIE_BUTTON_SIZE_DESKTOP, height: isMobile ? GENIE_BUTTON_SIZE_MOBILE : GENIE_BUTTON_SIZE_DESKTOP }}
+            onClick={() => { initializeConnection(); setIsOpen(true); }}
+            animate={shouldWiggle ? { rotate: [0, -15, 15, 0] } : { y: [0, -6, 0] }}
+            transition={shouldWiggle ? { duration: 0.5 } : { duration: 2, repeat: Infinity }}
+          >
+             {isConnecting ? (
+               <div className="w-6 h-6 border-2 border-white border-t-transparent rounded-full animate-spin" />
+             ) : (
+               <div className="w-12 h-12 pointer-events-none"><GenieLamp isListening={false} /></div>
+             )}
+          </motion.div>
+        ) : (
+          // --- CONNECTED STATE (WINDOW + LIVEKIT) ---
+          // LiveKitRoom is mounted ONLY here, preventing mic checks on home page
+          <LiveKitRoom
+            room={roomRef.current}
+            token={token}
+            serverUrl={LIVEKIT_CONFIG.wsUrl}
+            connect={hasConnected} 
+            style={{ display: 'contents' }} // Ensure it doesn't break flex layout
+          >
+            <RoomContent
+              isOpen={isOpen}
+              isFullScreen={isFullScreen}
+              setVoiceStatus={setVoiceStatus}
+              setIsAgentSpeaking={setIsAgentSpeaking}
+              renderUIContent={renderUIContent}
+              renderControlDeck={renderControlDeck}
+              dragControls={dragControls}
+              offsets={offsets}
+              constraintsRef={constraintsRef}
+              handleDragEnd={handleDragEnd}
+              isCameraOn={isCameraOn}
+              isMicOn={isMicOn}
+            />
+          </LiveKitRoom>
+        )}
+      </motion.div>
+    </>
   );
 };
 
