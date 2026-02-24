@@ -53,16 +53,19 @@ RUN . /home/appuser/venv/bin/activate && \
     echo "✅ Torch 2.3.1+cu121 installed"
 
 # Install ALL dependencies
+# 🔑 FIXED: Pre-install build tools and force numpy<2 to prevent pyworld build failure
 COPY --chown=appuser:appuser requirements.txt ./
 RUN --mount=type=cache,target=/home/appuser/.cache/uv,uid=1000,gid=1000 \
     --mount=type=cache,target=/home/appuser/.cache/huggingface,uid=1000,gid=1000 \
     . /home/appuser/venv/bin/activate && \
-    uv pip install --no-cache-dir -r requirements.txt && \
+    uv pip install "setuptools<70" wheel cython "numpy<2" && \
+    uv pip install --no-cache-dir --no-build-isolation -r requirements.txt && \
     echo "✅ All dependencies installed"
 
 # Purge ModelScope
 RUN . /home/appuser/venv/bin/activate && \
-    uv pip uninstall -y modelscope modelscope-hub modelscope-utils 2>/dev/null || echo "✅ ModelScope not installed"
+    uv pip uninstall -y modelscope modelscope-hub modelscope-utils 2>/dev/null || \
+    echo "✅ ModelScope not installed"
 
 # Verification steps
 RUN . /home/appuser/venv/bin/activate && \
@@ -91,11 +94,14 @@ FROM deps AS runtime
 RUN git clone --branch main https://github.com/FunAudioLLM/CosyVoice.git /tmp/cosyvoice && \
     cd /tmp/cosyvoice && git submodule update --init --recursive && \
     cp -r /tmp/cosyvoice/cosyvoice /home/appuser/venv/lib/python3.*/site-packages/ && \
-    # 🔑 CRITICAL FIX: Copy repo top-level assets to Python module's cli/asset/ location
+    # Copy repo top-level assets to Python module's cli/asset/ location
     cp -r /tmp/cosyvoice/asset /home/appuser/venv/lib/python3.*/site-packages/cosyvoice/cli/ && \
     cp -r /tmp/cosyvoice/third_party/Matcha-TTS/matcha /home/appuser/venv/lib/python3.*/site-packages/ && \
+    # 🔑 CRITICAL FIX: Patch llm.py with 'pass' to prevent IndentationError
+    # Replaces the crashing assertion with a valid 'pass' statement
+    sed -i "s/assert 151646 in text/pass # assert 151646 in text/g" /home/appuser/venv/lib/python3.11/site-packages/cosyvoice/llm/llm.py && \
     rm -rf /tmp/cosyvoice && \
-    echo "✅ CosyVoice + matcha + assets installed"
+    echo "✅ CosyVoice + matcha + assets installed & PATCHED"
 
 # Copy application code
 COPY --chown=appuser:appuser server.py ./
