@@ -50,7 +50,7 @@ export interface ContextAwareUIProps {
 const MIC_OPEN_DURATION = 10000;
 const INITIAL_MESSAGE = "Greetings! 🧞‍♂️ I am your Genie. Rub the lamp (or click the mic) to speak!";
 const GENIE_BUTTON_SIZE_DESKTOP = 80;
-const GENIE_BUTTON_SIZE_MOBILE = 42; 
+const GENIE_BUTTON_SIZE_MOBILE = 50; 
 const GENIE_BUTTON_STORAGE_KEY = "genie-button-position";
 const DEFAULT_OFFSET = { right: 24, bottom: 24 };
 
@@ -390,7 +390,7 @@ const ConferenceGrid = ({
         initial="hidden"
         animate="visible"
         transition={{ delay: index * 0.1 }}
-        // FIX: Added w-full h-full so tile expands to fill parent cell
+        // FIX: Ensure full width/height to fill container, preventing collapse
         className={`relative w-full h-full rounded-[24px] overflow-hidden border-2 transition-all duration-300 ${
           isSpeaking
             ? 'border-lime-400 shadow-[0_0_20px_rgba(132,204,22,0.5)]'
@@ -468,7 +468,7 @@ const ConferenceGrid = ({
           className={isTwoParticipants ? "flex flex-col h-full gap-2" : ""}
         >
           {participantTiles.map((tile, index) => (
-             <div key={tile.id} className={isTwoParticipants ? "flex-1 w-full relative" : ""}>
+             <div key={tile.id} className={isTwoParticipants ? "flex-1 w-full relative min-h-0" : ""}>
                 {renderParticipantTile(tile, index)}
              </div>
           ))}
@@ -576,8 +576,8 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   const [isMicOn, setIsMicOn] = useState(false);
   const [isCameraOn, setIsCameraOn] = useState(false);
   
-  // DOWNSIZED DESKTOP: 500px width / 275px height (Approx 30% smaller height, 15% width)
-  const [windowSize, setWindowSize] = useState({ width: 500, height: 275 });
+  // ADJUSTED: 2% Narrower (461px) and 10% Higher (308px)
+  const [windowSize, setWindowSize] = useState({ width: 461, height: 308 });
   
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [isTheaterMode, setIsTheaterMode] = useState(false); 
@@ -597,6 +597,7 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   const [offsets, setOffsets] = useState(DEFAULT_OFFSET);
   const [isPositionInitialized, setIsPositionInitialized] = useState(false);
   
+  // Ref for the constraint box (screen boundaries)
   const constraintsRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -632,6 +633,7 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
     }
   }, [offsets, isPositionInitialized]);
 
+  // STABLE DRAG LOGIC: Manual clamping + instant reset
   const handleDragEnd = (event: any, info: any) => {
     const deltaX = info.offset.x;
     const deltaY = info.offset.y;
@@ -644,13 +646,15 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
       let newRight = prev.right - deltaX;
       let newBottom = prev.bottom - deltaY;
 
-      // Strict on-screen clamping
+      // Strict on-screen clamping (Keep button fully visible)
+      // Margin of 10px ensures it doesn't touch the edge
       const clampedRight = Math.max(10, Math.min(newRight, viewportWidth - buttonSize - 10));
       const clampedBottom = Math.max(10, Math.min(newBottom, viewportHeight - buttonSize - 10));
 
       return { right: clampedRight, bottom: clampedBottom };
     });
 
+    // Instant Reset to prevent visual jumps
     x.set(0);
     y.set(0);
   };
@@ -757,12 +761,14 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
 
   const renderUIContent = () => {
     // DYNAMIC WIDTH LOGIC:
-    // Mobile: 85% width (reduced for Pixel Pro visibility)
+    // Mobile: 78vw (reduced by 6%)
     // Desktop: Fixed window size
+    // DYNAMIC HEIGHT:
+    // Mobile: 82dvh (increased by 10%)
     const contentStyle = !isFullScreen 
       ? { 
-          width: isMobile ? '85vw' : windowSize.width, 
-          height: isMobile ? '72dvh' : windowSize.height 
+          width: isMobile ? '78vw' : windowSize.width, 
+          height: isMobile ? '82dvh' : windowSize.height 
         } 
       : { height: '100%', width: '100%' };
 
@@ -772,7 +778,7 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
         ? '100%' 
         : (isFullScreen ? '320px' : sidebarWidth),
       maxWidth: isCameraOn ? '30%' : '50%',
-      minWidth: isMobile ? 'auto' : '180px'
+      minWidth: isMobile ? 'auto' : '150px'
     };
 
     return (
@@ -795,8 +801,8 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
           )}
 
           {/* Left Side: Video/Grid */}
-          {/* MOBILE FIX: Flex-1 ensures video takes dominant space */}
-          <div className={`relative flex-1 bg-softgray-50 rounded-[1.5rem] overflow-hidden flex flex-col border border-softgray-100 shadow-inner ${isMobile ? 'flex-1 min-h-0' : 'h-full'}`}>
+          {/* MOBILE FIX: Enforce 40% height for video on mobile to guarantee visibility */}
+          <div className={`relative bg-softgray-50 rounded-[1.5rem] overflow-hidden flex flex-col border border-softgray-100 shadow-inner ${isMobile ? 'flex-none h-[40%] min-h-[200px]' : 'flex-1 h-full'}`}>
              <div className="flex items-center justify-between px-6 py-3 bg-white/50 backdrop-blur-sm border-b border-softgray-100">
                  <div className="flex items-center gap-2">
                     <div className="w-6 h-6"><GenieLamp /></div>
@@ -809,6 +815,7 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
                            <span className="text-[10px] text-softgray-500 font-medium">Drag</span>
                         </div>
                      )}
+                     {/* RESTORED: Toggle logic for Theater Mode Icon */}
                      <button onClick={() => setIsTheaterMode(!isTheaterMode)} className="p-2 hover:bg-softgray-100 rounded-full transition-colors">
                        {isTheaterMode ? <MessageSquare className="w-4 h-4 text-softgray-500" /> : <Tv className="w-4 h-4 text-softgray-500" />}
                      </button>
@@ -817,7 +824,7 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
                      )}
                  </div>
              </div>
-             <ConferenceGrid isMicOn={isMicOn} isCameraOn={isCameraOn} isAgentSpeaking={isAgentSpeaking} isTheaterMode={isTheaterMode} isFullScreen={isFullScreen} toggleTheaterMode={() => setIsTheaterMode(!isTheaterMode)} toggleFullScreen={() => setIsFullScreen(!isFullScreen)} />
+             <ConferenceGrid isMicOn={isMicOn} isCameraOn={isCameraOn} isAgentSpeaking={isAgentSpeaking} />
           </div>
 
           {/* Splitter Handle */}
@@ -828,10 +835,10 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
           )}
 
           {/* Right Side: Chat Sidebar */}
-          {/* MOBILE FIX: Fixed height for chat, forcing video to flex-grow above it */}
+          {/* MOBILE FIX: Chat takes remaining space */}
           {!isTheaterMode && (
              <div 
-                className={`flex flex-col bg-white rounded-[1.5rem] border border-softgray-200 relative z-40 overflow-hidden shadow-sm ${isMobile ? 'flex-none h-[180px]' : 'h-full'}`}
+                className={`flex flex-col bg-white rounded-[1.5rem] border border-softgray-200 relative z-40 overflow-hidden shadow-sm ${isMobile ? 'flex-1 min-h-0' : 'h-full'}`}
                 style={chatSidebarStyle}
              >
                   <div className="hidden md:flex items-center justify-between px-5 py-4 border-b border-softgray-100 bg-white">

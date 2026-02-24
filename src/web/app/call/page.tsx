@@ -186,8 +186,8 @@ export default function CallPage() {
     return (
       <div className="h-full flex items-center justify-center">
         <div className="text-center">
-          <div className="w-12 h-12 border-4 border-sage-300 border-t-sage-500 rounded-full animate-spin mx-auto mb-4"></div>
-          <p className="text-slate-600">Loading...</p>
+          <div className="w-12 h-12 border-4 border-lime-300 border-t-lime-500 rounded-full animate-spin mx-auto mb-4"></div>
+          <p className="text-softgray-600">Loading...</p>
         </div>
       </div>
     );
@@ -196,9 +196,9 @@ export default function CallPage() {
   return (
     <div className="h-full flex flex-col">
       {/* Header */}
-      <div className="px-6 py-4 border-b border-sage-200 bg-white/50">
-        <h1 className="text-xl font-semibold text-slate-800">Voice Call</h1>
-        <p className="text-sm text-slate-500">
+      <div className="px-6 py-4 border-b border-lime-200 bg-white/50">
+        <h1 className="text-xl font-semibold text-softgray-800">Voice Call</h1>
+        <p className="text-sm text-softgray-500">
           {status === "connected"
             ? "Connected to LiveKit room"
             : status === "connecting"
@@ -212,7 +212,7 @@ export default function CallPage() {
         {status === "connected" && token ? (
           <div className="h-full flex flex-col">
             {/* LiveKit Room */}
-            <div className="flex-1 bg-slate-900 rounded-lg m-4 overflow-hidden">
+            <div className="flex-1 bg-softgray-900 rounded-lg m-4 overflow-hidden">
               <LiveKitRoom
                 serverUrl={process.env.NEXT_PUBLIC_LIVEKIT_URL || "ws://localhost:7880"}
                 token={token}
@@ -236,15 +236,15 @@ export default function CallPage() {
             </div>
 
             {/* Controls */}
-            <div className="px-6 py-4 bg-white border-t border-sage-200">
+            <div className="px-6 py-4 bg-white border-t border-lime-200">
               <div className="flex items-center justify-center gap-4">
                 {/* Mic Toggle */}
                 <button
                   onClick={toggleMic}
                   className={`touch-target btn-calm flex items-center gap-2 px-6 py-3 rounded-full font-medium transition-all ${
                     micEnabled
-                      ? "bg-sage-500 text-white hover:bg-sage-600"
-                      : "bg-sand-200 text-slate-700 hover:bg-sand-300"
+                      ? "bg-lime-500 text-white hover:bg-lime-600"
+                      : "bg-softgray-200 text-softgray-700 hover:bg-softgray-300"
                   }`}
                 >
                   {micEnabled ? <Mic size={20} /> : <MicOff size={20} />}
@@ -263,10 +263,10 @@ export default function CallPage() {
 
               {/* Wake Word Status */}
               {isListening && (
-                <div className="mt-4 flex items-center justify-center gap-2 text-sm text-sage-600">
+                <div className="mt-4 flex items-center justify-center gap-2 text-sm text-lime-600">
                   <span className="relative flex h-3 w-3">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-sage-400 opacity-75"></span>
-                    <span className="relative inline-flex rounded-full h-3 w-3 bg-sage-500"></span>
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-lime-400 opacity-75"></span>
+                    <span className="relative inline-flex rounded-full h-3 w-3 bg-lime-500"></span>
                   </span>
                   <span>Listening for wake words: "{WAKE_WORDS.slice(0, 3).join('", "')}"...</span>
                 </div>
@@ -278,11 +278,11 @@ export default function CallPage() {
           <div className="max-w-md mx-auto mt-12 px-6">
             <div className="card p-8">
               <div className="text-center mb-8">
-                <div className="w-16 h-16 bg-sage-100 rounded-full flex items-center justify-center mx-auto mb-4">
-                  <Phone className="w-8 h-8 text-sage-600" />
+                <div className="w-16 h-16 bg-lime-100 rounded-full flex items-center justify-center mx-auto mb-4">
+                  <Phone className="w-8 h-8 text-lime-600" />
                 </div>
-                <h2 className="text-2xl font-semibold text-slate-800 mb-2">Start Voice Call</h2>
-                <p className="text-slate-600">
+                <h2 className="text-2xl font-semibold text-softgray-800 mb-2">Start Voice Call</h2>
+                <p className="text-softgray-600">
                   Connect to your Univox AI assistant via LiveKit
                 </p>
               </div>
@@ -295,7 +295,7 @@ export default function CallPage() {
 
               {/* Room Name Input */}
               <div className="mb-6">
-                <label className="block text-sm font-medium text-slate-700 mb-2">
+                <label className="block text-sm font-medium text-softgray-700 mb-2">
                   Room Name
                 </label>
                 <input
@@ -309,7 +309,7 @@ export default function CallPage() {
 
               {/* Server URL Input */}
               <div className="mb-8">
-                <label className="block text-sm font-medium text-slate-700 mb-2">
+                <label className="block text-sm font-medium text-softgray-700 mb-2">
                   LiveKit Server URL
                 </label>
                 <input
@@ -319,7 +319,7 @@ export default function CallPage() {
                   className="input-calm w-full px-4 py-3"
                   placeholder="wss://your-livekit-server.com"
                 />
-                <p className="mt-2 text-xs text-slate-500">
+                <p className="mt-2 text-xs text-softgray-500">
                   Default: wss://univox-livekit:7880 (Docker internal)
                 </p>
               </div>
@@ -330,8 +330,8 @@ export default function CallPage() {
                 disabled={isConnecting || !roomName}
                 className={`touch-target btn-calm w-full py-4 rounded-full font-semibold text-lg transition-all ${
                   isConnecting || !roomName
-                    ? "bg-sand-200 text-slate-400 cursor-not-allowed"
-                    : "bg-sage-500 text-white hover:bg-sage-600"
+                    ? "bg-softgray-200 text-softgray-400 cursor-not-allowed"
+                    : "bg-lime-500 text-white hover:bg-lime-600"
                 }`}
               >
                 {isConnecting ? (
@@ -348,9 +348,9 @@ export default function CallPage() {
               </button>
 
               {/* Info Note */}
-              <div className="mt-6 p-4 bg-sand-100 rounded-lg">
-                <p className="text-sm text-slate-600">
-                  <strong>Note:</strong> This page uses LiveKit for voice communication. 
+              <div className="mt-6 p-4 bg-softgray-100 rounded-lg">
+                <p className="text-sm text-softgray-600">
+                  <strong>Note:</strong> This page uses LiveKit for voice communication.
                   Wake word detection requires microphone permissions.
                 </p>
               </div>

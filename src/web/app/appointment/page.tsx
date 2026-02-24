@@ -80,7 +80,7 @@ export default function AppointmentPage() {
               Thank you <strong>{name}</strong>! We've received your request for a science session on:
             </p>
 
-            <div className="bg-slate-50 rounded-2xl p-6 mb-8">
+            <div className="bg-softgray-50 rounded-2xl p-6 mb-8">
               <div className="flex items-center justify-center gap-2 text-xl font-bold text-blueberry-600 mb-2">
                 <CalendarIcon className="w-6 h-6" />
                 {selectedDate && new Date(selectedDate).toLocaleDateString('en-US', { 
@@ -165,9 +165,9 @@ export default function AppointmentPage() {
                   type="button"
                   onClick={() => setSelectedDate(date.date)}
                   className={`flex flex-col items-center p-3 rounded-2xl border-3 transition-all
-                    ${selectedDate === date.date 
-                      ? "bg-blueberry-100 border-blueberry-400 text-blueberry-700" 
-                      : "bg-slate-50 border-slate-200 hover:bg-sunshine-50 hover:border-sunshine-300"
+                    ${selectedDate === date.date
+                      ? "bg-blueberry-100 border-blueberry-400 text-blueberry-700"
+                      : "bg-softgray-50 border-softgray-200 hover:bg-sunshine-50 hover:border-sunshine-300"
                     }`}
                 >
                   <span className="text-xs font-bold uppercase">{date.dayName}</span>
@@ -197,9 +197,9 @@ export default function AppointmentPage() {
                     type="button"
                     onClick={() => setSelectedTime(time)}
                     className={`p-3 rounded-xl border-3 font-bold transition-all
-                      ${selectedTime === time 
-                        ? "bg-blueberry-500 border-blueberry-500 text-white shadow-chunky-sm" 
-                        : "bg-slate-50 border-slate-200 hover:bg-lime-50 hover:border-lime-300"
+                      ${selectedTime === time
+                        ? "bg-blueberry-500 border-blueberry-500 text-white shadow-chunky-sm"
+                        : "bg-softgray-50 border-softgray-200 hover:bg-lime-50 hover:border-lime-300"
                       }`}
                   >
                     {time}
@@ -234,7 +234,7 @@ export default function AppointmentPage() {
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                       placeholder="Enter your name"
-                      className="w-full pl-12 pr-4 py-4 rounded-2xl border-3 border-slate-200 focus:border-tangerine-400 focus:outline-none font-medium text-lg transition-colors"
+                      className="w-full pl-12 pr-4 py-4 rounded-2xl border-3 border-softgray-200 focus:border-tangerine-400 focus:outline-none font-medium text-lg transition-colors"
                     />
                   </div>
                 </div>
@@ -251,7 +251,7 @@ export default function AppointmentPage() {
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="Enter your email"
-                      className="w-full pl-12 pr-4 py-4 rounded-2xl border-3 border-slate-200 focus:border-tangerine-400 focus:outline-none font-medium text-lg transition-colors"
+                      className="w-full pl-12 pr-4 py-4 rounded-2xl border-3 border-softgray-200 focus:border-tangerine-400 focus:outline-none font-medium text-lg transition-colors"
                     />
                   </div>
                 </div>
@@ -267,7 +267,7 @@ export default function AppointmentPage() {
                       onChange={(e) => setNotes(e.target.value)}
                       placeholder="Tell us what science topics you're interested in..."
                       rows={4}
-                      className="w-full pl-12 pr-4 py-4 rounded-2xl border-3 border-slate-200 focus:border-tangerine-400 focus:outline-none font-medium text-lg transition-colors resize-none"
+                      className="w-full pl-12 pr-4 py-4 rounded-2xl border-3 border-softgray-200 focus:border-tangerine-400 focus:outline-none font-medium text-lg transition-colors resize-none"
                     />
                   </div>
                 </div>

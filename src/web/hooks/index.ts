@@ -4,7 +4,7 @@
  */
 
 // Communication hooks
-export { useLiveKitConnection, calculateReconnectDelay } from './useLiveKitConnection';
+export { useLiveKitConnection } from './useLiveKitConnection';
 export type {
   ConnectionStatus,
   ConnectionError,
@@ -15,7 +15,7 @@ export type {
 } from './useLiveKitConnection';
 
 export { useAudioManager } from './useAudioManager';
-export type { AudioConfig, AudioState } from './useAudioManager';
+export type { AudioState } from './useAudioManager';
 
 export { useSpeechRecognition } from './useSpeechRecognition';
 export type {
@@ -25,7 +25,7 @@ export type {
 } from './useSpeechRecognition';
 
 export { useMessageQueue } from './useMessageQueue';
-export type { MessageStatus, QueuedMessage, MessageQueueState, MessageQueueConfig } from './useMessageQueue';
+export type { MessageStatus, QueuedMessage, MessageQueueState } from './useMessageQueue';
 
 export { useGenieCommunication } from './useGenieCommunication';
 export type {

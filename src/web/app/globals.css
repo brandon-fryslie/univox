@@ -569,3 +569,43 @@ button:active, .nav-link:active, .btn-chunky:active {
   background: var(--blueberry-200);
   color: var(--blueberry-800);
 }
+
+/* ==========================================================================
+   Calm UI Elements (used in call page)
+   ========================================================================== */
+
+.btn-calm {
+  font-family: var(--font-nunito);
+  font-weight: 600;
+  border: none;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
+.btn-calm:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.input-calm {
+  font-family: var(--font-nunito);
+  border: 2px solid var(--softgray-200);
+  border-radius: 0.75rem;
+  background: white;
+  transition: all 0.2s ease;
+  outline: none;
+}
+
+.input-calm:focus {
+  border-color: var(--blueberry-400);
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.1);
+}
+
+.touch-target {
+  min-height: 44px;
+  min-width: 44px;
+}
