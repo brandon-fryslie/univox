@@ -16,7 +16,8 @@ import {
   Maximize,
   Minimize,
   Tv,
-  MessageSquare
+  MessageSquare,
+  X 
 } from "lucide-react";
 import {
   LiveKitRoom,
@@ -51,14 +52,10 @@ export interface ContextAwareUIProps {
 // ============================================================================
 
 // 1. DESKTOP DIMENSIONS (Pixels)
-// Logic: 490px * 0.94 (-6%) = ~461px
-// Logic: 280px * 1.10 (+10%) = ~308px
 const DESKTOP_INITIAL_WIDTH = 461; 
 const DESKTOP_INITIAL_HEIGHT = 308; 
 
 // 2. MOBILE DIMENSIONS (CSS Units)
-// Logic: 83vw * 0.94 = ~78vw
-// Logic: 74dvh * 1.10 = ~82dvh
 const MOBILE_WINDOW_WIDTH = '78vw'; 
 const MOBILE_WINDOW_HEIGHT = '82dvh'; 
 
@@ -76,6 +73,7 @@ const SIDEBAR_MOBILE_MIN_WIDTH = '180px';
 
 // 6. GENERAL CONSTANTS
 const GENIE_BUTTON_STORAGE_KEY = "genie-button-position";
+const GENIE_SESSION_KEY = "genie-session-active"; // Key for persistence
 const DEFAULT_OFFSET = { right: 24, bottom: 24 };
 const MIC_OPEN_DURATION = 10000;
 const INITIAL_MESSAGE = "Greetings! 🧞‍♂️ I am your Genie. Rub the lamp (or click the mic) to speak!";
@@ -85,8 +83,7 @@ const INTERRUPT_WORDS = ["stop", "wait", "hold on", "quiet", "shut up"];
 
 const LIVEKIT_CONFIG = {
   wsUrl: process.env.NEXT_PUBLIC_LIVEKIT_URL || "ws://localhost:7880",
-  // FIX: Changed default from 'http://localhost:8080' to '/api'
-  // This assumes you are serving tokens from your Next.js app at /api/token
+  // Uses the external Token Server (8080 or 8000) or internal API
   tokenUrl: process.env.NEXT_PUBLIC_LIVEKIT_TOKEN_URL || "http://192.168.1.245:8080",
 };
 
@@ -183,29 +180,15 @@ const AudioVisualizer = ({ active }: { active: boolean }) => {
 const generateUserIdentity = () => `user-${Math.floor(Math.random() * 10000)}`;
 
 const fetchLiveKitToken = async (roomName: string, username: string, codec: string = "opus"): Promise<string> => {
-  // Safe URL construction that handles leading/trailing slashes
-  // If tokenUrl is '/api', this results in '/api/token?room=...'
-  const baseUrl = LIVEKIT_CONFIG.tokenUrl.startsWith("http") 
-    ? LIVEKIT_CONFIG.tokenUrl 
-    : window.location.origin + (LIVEKIT_CONFIG.tokenUrl.startsWith("/") ? "" : "/") + LIVEKIT_CONFIG.tokenUrl;
-
-  const endpoint = new URL(`${baseUrl}/token`);
-  endpoint.searchParams.set("room", roomName);
-  endpoint.searchParams.set("username", username);
-  endpoint.searchParams.set("codec", codec);
-
-  try {
-    const response = await fetch(endpoint.toString());
-    if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`Server responded with ${response.status}: ${errorText}`);
-    }
-    const data = await response.json();
-    return data.token;
-  } catch (err: any) {
-    console.error("Token Fetch Error:", err);
-    throw new Error(`Could not fetch token from ${endpoint.toString()}: ${err.message}`);
+  const response = await fetch(
+    `${LIVEKIT_CONFIG.tokenUrl}/token?room=${roomName}&username=${username}&codec=${codec}`
+  );
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => "Unknown error");
+    throw new Error(`Failed to fetch token (${response.status}): ${errorText}`);
   }
+  const data = await response.json();
+  return data.token;
 };
 
 const Portal = ({ children }: { children: React.ReactNode }) => {
@@ -286,7 +269,8 @@ const LiveKitVoiceControls = ({
   const setGateState = useCallback(
     async (isOpen: boolean) => {
       if (!localParticipant) return;
-      if (localParticipant.isMicrophoneEnabled === isOpen && !isOpen) return;
+      // Only change if different to avoid redundant calls
+      if (localParticipant.isMicrophoneEnabled === isOpen) return;
       try {
         await localParticipant.setMicrophoneEnabled(isOpen);
       } catch (e) {
@@ -547,7 +531,8 @@ const RoomContent = ({
   constraintsRef,
   handleDragEnd,
   isCameraOn,
-  isMicOn, // NEW: Passed to control mic permission
+  isMicOn,
+  onDisconnect,
 }: {
   isOpen: boolean;
   isFullScreen: boolean;
@@ -561,7 +546,25 @@ const RoomContent = ({
   handleDragEnd: (event: any, info: any) => void;
   isCameraOn: boolean;
   isMicOn: boolean;
+  onDisconnect: () => void;
 }) => {
+  
+  // NEW: Force mute tracks when Minimized (isOpen = false)
+  const { localParticipant } = useLocalParticipant();
+  
+  useEffect(() => {
+    if (!localParticipant) return;
+    
+    // MIC LOGIC: Only enable if user wants it ON AND window is OPEN
+    const shouldMicBeEnabled = isMicOn && isOpen;
+    localParticipant.setMicrophoneEnabled(shouldMicBeEnabled).catch(e => console.error("Failed to sync mic:", e));
+    
+    // CAMERA LOGIC: Only enable if user wants it ON AND window is OPEN
+    const shouldCameraBeEnabled = isCameraOn && isOpen;
+    localParticipant.setCameraEnabled(shouldCameraBeEnabled).catch(e => console.error("Failed to sync camera:", e));
+    
+  }, [localParticipant, isMicOn, isCameraOn, isOpen]);
+
   return (
     <>
       <RoomAudioRenderer />
@@ -569,7 +572,7 @@ const RoomContent = ({
       <LiveKitVoiceControls 
         onStatusChange={setVoiceStatus} 
         onAgentSpeakingChange={setIsAgentSpeaking} 
-        shouldListen={isMicOn} 
+        shouldListen={isMicOn && isOpen} 
       />
       
       <motion.div
@@ -598,7 +601,12 @@ const RoomContent = ({
         {!isFullScreen && (
           <>
             <AnimatePresence>
-              {isOpen && renderUIContent()}
+              {isOpen && (
+                 <div className="relative group">
+                    {/* Add explicit disconnect button when minimized? Optional, but safer */}
+                    {renderUIContent()}
+                 </div>
+              )}
             </AnimatePresence>
             {renderControlDeck()}
           </>
@@ -721,8 +729,17 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   // FIX: Track connection errors to alert user instead of failing silently
   const [connectionError, setConnectionError] = useState<string | null>(null);
 
-  const initializeConnection = useCallback(async () => {
-    if (hasConnected || token) return;
+  // NEW: PERSISTENCE LOGIC
+  // 1. On Mount: Check session storage. If valid session exists, auto-connect.
+  useEffect(() => {
+    const wasActive = sessionStorage.getItem(GENIE_SESSION_KEY);
+    if (wasActive === "true" && !hasConnected && !token) {
+        initializeConnection(true); // Auto-connect mode
+    }
+  }, []);
+
+  const initializeConnection = useCallback(async (isAutoReconnect = false) => {
+    if (hasConnected || (token && !isAutoReconnect)) return;
     setIsConnecting(true);
     setConnectionError(null);
     try {
@@ -730,18 +747,40 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
       const roomName = "univox-room";
       const newToken = await fetchLiveKitToken(roomName, username);
       if (!newToken) throw new Error("Received empty token");
+      
       setToken(newToken);
       if (!roomRef.current) roomRef.current = new Room();
       setHasConnected(true);
+      
+      // Save session state
+      sessionStorage.setItem(GENIE_SESSION_KEY, "true");
+      
+      // If manually connecting, open the window. If reconnecting, stay closed (button state) or open depending on pref? 
+      // For now, let's open it to show it worked.
+      setIsOpen(true);
+      
     } catch (error: any) { 
       console.error("Connection failed:", error); 
       setConnectionError(error.message);
-      // Optional: Add a visual alert for the user
-      alert(`Connection Failed: ${error.message}\n\nPlease ensure your Token Server is running (usually at /api/token or port 8080).`);
+      // Only alert on manual clicks, silent fail on auto-reconnect
+      if (!isAutoReconnect) {
+        alert(`Connection Failed: ${error.message}\n\nPlease check your server at ${LIVEKIT_CONFIG.tokenUrl}.`);
+      }
     } finally { 
       setIsConnecting(false); 
     }
   }, [hasConnected, token]);
+
+  const handleDisconnect = () => {
+    setHasConnected(false);
+    setToken(null);
+    setIsOpen(false);
+    sessionStorage.removeItem(GENIE_SESSION_KEY);
+    if (roomRef.current) {
+        roomRef.current.disconnect();
+        roomRef.current = null;
+    }
+  };
 
   useEffect(() => {
     if (token && hasConnected && roomRef.current) {
@@ -785,10 +824,10 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   const handleKeyPress = (e: React.KeyboardEvent) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(); } };
 
   const handleMicClick = useCallback(async () => {
-    await commActions.toggleMicrophone();
+    // Only toggle the UI state here. The actual track logic is in RoomContent useEffect.
     setIsMicOn(prev => !prev);
     setInteractionMode(prev => prev === "audio" ? "text" : "audio");
-  }, [commActions]);
+  }, []);
 
   const handleCameraClick = () => {
     const newCam = !isCameraOn;
@@ -884,6 +923,10 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
                      {isMobile && !isFullScreen && (
                         <button onClick={() => setIsOpen(false)} className="p-2 bg-softgray-100 rounded-full"><Minimize2 className="w-4 h-4 text-softgray-600" /></button>
                      )}
+                     {/* ADDED: Explicit disconnect button in window header */}
+                     <button onClick={handleDisconnect} className="p-2 hover:bg-red-100 rounded-full transition-colors group-hover/close:text-red-500">
+                        <X className="w-4 h-4 text-softgray-400 group-hover/close:text-red-500" />
+                     </button>
                  </div>
              </div>
              {/* CRITICAL FIX: Added min-h-[200px] to prevent collapse */}
@@ -942,7 +985,10 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
         className={`flex-shrink-0 rounded-full bg-gradient-to-br from-blueberry-600 to-blueberry-500 shadow-pop border-4 border-white flex items-center justify-center hover:shadow-lg pointer-events-auto ${!isFullScreen ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'}`}
         style={{ width: isMobile ? GENIE_BUTTON_SIZE_MOBILE : GENIE_BUTTON_SIZE_DESKTOP, height: isMobile ? GENIE_BUTTON_SIZE_MOBILE : GENIE_BUTTON_SIZE_DESKTOP }}
         onPointerDown={(e) => !isFullScreen && dragControls.start(e)}
-        onClick={() => { initializeConnection(); setIsOpen(!isOpen); }}
+        onClick={() => { 
+           if (!hasConnected) initializeConnection(); 
+           setIsOpen(!isOpen); 
+        }}
         animate={shouldWiggle ? { rotate: [0, -15, 15, 0] } : { y: [0, -6, 0] }}
         transition={shouldWiggle ? { duration: 0.5 } : { duration: 2, repeat: Infinity }}
       >
@@ -1025,6 +1071,7 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
               handleDragEnd={handleDragEnd}
               isCameraOn={isCameraOn}
               isMicOn={isMicOn}
+              onDisconnect={handleDisconnect}
             />
           </LiveKitRoom>
         )}
