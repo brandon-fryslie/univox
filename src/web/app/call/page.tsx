@@ -4,7 +4,6 @@ import { useState, useCallback, useEffect, useRef } from "react";
 import { LiveKitRoom, VideoConference, RoomAudioRenderer } from "@livekit/components-react";
 import "@livekit/components-styles";
 import { Phone, PhoneOff, Mic, MicOff } from "lucide-react";
-import LabPartner from "@/components/LabPartner";
 
 // Wake words that trigger the microphone
 const WAKE_WORDS = ["hey univox", "univox", "hey jarvis", "jarvis", "hello", "hi"];
@@ -227,11 +226,6 @@ export default function CallPage() {
               >
                 <VideoConference />
                 <RoomAudioRenderer />
-                
-                {/* LabPartner Voice Assistant with Barge-In - Inside LiveKitRoom for context access */}
-                <div className="absolute bottom-4 right-4 z-50">
-                  <LabPartner />
-                </div>
               </LiveKitRoom>
             </div>
 

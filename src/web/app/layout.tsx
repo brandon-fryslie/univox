@@ -1,7 +1,8 @@
 import type { Metadata, Viewport } from "next";
 import { Nunito, Fredoka, Inter } from "next/font/google";
 import "./globals.css";
-import { Navigation } from "@/components/Navigation";
+import Link from "next/link";
+import { FlaskConical } from "lucide-react";
 import { ContextAwareUI } from "@/components/ContextAwareUI";
 
 const nunito = Nunito({
@@ -73,7 +74,20 @@ export default function RootLayout({
         </div>
 
         <div className="app-container">
-          <Navigation />
+          {/* Minimal Header with Logo */}
+          <header className="top-nav">
+            <Link 
+              href="/" 
+              className="nav-logo"
+              aria-label="Science Explorer Home"
+            >
+              <div className="nav-logo-icon">
+                <FlaskConical className="w-6 h-6 text-blueberry-600" />
+              </div>
+              <span className="hidden sm:inline">Science Explorer</span>
+              <span className="sm:hidden">Explorer</span>
+            </Link>
+          </header>
           <main className="main-content">
             {children}
           </main>
