@@ -87,7 +87,7 @@ const LIVEKIT_CONFIG = {
   wsUrl: process.env.NEXT_PUBLIC_LIVEKIT_URL || "ws://localhost:7880",
   // FIX: Changed default from 'http://localhost:8080' to '/api'
   // This assumes you are serving tokens from your Next.js app at /api/token
-  tokenUrl: process.env.NEXT_PUBLIC_LIVEKIT_TOKEN_URL || "http://localhost:8080",
+  tokenUrl: process.env.NEXT_PUBLIC_LIVEKIT_TOKEN_URL || "http://192.168.1.245:8080",
 };
 
 // ============================================================================
