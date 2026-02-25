@@ -78,13 +78,15 @@ const DEFAULT_OFFSET = { right: 24, bottom: 24 };
 const MIC_OPEN_DURATION = 10000;
 const INITIAL_MESSAGE = "Greetings! 🧞‍♂️ I am your Genie. Rub the lamp (or click the mic) to speak!";
 
+// 7. VOICE RECOGNITION CONFIGURATION
+// Controlled via .env vars: NEXT_PUBLIC_ENABLE_WAKE_WORDS / NEXT_PUBLIC_ENABLE_BARGE_IN
 const WAKE_WORDS = ["start", "hi genie", "genie", "hey genie", "hello genie", "abracadabra"];
 const INTERRUPT_WORDS = ["stop", "wait", "hold on", "quiet", "shut up"];
 
 const LIVEKIT_CONFIG = {
   wsUrl: process.env.NEXT_PUBLIC_LIVEKIT_URL || "ws://localhost:7880",
-  // Uses the external Token Server (8080 or 8000) or internal API
-  tokenUrl: process.env.NEXT_PUBLIC_LIVEKIT_TOKEN_URL || "http://192.168.1.245:8080",
+  // Uses the Env Variable set in docker-compose (e.g., http://192.168.1.245:8080)
+  tokenUrl: process.env.NEXT_PUBLIC_LIVEKIT_TOKEN_URL || "http://localhost:8080",
 };
 
 // ============================================================================
@@ -220,6 +222,10 @@ const LiveKitVoiceControls = ({
   const recognitionRef = useRef<any>(null);
   const micTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Configuration from Environment Variables
+  const ENABLE_WAKE_WORDS = process.env.NEXT_PUBLIC_ENABLE_WAKE_WORDS === 'true';
+  const ENABLE_BARGE_IN = process.env.NEXT_PUBLIC_ENABLE_BARGE_IN === 'true';
+
   useEffect(() => {
     const isChromium = typeof window !== "undefined" && !!(window as any).chrome;
     setIsChrome(isChromium);
@@ -269,7 +275,6 @@ const LiveKitVoiceControls = ({
   const setGateState = useCallback(
     async (isOpen: boolean) => {
       if (!localParticipant) return;
-      // Only change if different to avoid redundant calls
       if (localParticipant.isMicrophoneEnabled === isOpen) return;
       try {
         await localParticipant.setMicrophoneEnabled(isOpen);
@@ -320,15 +325,19 @@ const LiveKitVoiceControls = ({
       const results = event.results;
       const transcript = results[results.length - 1][0].transcript.toLowerCase().trim();
 
-      const interruptWord = INTERRUPT_WORDS.find((w) => transcript.includes(w));
-      if (interruptWord) {
-        triggerBargeIn();
-        return;
+      // BARGE-IN LOGIC
+      if (ENABLE_BARGE_IN) {
+        const interruptWord = INTERRUPT_WORDS.find((w) => transcript.includes(w));
+        if (interruptWord) {
+          triggerBargeIn();
+          return;
+        }
       }
 
       if (localParticipant?.isMicrophoneEnabled) {
         resetAutoCloseTimer();
-      } else {
+      } else if (ENABLE_WAKE_WORDS) {
+        // WAKE WORD LOGIC (Only if enabled)
         const wakeWord = WAKE_WORDS.find((w) => transcript.includes(w));
         if (wakeWord) {
           setStatusMessage(`Detected "${wakeWord}"`);
@@ -355,7 +364,7 @@ const LiveKitVoiceControls = ({
       recognition.abort();
       if (micTimeoutRef.current) clearTimeout(micTimeoutRef.current);
     };
-  }, [shouldListen, isChrome, isSystemArmed, setGateState, localParticipant, resetAutoCloseTimer, triggerBargeIn]);
+  }, [shouldListen, isChrome, isSystemArmed, setGateState, localParticipant, resetAutoCloseTimer, triggerBargeIn, ENABLE_BARGE_IN, ENABLE_WAKE_WORDS]);
 
   return (
     <div className="hidden">
