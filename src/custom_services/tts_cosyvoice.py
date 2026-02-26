@@ -44,6 +44,7 @@ import websockets
 from dotenv import load_dotenv
 from loguru import logger
 from scipy import signal
+from websockets.client import WebSocketClientProtocol
 
 # =============================================================================
 # Pipecat Framework Imports
@@ -442,6 +443,12 @@ class CosyVoiceTTSService(TTSService):
         # Local audio player for debugging
         self._player = DirectAudioPlayer()
         
+        # FIX: Track the current WebSocket connection for immediate closure on cancel
+        self._current_ws: Optional[WebSocketClientProtocol] = None
+        
+        # FIX: Placeholder for potential soxr resampler (if used in future)
+        self._resampler = None
+        
         # Initialize codec decoder with fallback
         self.codec_name = TTS_DEFAULT_CODEC
         try:
@@ -510,6 +517,53 @@ class CosyVoiceTTSService(TTSService):
         return self._session
     
     # -------------------------------------------------------------------------
+    # FIX: New cleanup method for proper resource deallocation
+    # -------------------------------------------------------------------------
+    async def cleanup(self):
+        """
+        Clean up all resources: HTTP session, WebSocket, resampler, and parent resources.
+        This is called automatically when the pipeline shuts down.
+        """
+        logger.debug("🧹 [CosyVoice TTS] Starting cleanup")
+        
+        # 1. Close any open WebSocket
+        if self._current_ws is not None:
+            try:
+                await self._current_ws.close()
+                logger.debug("🔌 [CosyVoice TTS] WebSocket closed during cleanup")
+            except Exception as e:
+                logger.warning(f"⚠️ [CosyVoice TTS] Error closing WebSocket: {e}")
+            finally:
+                self._current_ws = None
+        
+        # 2. Close HTTP session
+        if self._session and not self._session.closed:
+            await self._session.close()
+            self._session = None
+            logger.debug("🔌 [CosyVoice TTS] HTTP session closed")
+        
+        # 3. Destroy soxr resampler if it exists (e.g., from previous code or future use)
+        if self._resampler is not None:
+            try:
+                # Soxr Python bindings often provide .close() or .clear()
+                if hasattr(self._resampler, 'close'):
+                    self._resampler.close()
+                elif hasattr(self._resampler, 'clear'):
+                    self._resampler.clear()
+                logger.debug("🧹 [CosyVoice TTS] Soxr resampler destroyed")
+            except Exception as e:
+                logger.warning(f"⚠️ [CosyVoice TTS] Error cleaning resampler: {e}")
+            finally:
+                self._resampler = None
+        
+        # 4. Shutdown local audio player
+        await self._player.shutdown()
+        
+        # 5. Call parent cleanup (ensures TTSService internal tasks are cancelled)
+        await super().cleanup()
+        logger.debug("✅ [CosyVoice TTS] Cleanup complete")
+    
+    # -------------------------------------------------------------------------
     # TTSService Lifecycle Methods
     # -------------------------------------------------------------------------
     async def start(self, frame: StartFrame):
@@ -562,6 +616,16 @@ class CosyVoiceTTSService(TTSService):
             frame: The frame that triggered cancellation (CancelFrame or InterruptionFrame)
         """
         logger.info("🚫 [CosyVoice TTS] Cancelling speech synthesis")
+        
+        # FIX: Close any open WebSocket right away
+        if self._current_ws is not None:
+            try:
+                await self._current_ws.close()
+                logger.debug("🔌 [CosyVoice TTS] WebSocket closed on cancel")
+            except Exception as e:
+                logger.warning(f"⚠️ [CosyVoice TTS] Error closing WebSocket during cancel: {e}")
+            finally:
+                self._current_ws = None
         
         # Close existing session
         if self._session and not self._session.closed:
@@ -727,6 +791,11 @@ class CosyVoiceTTSService(TTSService):
                 
                 # Stream response in chunks
                 async for chunk in response.content.iter_chunked(WS_CHUNK_SIZE):
+                    # FIX: Check for cancellation
+                    if asyncio.current_task().cancelled():
+                        logger.debug("🚫 [CosyVoice TTS] Cancellation detected, breaking HTTP stream")
+                        break
+                    
                     if len(chunk) > 100:  # Skip very small chunks
                         audio_buffer.extend(chunk)
                         
@@ -738,6 +807,9 @@ class CosyVoiceTTSService(TTSService):
                 if TTS_CLIENT_DEBUG_WRITE_AUDIO and audio_buffer:
                     self._save_debug_wav(bytes(audio_buffer))
                     
+        except asyncio.CancelledError:
+            logger.debug("🚫 [CosyVoice TTS] HTTP streaming cancelled")
+            raise
         except Exception as e:
             logger.error(f"❌ [CosyVoice TTS] HTTP streaming error: {e}")
     
@@ -789,8 +861,9 @@ class CosyVoiceTTSService(TTSService):
         logger.debug(f"🔌 [CosyVoice TTS] Connecting to WebSocket: {ws_url}")
         
         try:
-            # Connect to WebSocket with timeout
+            # FIX: Store the websocket as an instance variable for cancellation
             async with websockets.connect(ws_url, open_timeout=5) as ws:
+                self._current_ws = ws
                 logger.debug("✅ [CosyVoice TTS] WebSocket connected")
                 
                 # Send synthesis request with text and codec
@@ -800,8 +873,14 @@ class CosyVoiceTTSService(TTSService):
                 
                 # Process incoming messages
                 while True:
+                    # FIX: Check for cancellation before each recv
+                    if asyncio.current_task().cancelled():
+                        logger.debug("🚫 [CosyVoice TTS] Cancellation detected, breaking WebSocket loop")
+                        break
+                    
                     try:
-                        msg = await ws.recv()
+                        # Use a timeout so we can periodically check cancellation
+                        msg = await asyncio.wait_for(ws.recv(), timeout=0.5)
                         
                         # Handle JSON control messages (completion signal)
                         if isinstance(msg, str):
@@ -848,10 +927,16 @@ class CosyVoiceTTSService(TTSService):
                             async for frame in self._yield_webrtc_frames(audio_chunk):
                                 yield frame
                                 
+                    except asyncio.TimeoutError:
+                        # Timeout is expected – just loop again to check cancellation
+                        continue
                     except websockets.exceptions.ConnectionClosed:
                         logger.warning("⚠️ [CosyVoice TTS] WebSocket closed unexpectedly")
                         break
                         
+        except asyncio.CancelledError:
+            logger.debug("🚫 [CosyVoice TTS] WebSocket streaming cancelled")
+            raise
         except Exception as e:
             logger.error(f"❌ [CosyVoice TTS] WebSocket error: {e}")
             
@@ -860,6 +945,9 @@ class CosyVoiceTTSService(TTSService):
             async for frame in self._stream_http(text):
                 yield frame
             return
+        finally:
+            # FIX: Always clear the stored websocket reference
+            self._current_ws = None
         
         # Flush any remaining buffered audio
         if jitter_buffer:
@@ -950,6 +1038,11 @@ class CosyVoiceTTSService(TTSService):
         # Yield 20ms frames for WebRTC compatibility
         frame_count = 0
         for i in range(0, len(resampled), WEBRTC_SAMPLES_PER_FRAME):
+            # FIX: Check for cancellation before yielding
+            if asyncio.current_task().cancelled():
+                logger.debug("🚫 [CosyVoice TTS] Cancellation during frame generation")
+                break
+            
             frame_data = resampled[i:i + WEBRTC_SAMPLES_PER_FRAME]
             
             # Pad final chunk with zeros if needed
@@ -967,7 +1060,11 @@ class CosyVoiceTTSService(TTSService):
             
             # Pacing delay to prevent network congestion
             # Slightly faster than real-time (18ms vs 20ms) to stay ahead
-            await asyncio.sleep(TTS_PACING_DELAY)
+            try:
+                await asyncio.sleep(TTS_PACING_DELAY)
+            except asyncio.CancelledError:
+                logger.debug("🚫 [CosyVoice TTS] Pacing sleep cancelled")
+                break
         
         logger.debug(f"📤 [CosyVoice TTS] Dispatched {frame_count} WebRTC frames")
         
