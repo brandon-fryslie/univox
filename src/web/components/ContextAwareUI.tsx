@@ -17,7 +17,7 @@ import {
   Minimize,
   Tv,
   MessageSquare,
-  X 
+  X
 } from "lucide-react";
 import {
   LiveKitRoom,
@@ -53,12 +53,12 @@ export interface ContextAwareUIProps {
 // ============================================================================
 
 // 1. DESKTOP DIMENSIONS (Pixels)
-const DESKTOP_INITIAL_WIDTH = 461; 
-const DESKTOP_INITIAL_HEIGHT = 308; 
+const DESKTOP_INITIAL_WIDTH = 461;
+const DESKTOP_INITIAL_HEIGHT = 308;
 
 // 2. MOBILE DIMENSIONS (CSS Units)
-const MOBILE_WINDOW_WIDTH = '78vw'; 
-const MOBILE_WINDOW_HEIGHT = '82dvh'; 
+const MOBILE_WINDOW_WIDTH = '78vw';
+const MOBILE_WINDOW_HEIGHT = '82dvh';
 
 // 3. MOBILE LAYOUT RATIOS
 const MOBILE_VIDEO_HEIGHT_PERCENT = '40%'; // Video takes top 40%
@@ -99,10 +99,10 @@ const GenieAvatar = ({ isListening, isSpeaking, isThinking }: { isListening?: bo
   <svg viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" className="w-full h-full drop-shadow-xl">
     {/* Glow Circle - Changes to Purple when thinking */}
     <circle cx="50" cy="50" r="45" fill="url(#genieGlow)" opacity={isSpeaking ? 0.9 : (isThinking ? 0.7 : 0.4)}>
-       {isSpeaking && <animate attributeName="opacity" values="0.4; 0.9; 0.6; 0.9; 0.4" dur="2s" repeatCount="indefinite" />}
-       {isThinking && <animate attributeName="opacity" values="0.4; 0.7; 0.4" dur="1.5s" repeatCount="indefinite" />}
+      {isSpeaking && <animate attributeName="opacity" values="0.4; 0.9; 0.6; 0.9; 0.4" dur="2s" repeatCount="indefinite" />}
+      {isThinking && <animate attributeName="opacity" values="0.4; 0.7; 0.4" dur="1.5s" repeatCount="indefinite" />}
     </circle>
-    
+
     <defs>
       <radialGradient id="genieGlow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(50 50) rotate(90) scale(45)">
         <stop stopColor={isThinking ? "#A855F7" : "#4F46E5"} /> {/* Purple if thinking, Blue otherwise */}
@@ -115,15 +115,15 @@ const GenieAvatar = ({ isListening, isSpeaking, isThinking }: { isListening?: bo
       {isSpeaking && (
         <animateTransform attributeName="transform" type="rotate" values="0 50 90; 3 50 90; 0 50 90; -3 50 90; 0 50 90" dur="4s" repeatCount="indefinite" />
       )}
-      
+
       {/* Body */}
       <path d="M20 90 C 20 80, 80 80, 80 90" fill="#4338CA" />
       <path d="M50 85 C 75 85, 85 60, 85 45 C 85 25, 70 10, 50 10 C 30 10, 15 25, 15 45 C 15 60, 25 85, 50 85 Z" fill="#4F46E5" stroke="#312E81" strokeWidth="2" />
-      
+
       {/* Hair/Top Knot */}
       <g>
         <path d="M50 10 C 50 0, 60 0, 60 5" stroke="#312E81" strokeWidth="3" strokeLinecap="round">
-           {isSpeaking && <animate attributeName="d" values="M50 10 C 50 0, 60 0, 60 5; M50 10 C 50 -5, 65 -2, 60 8; M50 10 C 50 0, 60 0, 60 5" dur="1.2s" repeatCount="indefinite" />}
+          {isSpeaking && <animate attributeName="d" values="M50 10 C 50 0, 60 0, 60 5; M50 10 C 50 -5, 65 -2, 60 8; M50 10 C 50 0, 60 0, 60 5" dur="1.2s" repeatCount="indefinite" />}
         </path>
         <circle cx="60" cy="5" r="3" fill="#FCD34D" />
       </g>
@@ -133,30 +133,30 @@ const GenieAvatar = ({ isListening, isSpeaking, isThinking }: { isListening?: bo
         <ellipse cx="38" cy="40" rx="6" ry="8" fill="white" />
         <ellipse cx="62" cy="40" rx="6" ry="8" fill="white" />
         <g>
-           {/* Pupils look up when thinking */}
-           <circle cx={isThinking ? 38 : 38} cy={isThinking ? 36 : 40} r="2.5" fill="#1E1B4B" />
-           <circle cx={isThinking ? 62 : 62} cy={isThinking ? 36 : 40} r="2.5" fill="#1E1B4B" />
-           {isListening && !isSpeaking && !isThinking && (<animateTransform attributeName="transform" type="translate" values="0 0; 2 0; -2 0; 0 0" dur="5s" repeatCount="indefinite" />)}
+          {/* Pupils look up when thinking */}
+          <circle cx={isThinking ? 38 : 38} cy={isThinking ? 36 : 40} r="2.5" fill="#1E1B4B" />
+          <circle cx={isThinking ? 62 : 62} cy={isThinking ? 36 : 40} r="2.5" fill="#1E1B4B" />
+          {isListening && !isSpeaking && !isThinking && (<animateTransform attributeName="transform" type="translate" values="0 0; 2 0; -2 0; 0 0" dur="5s" repeatCount="indefinite" />)}
         </g>
       </g>
-      
+
       {/* Thinking Bubbles Animation */}
       {isThinking && (
         <g opacity="0.9">
-           <circle cx="30" cy="20" r="2" fill="#FCD34D"><animate attributeName="cy" values="20; 15; 20" dur="1s" repeatCount="indefinite" begin="0s" /></circle>
-           <circle cx="50" cy="15" r="3" fill="#FCD34D"><animate attributeName="cy" values="15; 10; 15" dur="1s" repeatCount="indefinite" begin="0.2s" /></circle>
-           <circle cx="70" cy="20" r="2" fill="#FCD34D"><animate attributeName="cy" values="20; 15; 20" dur="1s" repeatCount="indefinite" begin="0.4s" /></circle>
+          <circle cx="30" cy="20" r="2" fill="#FCD34D"><animate attributeName="cy" values="20; 15; 20" dur="1s" repeatCount="indefinite" begin="0s" /></circle>
+          <circle cx="50" cy="15" r="3" fill="#FCD34D"><animate attributeName="cy" values="15; 10; 15" dur="1s" repeatCount="indefinite" begin="0.2s" /></circle>
+          <circle cx="70" cy="20" r="2" fill="#FCD34D"><animate attributeName="cy" values="20; 15; 20" dur="1s" repeatCount="indefinite" begin="0.4s" /></circle>
         </g>
       )}
 
       {/* Mouth */}
       {isSpeaking ? (
         <path d="M46 70 Q50 75 54 70" stroke="#F87171" strokeWidth="2" strokeLinecap="round" opacity="0.8">
-             <animate attributeName="d" values="M46 70 Q50 75 54 70; M46 75 Q50 80 54 75; M46 70 Q50 75 54 70" dur="0.8s" repeatCount="indefinite" />
+          <animate attributeName="d" values="M46 70 Q50 75 54 70; M46 75 Q50 80 54 75; M46 70 Q50 75 54 70" dur="0.8s" repeatCount="indefinite" />
         </path>
       ) : (
         <path d={isThinking ? "M45 65 Q50 65 55 65" : "M40 60 Q50 68 60 60"} stroke="#1E1B4B" strokeWidth={isThinking ? 2 : 3} strokeLinecap="round" fill="none">
-           {isListening && !isThinking && <animate attributeName="d" values="M40 60 Q50 68 60 60; M40 60 Q50 72 60 60; M40 60 Q50 68 60 60" dur="2s" repeatCount="indefinite" />}
+          {isListening && !isThinking && <animate attributeName="d" values="M40 60 Q50 68 60 60; M40 60 Q50 72 60 60; M40 60 Q50 68 60 60" dur="2s" repeatCount="indefinite" />}
         </path>
       )}
     </g>
@@ -169,10 +169,10 @@ const GenieLamp = ({ isListening }: { isListening?: boolean }) => (
     <path d="M25 35 C 20 20, 30 10, 35 15" stroke="#FCD34D" strokeWidth="4" strokeLinecap="round" />
     <ellipse cx="50" cy="35" rx="20" ry="5" fill="#F59E0B" />
     {isListening && (
-       <g>
-          <circle cx="90" cy="55" r="2" fill="#60A5FA" opacity="0.8"><animate attributeName="cy" values="55; 40; 30" dur="2s" repeatCount="indefinite" /><animate attributeName="opacity" values="0.8; 0" dur="2s" repeatCount="indefinite" /></circle>
-          <circle cx="85" cy="50" r="1.5" fill="#60A5FA" opacity="0.6"><animate attributeName="cy" values="50; 35; 25" dur="2.5s" repeatCount="indefinite" begin="0.5s" /><animate attributeName="opacity" values="0.6; 0" dur="2.5s" repeatCount="indefinite" begin="0.5s" /></circle>
-       </g>
+      <g>
+        <circle cx="90" cy="55" r="2" fill="#60A5FA" opacity="0.8"><animate attributeName="cy" values="55; 40; 30" dur="2s" repeatCount="indefinite" /><animate attributeName="opacity" values="0.8; 0" dur="2s" repeatCount="indefinite" /></circle>
+        <circle cx="85" cy="50" r="1.5" fill="#60A5FA" opacity="0.6"><animate attributeName="cy" values="50; 35; 25" dur="2.5s" repeatCount="indefinite" begin="0.5s" /><animate attributeName="opacity" values="0.6; 0" dur="2.5s" repeatCount="indefinite" begin="0.5s" /></circle>
+      </g>
     )}
   </svg>
 );
@@ -232,7 +232,7 @@ const LiveKitVoiceControls = ({
   onStatusChange?: (status: string) => void;
   onSpeakingChange?: (isSpeaking: boolean) => void;
   onAgentSpeakingChange?: (isSpeaking: boolean) => void;
-  shouldListen: boolean; 
+  shouldListen: boolean;
 }) => {
   const { isMicrophoneEnabled, localParticipant } = useLocalParticipant();
   const room = useRoomContext();
@@ -372,17 +372,25 @@ const LiveKitVoiceControls = ({
       if (shouldListen && isChrome && isSystemArmed) {
         try {
           recognition.start();
-        } catch (e) {}
+        } catch (e) { }
       }
     };
 
     recognitionRef.current = recognition;
     try {
       recognition.start();
-    } catch (e) {}
+    } catch (e) { }
 
     return () => {
+      recognition.onstart = null;
+      recognition.onend = null;
+      recognition.onresult = null;
+      recognition.onerror = null;
       recognition.abort();
+      try {
+        recognition.stop();
+      } catch (e) { }
+      recognitionRef.current = null;
       if (micTimeoutRef.current) clearTimeout(micTimeoutRef.current);
     };
   }, [shouldListen, isChrome, isSystemArmed, setGateState, localParticipant, resetAutoCloseTimer, triggerBargeIn, ENABLE_BARGE_IN, ENABLE_WAKE_WORDS]);
@@ -413,11 +421,10 @@ const MessageList = ({
         className={`flex ${msg.sender === "user" ? "justify-end" : "justify-start"}`}
       >
         <div
-          className={`max-w-[85%] px-4 py-2.5 text-[14px] leading-relaxed font-inter ${
-            msg.sender === "user"
-              ? "bg-blueberry-500 text-white rounded-[18px] rounded-br-[4px]"
-              : "bg-white text-softgray-800 border border-softgray-200 rounded-[18px] rounded-bl-[4px] shadow-sm"
-          }`}
+          className={`max-w-[85%] px-4 py-2.5 text-[14px] leading-relaxed font-inter ${msg.sender === "user"
+            ? "bg-blueberry-500 text-white rounded-[18px] rounded-br-[4px]"
+            : "bg-white text-softgray-800 border border-softgray-200 rounded-[18px] rounded-bl-[4px] shadow-sm"
+            }`}
         >
           {msg.text}
         </div>
@@ -461,15 +468,13 @@ const ConferenceGrid = ({
         animate="visible"
         transition={{ delay: index * 0.1 }}
         // FIX: Ensure full width/height to fill container, preventing collapse
-        className={`relative w-full h-full rounded-[24px] overflow-hidden border-2 transition-all duration-300 ${
-          isSpeaking
-            ? 'border-lime-400 shadow-[0_0_20px_rgba(132,204,22,0.5)]'
-            : 'border-softgray-700'
-        } ${
-          isAgent
+        className={`relative w-full h-full rounded-[24px] overflow-hidden border-2 transition-all duration-300 ${isSpeaking
+          ? 'border-lime-400 shadow-[0_0_20px_rgba(132,204,22,0.5)]'
+          : 'border-softgray-700'
+          } ${isAgent
             ? 'bg-gradient-to-br from-blueberry-600 to-blueberry-800'
             : 'bg-softgray-800'
-        }`}
+          }`}
       >
         {isLocal ? (
           <div className="absolute inset-0 flex flex-col items-center justify-center">
@@ -497,10 +502,10 @@ const ConferenceGrid = ({
           <div className="absolute inset-0 flex flex-col items-center justify-center p-4">
             <div className="w-28 h-28 relative">
               {/* Pass isThinking to Avatar */}
-              <GenieAvatar 
-                 isSpeaking={isAgentSpeaking} 
-                 isListening={isMicOn} 
-                 isThinking={isThinking} 
+              <GenieAvatar
+                isSpeaking={isAgentSpeaking}
+                isListening={isMicOn}
+                isThinking={isThinking}
               />
             </div>
             <div className="mt-2 flex items-center gap-2 bg-black/20 backdrop-blur-md px-3 py-1 rounded-full">
@@ -542,15 +547,15 @@ const ConferenceGrid = ({
           <p className="text-softgray-500 animate-pulse">Waiting for Agent to join...</p>
         </div>
       ) : (
-        <div 
+        <div
           style={shouldUseVerticalStack ? undefined : gridStyles}
           className={shouldUseVerticalStack ? "flex flex-col h-full gap-2" : ""}
         >
           {participantTiles.map((tile, index) => (
-             // CRITICAL FIX: w-full h-full ensures tile fills the flex/grid item container
-             <div key={tile.id} className={shouldUseVerticalStack ? "flex-1 w-full relative min-h-0" : "w-full h-full"}>
-                {renderParticipantTile(tile, index)}
-             </div>
+            // CRITICAL FIX: w-full h-full ensures tile fills the flex/grid item container
+            <div key={tile.id} className={shouldUseVerticalStack ? "flex-1 w-full relative min-h-0" : "w-full h-full"}>
+              {renderParticipantTile(tile, index)}
+            </div>
           ))}
         </div>
       )}
@@ -594,7 +599,7 @@ const RoomContent = ({
   isThinking: boolean;               // <--- Type
   setIsThinking: (v: boolean) => void; // <--- Type
 }) => {
-  
+
   // NEW: Force mute tracks when Minimized (isOpen = false)
   const { localParticipant } = useLocalParticipant();
   const room = useRoomContext(); // <--- Get Room Context
@@ -607,19 +612,19 @@ const RoomContent = ({
       try {
         const decoder = new TextDecoder();
         const text = decoder.decode(payload);
-        
+
         // Listen for the specific event string from Python
         if (text === "bot_started_speaking") {
           setIsThinking(false); // Stop thinking when bot starts speaking
         }
-        
+
         // Also check JSON format just in case
         try {
           const json = JSON.parse(text);
           if (json.type === "bot_started_speaking" || json.message === "bot_started_speaking") {
-             setIsThinking(false);
+            setIsThinking(false);
           }
-        } catch (e) {}
+        } catch (e) { }
       } catch (e) {
         console.error("Failed to decode data message:", e);
       }
@@ -633,35 +638,48 @@ const RoomContent = ({
 
   useEffect(() => {
     if (!localParticipant) return;
-    
+
     // MIC LOGIC: Only enable if user wants it ON AND window is OPEN
     const shouldMicBeEnabled = isMicOn && isOpen;
-    localParticipant.setMicrophoneEnabled(shouldMicBeEnabled).catch(e => console.error("Failed to sync mic:", e));
-    
+
+    if (shouldMicBeEnabled) {
+      localParticipant.setMicrophoneEnabled(true).catch(e => console.error("Failed to enable mic:", e));
+    } else {
+      // Aggressively stop tracks to release hardware
+      localParticipant.setMicrophoneEnabled(false).then(() => {
+        // Double check tracks are stopped
+        localParticipant.audioTrackPublications.forEach(pub => {
+          if (pub.track) {
+            pub.track.stop();
+          }
+        });
+      }).catch(e => console.error("Failed to disable mic:", e));
+    }
+
     // CAMERA LOGIC: Only enable if user wants it ON AND window is OPEN
     const shouldCameraBeEnabled = isCameraOn && isOpen;
     localParticipant.setCameraEnabled(shouldCameraBeEnabled).catch(e => console.error("Failed to sync camera:", e));
-    
+
   }, [localParticipant, isMicOn, isCameraOn, isOpen]);
 
   return (
     <>
       <RoomAudioRenderer />
       {/* MIC PERMISSION FIX: Only listen if mic is ON */}
-      <LiveKitVoiceControls 
-        onStatusChange={setVoiceStatus} 
-        onAgentSpeakingChange={setIsAgentSpeaking} 
-        shouldListen={isMicOn && isOpen} 
+      <LiveKitVoiceControls
+        onStatusChange={setVoiceStatus}
+        onAgentSpeakingChange={setIsAgentSpeaking}
+        shouldListen={isMicOn && isOpen}
       />
-      
+
       <motion.div
         className="draggable-wrapper"
         drag={!isFullScreen}
-        dragListener={false} 
+        dragListener={false}
         dragControls={dragControls}
-        dragConstraints={constraintsRef} 
+        dragConstraints={constraintsRef}
         dragMomentum={false}
-        dragElastic={0.05} 
+        dragElastic={0.05}
         onDragEnd={handleDragEnd}
         // Removed 'layout' prop to prevent structural collapse
         style={!isFullScreen ? {
@@ -681,24 +699,24 @@ const RoomContent = ({
           <>
             <AnimatePresence>
               {isOpen && (
-                 <div className="relative group">
-                    {/* Add explicit disconnect button when minimized? Optional, but safer */}
-                    {renderUIContent()}
-                 </div>
+                <div className="relative group">
+                  {/* Add explicit disconnect button when minimized? Optional, but safer */}
+                  {renderUIContent()}
+                </div>
               )}
             </AnimatePresence>
             {renderControlDeck()}
           </>
         )}
       </motion.div>
-      
+
       {isFullScreen && (
         <Portal>
           <div className="fixed inset-0 z-[100] bg-softgray-900/60 backdrop-blur-xl flex flex-col p-4 md:p-8">
-             <div className="flex-1 w-full max-w-6xl mx-auto flex flex-col gap-4">
-                {renderUIContent()}
-                {renderControlDeck()}
-             </div>
+            <div className="flex-1 w-full max-w-6xl mx-auto flex flex-col gap-4">
+              {renderUIContent()}
+              {renderControlDeck()}
+            </div>
           </div>
         </Portal>
       )}
@@ -723,17 +741,17 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   const [isAgentSpeaking, setIsAgentSpeaking] = useState(false);
   const [isMicOn, setIsMicOn] = useState(false);
   const [isCameraOn, setIsCameraOn] = useState(false);
-  
+
   // 🟢 CHANGE 5: Add isThinking State
   const [isThinking, setIsThinking] = useState(false);
-  
+
   // Use Global Config for Defaults
   const [windowSize, setWindowSize] = useState({ width: DESKTOP_INITIAL_WIDTH, height: DESKTOP_INITIAL_HEIGHT });
-  
+
   const [isFullScreen, setIsFullScreen] = useState(false);
-  const [isTheaterMode, setIsTheaterMode] = useState(false); 
+  const [isTheaterMode, setIsTheaterMode] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT_WIDTH);
-  
+
   const [isResizingWindow, setIsResizingWindow] = useState(false);
   const [isResizingSplit, setIsResizingSplit] = useState(false);
 
@@ -746,7 +764,7 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   const y = useMotionValue(0);
   const [offsets, setOffsets] = useState(DEFAULT_OFFSET);
   const [isPositionInitialized, setIsPositionInitialized] = useState(false);
-  
+
   const constraintsRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -762,14 +780,14 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
     } else {
       const saved = localStorage.getItem(GENIE_BUTTON_STORAGE_KEY);
       if (saved) {
-        try { 
+        try {
           const parsed = JSON.parse(saved);
           const buttonSize = isMobile ? GENIE_BUTTON_SIZE_MOBILE : GENIE_BUTTON_SIZE_DESKTOP;
           const safeRight = Math.max(10, Math.min(parsed.right, window.innerWidth - buttonSize));
           const safeBottom = Math.max(10, Math.min(parsed.bottom, window.innerHeight - buttonSize));
           setOffsets({ right: safeRight, bottom: safeBottom });
-        } catch { 
-          setOffsets(DEFAULT_OFFSET); 
+        } catch {
+          setOffsets(DEFAULT_OFFSET);
         }
       }
     }
@@ -816,7 +834,7 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   useEffect(() => {
     const wasActive = sessionStorage.getItem(GENIE_SESSION_KEY);
     if (wasActive === "true" && !hasConnected && !token) {
-        initializeConnection(true); // Auto-connect mode
+      initializeConnection(true); // Auto-connect mode
     }
   }, []);
 
@@ -829,27 +847,27 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
       const roomName = "univox-room";
       const newToken = await fetchLiveKitToken(roomName, username);
       if (!newToken) throw new Error("Received empty token");
-      
+
       setToken(newToken);
       if (!roomRef.current) roomRef.current = new Room();
       setHasConnected(true);
-      
+
       // Save session state
       sessionStorage.setItem(GENIE_SESSION_KEY, "true");
-      
+
       // If manually connecting, open the window. If reconnecting, stay closed (button state) or open depending on pref? 
       // For now, let's open it to show it worked.
       setIsOpen(true);
-      
-    } catch (error: any) { 
-      console.error("Connection failed:", error); 
+
+    } catch (error: any) {
+      console.error("Connection failed:", error);
       setConnectionError(error.message);
       // Only alert on manual clicks, silent fail on auto-reconnect
       if (!isAutoReconnect) {
         alert(`Connection Failed: ${error.message}\n\nPlease check your server at ${LIVEKIT_CONFIG.tokenUrl}.`);
       }
-    } finally { 
-      setIsConnecting(false); 
+    } finally {
+      setIsConnecting(false);
     }
   }, [hasConnected, token]);
 
@@ -859,8 +877,8 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
     setIsOpen(false);
     sessionStorage.removeItem(GENIE_SESSION_KEY);
     if (roomRef.current) {
-        roomRef.current.disconnect();
-        roomRef.current = null;
+      roomRef.current.disconnect();
+      roomRef.current = null;
     }
   };
 
@@ -880,13 +898,13 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
     onAgentMessage: (text) => setMessages(prev => [...prev, { id: Date.now().toString(), text, sender: "bot", timestamp: new Date() }]),
     onUserMessage: (text) => setMessages(prev => [...prev, { id: Date.now().toString(), text, sender: "user", timestamp: new Date() }]),
     onConnectionStateChange: (status) => {
-        const map: any = { connected: "Connected", reconnecting: "Reconnecting...", disconnected: "Disconnected" };
-        setVoiceStatus(map[status] || status);
+      const map: any = { connected: "Connected", reconnecting: "Reconnecting...", disconnected: "Disconnected" };
+      setVoiceStatus(map[status] || status);
     },
   });
 
   useEffect(() => { onModeChange?.(interactionMode); }, [interactionMode, onModeChange]);
-  
+
   useEffect(() => {
     if (isOpen) return;
     const interval = setInterval(() => { setShouldWiggle(true); setTimeout(() => setShouldWiggle(false), 2000); }, 10000);
@@ -897,10 +915,10 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
 
   const handleSend = () => {
     if (!inputText.trim()) return;
-    
+
     // 🟢 CHANGE 6: Set Thinking to True
     setIsThinking(true);
-    
+
     setMessages(prev => [...prev, { id: Date.now().toString(), text: inputText, sender: "user", timestamp: new Date() }]);
     commActions.sendMessage(inputText, { questionId: currentQuestionId });
     setInputText("");
@@ -910,10 +928,36 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   const handleKeyPress = (e: React.KeyboardEvent) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(); } };
 
   const handleMicClick = useCallback(async () => {
-    // Only toggle the UI state here. The actual track logic is in RoomContent useEffect.
+    if (!isMicOn) {
+      try {
+        // Check for existing permission using Permissions API if available
+        let permissionGranted = false;
+        if (navigator.permissions && (navigator.permissions as any).query) {
+          try {
+            const status = await navigator.permissions.query({ name: 'microphone' as any });
+            if (status.state === 'granted') {
+              permissionGranted = true;
+            }
+          } catch (e) {
+            console.warn("Permissions API query failed:", e);
+          }
+        }
+
+        // Only call getUserMedia if permission not already granted
+        if (!permissionGranted) {
+          if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            stream.getTracks().forEach((track) => track.stop());
+          }
+        }
+      } catch (error) {
+        console.error("Microphone permission denied or error:", error);
+        return;
+      }
+    }
     setIsMicOn(prev => !prev);
     setInteractionMode(prev => prev === "audio" ? "text" : "audio");
-  }, []);
+  }, [isMicOn]);
 
   const handleCameraClick = () => {
     const newCam = !isCameraOn;
@@ -951,105 +995,105 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   // --- Render Helpers ---
 
   const renderUIContent = () => {
-    const contentStyle = !isFullScreen 
-      ? { 
-          width: isMobile ? MOBILE_WINDOW_WIDTH : windowSize.width, 
-          height: isMobile ? MOBILE_WINDOW_HEIGHT : windowSize.height 
-        } 
+    const contentStyle = !isFullScreen
+      ? {
+        width: isMobile ? MOBILE_WINDOW_WIDTH : windowSize.width,
+        height: isMobile ? MOBILE_WINDOW_HEIGHT : windowSize.height
+      }
       : { height: '100%', width: '100%' };
 
     const chatSidebarStyle = {
-      width: isMobile 
-        ? '100%' 
+      width: isMobile
+        ? '100%'
         : (isFullScreen ? '320px' : sidebarWidth),
       maxWidth: isCameraOn ? '30%' : '50%',
       minWidth: isMobile ? 'auto' : SIDEBAR_MOBILE_MIN_WIDTH
     };
 
     return (
-        <motion.div
-          initial={!isFullScreen ? { opacity: 0, scale: 0.8, y: 20, originY: 1, originX: 1 } : { opacity: 0, scale: 0.95 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={!isFullScreen ? { opacity: 0, scale: 0.8, y: 20, originY: 1, originX: 1 } : { opacity: 0, scale: 0.95 }}
-          transition={{ type: "spring", stiffness: 250, damping: 25 }}
-          style={contentStyle}
-          className={`bg-cloud-50 shadow-2xl overflow-hidden flex flex-col md:flex-row p-2 gap-2 pointer-events-auto border border-softgray-200
+      <motion.div
+        initial={!isFullScreen ? { opacity: 0, scale: 0.8, y: 20, originY: 1, originX: 1 } : { opacity: 0, scale: 0.95 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={!isFullScreen ? { opacity: 0, scale: 0.8, y: 20, originY: 1, originX: 1 } : { opacity: 0, scale: 0.95 }}
+        transition={{ type: "spring", stiffness: 250, damping: 25 }}
+        style={contentStyle}
+        className={`bg-cloud-50 shadow-2xl overflow-hidden flex flex-col md:flex-row p-2 gap-2 pointer-events-auto border border-softgray-200
             ${isFullScreen ? 'flex-1 rounded-[1.5rem]' : 'rounded-[2rem] origin-bottom-right'}`}
-        >
-          {!isFullScreen && !isMobile && (
-            <div 
-              className="absolute top-0 left-0 w-8 h-8 z-50 cursor-nw-resize flex items-center justify-center hover:bg-black/10 rounded-br-xl transition-colors pointer-events-auto" 
-              onMouseDown={() => setIsResizingWindow(true)}
-            >
-              <Grip className="w-4 h-4 text-softgray-400 rotate-90" />
-            </div>
-          )}
-
-          {/* Left Side: Video/Grid */}
-          <div 
-            className={`relative bg-softgray-50 rounded-[1.5rem] overflow-hidden flex flex-col border border-softgray-100 shadow-inner 
-            ${isMobile ? 'flex-none' : 'flex-1 h-full'}`}
-            style={isMobile ? { height: MOBILE_VIDEO_HEIGHT_PERCENT, minHeight: MOBILE_VIDEO_MIN_HEIGHT } : {}}
+      >
+        {!isFullScreen && !isMobile && (
+          <div
+            className="absolute top-0 left-0 w-8 h-8 z-50 cursor-nw-resize flex items-center justify-center hover:bg-black/10 rounded-br-xl transition-colors pointer-events-auto"
+            onMouseDown={() => setIsResizingWindow(true)}
           >
-             <div className="flex items-center justify-between px-6 py-3 bg-white/50 backdrop-blur-sm border-b border-softgray-100 flex-none">
-                 <div className="flex items-center gap-2">
-                    <div className="w-6 h-6"><GenieLamp /></div>
-                    <span className="font-fredoka font-bold text-blueberry-600 select-none">Univox</span>
-                 </div>
-                 <div className="flex items-center gap-2 pointer-events-auto">
-                     {!isFullScreen && !isMobile && (
-                        <div onPointerDown={(e) => dragControls.start(e)} className="flex items-center gap-1 bg-softgray-100 rounded-full px-2 py-1 mr-2 cursor-grab active:cursor-grabbing hover:bg-softgray-200 transition-colors">
-                           <Move className="w-3 h-3 text-softgray-400" />
-                           <span className="text-[10px] text-softgray-500 font-medium">Drag</span>
-                        </div>
-                     )}
-                     <button onClick={() => setIsTheaterMode(!isTheaterMode)} className="p-2 hover:bg-softgray-100 rounded-full transition-colors">
-                       {isTheaterMode ? <MessageSquare className="w-4 h-4 text-softgray-500" /> : <Tv className="w-4 h-4 text-softgray-500" />}
-                     </button>
-                     {isMobile && !isFullScreen && (
-                        <button onClick={() => setIsOpen(false)} className="p-2 bg-softgray-100 rounded-full"><Minimize2 className="w-4 h-4 text-softgray-600" /></button>
-                     )}
-                     {/* ADDED: Explicit disconnect button in window header */}
-                     <button onClick={handleDisconnect} className="p-2 hover:bg-red-100 rounded-full transition-colors group-hover/close:text-red-500">
-                        <X className="w-4 h-4 text-softgray-400 group-hover/close:text-red-500" />
-                     </button>
-                 </div>
-             </div>
-             {/* CRITICAL FIX: Added min-h-[200px] to prevent collapse */}
-             <div className="flex-1 min-h-[200px] relative w-full">
-               <ConferenceGrid 
-                  isMicOn={isMicOn} 
-                  isCameraOn={isCameraOn} 
-                  isAgentSpeaking={isAgentSpeaking}
-                  isThinking={isThinking} // 🟢 CHANGE 7: Pass isThinking prop
-               />
-             </div>
+            <Grip className="w-4 h-4 text-softgray-400 rotate-90" />
           </div>
+        )}
 
-          {/* Splitter Handle */}
-          {!isTheaterMode && !isMobile && (
-            <div onMouseDown={() => setIsResizingSplit(true)} className="w-1.5 cursor-col-resize group self-stretch relative transition-colors pointer-events-auto flex-none">
-                <div className="absolute inset-y-4 left-1/2 -translate-x-1/2 w-[2px] bg-softgray-200 group-hover:bg-blueberry-400 rounded-full transition-colors" />
+        {/* Left Side: Video/Grid */}
+        <div
+          className={`relative bg-softgray-50 rounded-[1.5rem] overflow-hidden flex flex-col border border-softgray-100 shadow-inner 
+            ${isMobile ? 'flex-none' : 'flex-1 h-full'}`}
+          style={isMobile ? { height: MOBILE_VIDEO_HEIGHT_PERCENT, minHeight: MOBILE_VIDEO_MIN_HEIGHT } : {}}
+        >
+          <div className="flex items-center justify-between px-6 py-3 bg-white/50 backdrop-blur-sm border-b border-softgray-100 flex-none">
+            <div className="flex items-center gap-2">
+              <div className="w-6 h-6"><GenieLamp /></div>
+              <span className="font-fredoka font-bold text-blueberry-600 select-none">Univox</span>
             </div>
-          )}
+            <div className="flex items-center gap-2 pointer-events-auto">
+              {!isFullScreen && !isMobile && (
+                <div onPointerDown={(e) => dragControls.start(e)} className="flex items-center gap-1 bg-softgray-100 rounded-full px-2 py-1 mr-2 cursor-grab active:cursor-grabbing hover:bg-softgray-200 transition-colors">
+                  <Move className="w-3 h-3 text-softgray-400" />
+                  <span className="text-[10px] text-softgray-500 font-medium">Drag</span>
+                </div>
+              )}
+              <button onClick={() => setIsTheaterMode(!isTheaterMode)} className="p-2 hover:bg-softgray-100 rounded-full transition-colors">
+                {isTheaterMode ? <MessageSquare className="w-4 h-4 text-softgray-500" /> : <Tv className="w-4 h-4 text-softgray-500" />}
+              </button>
+              {isMobile && !isFullScreen && (
+                <button onClick={() => setIsOpen(false)} className="p-2 bg-softgray-100 rounded-full"><Minimize2 className="w-4 h-4 text-softgray-600" /></button>
+              )}
+              {/* ADDED: Explicit disconnect button in window header */}
+              <button onClick={handleDisconnect} className="p-2 hover:bg-red-100 rounded-full transition-colors group-hover/close:text-red-500">
+                <X className="w-4 h-4 text-softgray-400 group-hover/close:text-red-500" />
+              </button>
+            </div>
+          </div>
+          {/* CRITICAL FIX: Added min-h-[200px] to prevent collapse */}
+          <div className="flex-1 min-h-[200px] relative w-full">
+            <ConferenceGrid
+              isMicOn={isMicOn}
+              isCameraOn={isCameraOn}
+              isAgentSpeaking={isAgentSpeaking}
+              isThinking={isThinking} // 🟢 CHANGE 7: Pass isThinking prop
+            />
+          </div>
+        </div>
 
-          {/* Right Side: Chat Sidebar */}
-          {!isTheaterMode && (
-             <div 
-                className={`flex flex-col bg-white rounded-[1.5rem] border border-softgray-200 relative z-40 overflow-hidden shadow-sm ${isMobile ? 'flex-1 min-h-0' : 'h-full'}`}
-                style={chatSidebarStyle}
-             >
-                  <div className="hidden md:flex items-center justify-between px-5 py-4 border-b border-softgray-100 bg-white">
-                     <div className="flex items-center gap-2"><div className="w-8 h-8 p-1"><GenieLamp /></div><div><h3 className="font-fredoka font-bold text-softgray-800 text-sm">Mission Log</h3><p className="text-[10px] text-softgray-400 font-mono uppercase tracking-wider">Online</p></div></div>
-                     <button onClick={() => setIsFullScreen(!isFullScreen)} className="p-2 hover:bg-softgray-50 rounded-full transition-colors">
-                        {isFullScreen ? <Minimize className="w-4 h-4 text-softgray-400" /> : <Maximize className="w-4 h-4 text-softgray-400" />}
-                     </button>
-                  </div>
-                  <div className="md:hidden px-4 py-2 bg-softgray-50 border-b border-softgray-100"><span className="text-xs font-bold text-softgray-500 uppercase tracking-wide">Recent Activity</span></div>
-                  <MessageList messages={messages} messagesEndRef={messagesEndRef} />
-             </div>
-          )}
-        </motion.div>
+        {/* Splitter Handle */}
+        {!isTheaterMode && !isMobile && (
+          <div onMouseDown={() => setIsResizingSplit(true)} className="w-1.5 cursor-col-resize group self-stretch relative transition-colors pointer-events-auto flex-none">
+            <div className="absolute inset-y-4 left-1/2 -translate-x-1/2 w-[2px] bg-softgray-200 group-hover:bg-blueberry-400 rounded-full transition-colors" />
+          </div>
+        )}
+
+        {/* Right Side: Chat Sidebar */}
+        {!isTheaterMode && (
+          <div
+            className={`flex flex-col bg-white rounded-[1.5rem] border border-softgray-200 relative z-40 overflow-hidden shadow-sm ${isMobile ? 'flex-1 min-h-0' : 'h-full'}`}
+            style={chatSidebarStyle}
+          >
+            <div className="hidden md:flex items-center justify-between px-5 py-4 border-b border-softgray-100 bg-white">
+              <div className="flex items-center gap-2"><div className="w-8 h-8 p-1"><GenieLamp /></div><div><h3 className="font-fredoka font-bold text-softgray-800 text-sm">Mission Log</h3><p className="text-[10px] text-softgray-400 font-mono uppercase tracking-wider">Online</p></div></div>
+              <button onClick={() => setIsFullScreen(!isFullScreen)} className="p-2 hover:bg-softgray-50 rounded-full transition-colors">
+                {isFullScreen ? <Minimize className="w-4 h-4 text-softgray-400" /> : <Maximize className="w-4 h-4 text-softgray-400" />}
+              </button>
+            </div>
+            <div className="md:hidden px-4 py-2 bg-softgray-50 border-b border-softgray-100"><span className="text-xs font-bold text-softgray-500 uppercase tracking-wide">Recent Activity</span></div>
+            <MessageList messages={messages} messagesEndRef={messagesEndRef} />
+          </div>
+        )}
+      </motion.div>
     );
   };
 
@@ -1058,16 +1102,16 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
       <AnimatePresence>
         {(isOpen || isFullScreen) && (
           <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }} className="flex-1 flex items-center gap-3 w-full pointer-events-auto">
-              <div className="flex-1 min-w-0">
-                  <div className="relative bg-white/90 backdrop-blur-xl rounded-full shadow-pop border border-white/40 p-1 flex items-center cursor-text" onPointerDown={(e) => e.stopPropagation()}>
-                     <input type="text" value={inputText} onChange={(e) => setInputText(e.target.value)} onKeyPress={handleKeyPress} placeholder="Ask the Genie..." className="w-full pl-5 pr-12 py-3 rounded-full bg-softgray-50 border border-transparent focus:bg-white focus:border-blueberry-300 focus:outline-none text-base text-softgray-800 placeholder:text-softgray-400 transition-all shadow-inner" />
-                     <AnimatePresence>{inputText.trim() && (<motion.button initial={{ scale: 0 }} animate={{ scale: 1 }} exit={{ scale: 0 }} onClick={handleSend} className="absolute right-2 top-2 bottom-2 aspect-square bg-blueberry-600 rounded-full flex items-center justify-center text-white hover:bg-blueberry-700 shadow-md"><Send className="w-4 h-4" /></motion.button>)}</AnimatePresence>
-                  </div>
+            <div className="flex-1 min-w-0">
+              <div className="relative bg-white/90 backdrop-blur-xl rounded-full shadow-pop border border-white/40 p-1 flex items-center cursor-text" onPointerDown={(e) => e.stopPropagation()}>
+                <input type="text" value={inputText} onChange={(e) => setInputText(e.target.value)} onKeyPress={handleKeyPress} placeholder="Ask the Genie..." className="w-full pl-5 pr-12 py-3 rounded-full bg-softgray-50 border border-transparent focus:bg-white focus:border-blueberry-300 focus:outline-none text-base text-softgray-800 placeholder:text-softgray-400 transition-all shadow-inner" />
+                <AnimatePresence>{inputText.trim() && (<motion.button initial={{ scale: 0 }} animate={{ scale: 1 }} exit={{ scale: 0 }} onClick={handleSend} className="absolute right-2 top-2 bottom-2 aspect-square bg-blueberry-600 rounded-full flex items-center justify-center text-white hover:bg-blueberry-700 shadow-md"><Send className="w-4 h-4" /></motion.button>)}</AnimatePresence>
               </div>
-              <div className="flex-none flex items-center gap-2 bg-white/90 backdrop-blur-xl rounded-full shadow-pop border border-white/40 p-2" onPointerDown={(e) => e.stopPropagation()}>
-                  <motion.button whileTap={{ scale: 0.9 }} onClick={handleMicClick} className={`w-12 h-12 rounded-full flex items-center justify-center transition-all border-2 ${isMicOn ? "bg-lime-500 border-lime-400 text-white shadow-lg shadow-lime-500/30" : "bg-softgray-50 border-softgray-100 text-softgray-500 hover:bg-softgray-100"}`}>{isMicOn ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />}</motion.button>
-                  <motion.button whileTap={{ scale: 0.9 }} onClick={handleCameraClick} className={`w-12 h-12 rounded-full flex items-center justify-center transition-all border-2 ${isCameraOn ? "bg-tangerine-500 border-tangerine-400 text-white shadow-lg shadow-tangerine-500/30" : "bg-softgray-50 border-softgray-100 text-softgray-500 hover:bg-softgray-100"}`}>{isCameraOn ? <Camera className="w-5 h-5" /> : <CameraOff className="w-5 h-5" />}</motion.button>
-              </div>
+            </div>
+            <div className="flex-none flex items-center gap-2 bg-white/90 backdrop-blur-xl rounded-full shadow-pop border border-white/40 p-2" onPointerDown={(e) => e.stopPropagation()}>
+              <motion.button whileTap={{ scale: 0.9 }} onClick={handleMicClick} className={`w-12 h-12 rounded-full flex items-center justify-center transition-all border-2 ${isMicOn ? "bg-lime-500 border-lime-400 text-white shadow-lg shadow-lime-500/30" : "bg-softgray-50 border-softgray-100 text-softgray-500 hover:bg-softgray-100"}`}>{isMicOn ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />}</motion.button>
+              <motion.button whileTap={{ scale: 0.9 }} onClick={handleCameraClick} className={`w-12 h-12 rounded-full flex items-center justify-center transition-all border-2 ${isCameraOn ? "bg-tangerine-500 border-tangerine-400 text-white shadow-lg shadow-tangerine-500/30" : "bg-softgray-50 border-softgray-100 text-softgray-500 hover:bg-softgray-100"}`}>{isCameraOn ? <Camera className="w-5 h-5" /> : <CameraOff className="w-5 h-5" />}</motion.button>
+            </div>
           </motion.div>
         )}
       </AnimatePresence>
@@ -1076,21 +1120,21 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
         className={`flex-shrink-0 rounded-full bg-gradient-to-br from-blueberry-600 to-blueberry-500 shadow-pop border-4 border-white flex items-center justify-center hover:shadow-lg pointer-events-auto ${!isFullScreen ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'}`}
         style={{ width: isMobile ? GENIE_BUTTON_SIZE_MOBILE : GENIE_BUTTON_SIZE_DESKTOP, height: isMobile ? GENIE_BUTTON_SIZE_MOBILE : GENIE_BUTTON_SIZE_DESKTOP }}
         onPointerDown={(e) => !isFullScreen && dragControls.start(e)}
-        onClick={() => { 
-           if (!hasConnected) initializeConnection(); 
-           setIsOpen(!isOpen); 
+        onClick={() => {
+          if (!hasConnected) initializeConnection();
+          setIsOpen(!isOpen);
         }}
         animate={shouldWiggle ? { rotate: [0, -15, 15, 0] } : { y: [0, -6, 0] }}
         transition={shouldWiggle ? { duration: 0.5 } : { duration: 2, repeat: Infinity }}
       >
-         {isConnecting && !hasConnected ? (
-           <div className="w-6 h-6 border-2 border-white border-t-transparent rounded-full animate-spin" />
-         ) : (
-           <>
-             <div className="w-12 h-12 pointer-events-none"><GenieLamp isListening={isMicOn} /></div>
-             {!isOpen && !isFullScreen && messages.length > 1 && (<div className="absolute -top-1 -right-1 w-6 h-6 bg-tangerine-500 rounded-full border-2 border-white flex items-center justify-center text-[10px] text-white font-bold shadow-sm">{messages.length}</div>)}
-           </>
-         )}
+        {isConnecting && !hasConnected ? (
+          <div className="w-6 h-6 border-2 border-white border-t-transparent rounded-full animate-spin" />
+        ) : (
+          <>
+            <div className="w-12 h-12 pointer-events-none"><GenieLamp isListening={isMicOn} /></div>
+            {!isOpen && !isFullScreen && messages.length > 1 && (<div className="absolute -top-1 -right-1 w-6 h-6 bg-tangerine-500 rounded-full border-2 border-white flex items-center justify-center text-[10px] text-white font-bold shadow-sm">{messages.length}</div>)}
+          </>
+        )}
       </motion.div>
     </div>
   );
@@ -1101,7 +1145,7 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   return (
     <>
       <div ref={constraintsRef} className="fixed inset-[10px] pointer-events-none z-0" />
-      
+
       <motion.div
         className="draggable-wrapper fixed z-50 pointer-events-auto"
         drag
@@ -1133,11 +1177,11 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
             animate={shouldWiggle ? { rotate: [0, -15, 15, 0] } : { y: [0, -6, 0] }}
             transition={shouldWiggle ? { duration: 0.5 } : { duration: 2, repeat: Infinity }}
           >
-             {isConnecting ? (
-               <div className="w-6 h-6 border-2 border-white border-t-transparent rounded-full animate-spin" />
-             ) : (
-               <div className="w-12 h-12 pointer-events-none"><GenieLamp isListening={false} /></div>
-             )}
+            {isConnecting ? (
+              <div className="w-6 h-6 border-2 border-white border-t-transparent rounded-full animate-spin" />
+            ) : (
+              <div className="w-12 h-12 pointer-events-none"><GenieLamp isListening={false} /></div>
+            )}
           </motion.div>
         ) : (
           // --- CONNECTED STATE (WINDOW + LIVEKIT) ---
@@ -1146,7 +1190,7 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
             room={roomRef.current}
             token={token}
             serverUrl={LIVEKIT_CONFIG.wsUrl}
-            connect={hasConnected} 
+            connect={hasConnected}
             style={{ display: 'contents' }} // Ensure it doesn't break flex layout
           >
             <RoomContent
