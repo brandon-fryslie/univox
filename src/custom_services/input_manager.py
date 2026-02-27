@@ -297,16 +297,25 @@ class InputManager(FrameProcessor):
             self._pipeline_started.clear()
 
         # Handle voice input start
+        # CONSUMED: InputManager buffers voice state; _process_input() creates
+        # fresh UserStartedSpeakingFrame when the managed path fires.
         elif isinstance(frame, UserStartedSpeakingFrame):
             await self._handle_voice_start()
+            return  # Block Path A: do NOT propagate to user_aggregator
         
         # Handle voice transcription
+        # CONSUMED: Text is buffered; _process_input() creates a fresh
+        # TranscriptionFrame after the voice timeout fires.
         elif isinstance(frame, TranscriptionFrame):
             await self._handle_transcription(frame)
+            return  # Block Path A: do NOT propagate to user_aggregator
         
         # Handle voice input end
+        # CONSUMED: InputManager tracks end-of-speech; _process_input() creates
+        # fresh UserStoppedSpeakingFrame when the managed path fires.
         elif isinstance(frame, UserStoppedSpeakingFrame):
             await self._handle_voice_end()
+            return  # Block Path A: do NOT propagate to user_aggregator
         
         # Handle LLM response start
         elif isinstance(frame, LLMFullResponseStartFrame):
@@ -354,6 +363,10 @@ class InputManager(FrameProcessor):
         Buffers incoming transcription text from STT service. Multiple
         TranscriptionFrames may arrive during a single utterance.
         
+        If voice has already stopped (VAD end-of-speech arrived before STT
+        finished), starts/restarts the timeout timer to prevent the buffer
+        from being stranded indefinitely ("Dead System" race condition).
+        
         Args:
             frame: The TranscriptionFrame containing STT output.
         """
@@ -364,6 +377,16 @@ class InputManager(FrameProcessor):
             # Cancel any pending voice timer (new transcription extends utterance)
             if self._voice_timer and not self._voice_timer.done():
                 self._voice_timer.cancel()
+            
+            # If voice already stopped (VAD fired before STT returned),
+            # start the timeout timer now to drain the buffer.
+            # Without this, text would be stranded forever when
+            # TranscriptionFrame arrives after UserStoppedSpeakingFrame.
+            if not self._state.voice_active and self._voice_buffer.strip():
+                self._voice_timer = asyncio.create_task(
+                    self._voice_timeout_handler()
+                )
+                logger.debug(f"⏱️ [InputManager] Transcription arrived after voice end - timer started ({self._voice_timeout_secs}s)")
             
             logger.info(f"📝 [InputManager] STT transcription buffered: {frame.text[:200]}...")
 

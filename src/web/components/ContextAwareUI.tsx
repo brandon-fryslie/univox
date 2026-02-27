@@ -26,7 +26,8 @@ import {
   useRoomContext,
   useParticipants,
 } from "@livekit/components-react";
-import { Room } from "livekit-client";
+// 🟢 CHANGE 1: Imported RoomEvent
+import { Room, RoomEvent } from "livekit-client";
 import { useGenieCommunication, useMobileResponsive, useVideoGridLayout } from "@/hooks";
 
 // --- Types ---
@@ -93,49 +94,69 @@ const LIVEKIT_CONFIG = {
 
 // --- Visual Assets ---
 
-const GenieAvatar = ({ isListening, isSpeaking }: { isListening?: boolean; isSpeaking?: boolean }) => (
+// 🟢 CHANGE 2: Updated GenieAvatar to handle isThinking state
+const GenieAvatar = ({ isListening, isSpeaking, isThinking }: { isListening?: boolean; isSpeaking?: boolean; isThinking?: boolean }) => (
   <svg viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" className="w-full h-full drop-shadow-xl">
-    <circle cx="50" cy="50" r="45" fill="url(#genieGlow)" opacity={isSpeaking ? 0.9 : 0.4}>
+    {/* Glow Circle - Changes to Purple when thinking */}
+    <circle cx="50" cy="50" r="45" fill="url(#genieGlow)" opacity={isSpeaking ? 0.9 : (isThinking ? 0.7 : 0.4)}>
        {isSpeaking && <animate attributeName="opacity" values="0.4; 0.9; 0.6; 0.9; 0.4" dur="2s" repeatCount="indefinite" />}
+       {isThinking && <animate attributeName="opacity" values="0.4; 0.7; 0.4" dur="1.5s" repeatCount="indefinite" />}
     </circle>
+    
     <defs>
       <radialGradient id="genieGlow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(50 50) rotate(90) scale(45)">
-        <stop stopColor="#4F46E5" />
-        <stop offset="1" stopColor="#4F46E5" stopOpacity="0" />
+        <stop stopColor={isThinking ? "#A855F7" : "#4F46E5"} /> {/* Purple if thinking, Blue otherwise */}
+        <stop offset="1" stopColor={isThinking ? "#A855F7" : "#4F46E5"} stopOpacity="0" />
       </radialGradient>
     </defs>
+
     <g>
+      {/* Shake animation when speaking */}
       {isSpeaking && (
         <animateTransform attributeName="transform" type="rotate" values="0 50 90; 3 50 90; 0 50 90; -3 50 90; 0 50 90" dur="4s" repeatCount="indefinite" />
       )}
+      
+      {/* Body */}
       <path d="M20 90 C 20 80, 80 80, 80 90" fill="#4338CA" />
       <path d="M50 85 C 75 85, 85 60, 85 45 C 85 25, 70 10, 50 10 C 30 10, 15 25, 15 45 C 15 60, 25 85, 50 85 Z" fill="#4F46E5" stroke="#312E81" strokeWidth="2" />
+      
+      {/* Hair/Top Knot */}
       <g>
         <path d="M50 10 C 50 0, 60 0, 60 5" stroke="#312E81" strokeWidth="3" strokeLinecap="round">
            {isSpeaking && <animate attributeName="d" values="M50 10 C 50 0, 60 0, 60 5; M50 10 C 50 -5, 65 -2, 60 8; M50 10 C 50 0, 60 0, 60 5" dur="1.2s" repeatCount="indefinite" />}
         </path>
         <circle cx="60" cy="5" r="3" fill="#FCD34D" />
       </g>
-      <g>
+
+      {/* Face Group - Moves up slightly when thinking */}
+      <g transform={isThinking ? "translate(0, -2)" : "translate(0, 0)"}>
         <ellipse cx="38" cy="40" rx="6" ry="8" fill="white" />
         <ellipse cx="62" cy="40" rx="6" ry="8" fill="white" />
         <g>
-           <circle cx="38" cy="40" r="2.5" fill="#1E1B4B" />
-           <circle cx="62" cy="40" r="2.5" fill="#1E1B4B" />
-           {isListening && !isSpeaking && (<animateTransform attributeName="transform" type="translate" values="0 0; 2 0; -2 0; 0 0" dur="5s" repeatCount="indefinite" />)}
+           {/* Pupils look up when thinking */}
+           <circle cx={isThinking ? 38 : 38} cy={isThinking ? 36 : 40} r="2.5" fill="#1E1B4B" />
+           <circle cx={isThinking ? 62 : 62} cy={isThinking ? 36 : 40} r="2.5" fill="#1E1B4B" />
+           {isListening && !isSpeaking && !isThinking && (<animateTransform attributeName="transform" type="translate" values="0 0; 2 0; -2 0; 0 0" dur="5s" repeatCount="indefinite" />)}
         </g>
-        <ellipse cx="38" cy="40" rx="6" ry="0" fill="#4F46E5"><animate attributeName="ry" values="0; 8; 0; 0; 0" keyTimes="0; 0.02; 0.04; 0.6; 1" dur="6s" repeatCount="indefinite" /></ellipse>
-        <ellipse cx="62" cy="40" rx="6" ry="0" fill="#4F46E5"><animate attributeName="ry" values="0; 8; 0; 0; 0" keyTimes="0; 0.02; 0.04; 0.6; 1" dur="6s" repeatCount="indefinite" /></ellipse>
       </g>
-      <path d={isListening ? "M30 30 Q38 25 46 30" : "M30 28 Q38 22 46 28"} stroke="#1E1B4B" strokeWidth="2.5" strokeLinecap="round" fill="none" />
-      <path d={isListening ? "M54 30 Q62 25 70 30" : "M54 28 Q62 22 70 28"} stroke="#1E1B4B" strokeWidth="2.5" strokeLinecap="round" fill="none" />
+      
+      {/* Thinking Bubbles Animation */}
+      {isThinking && (
+        <g opacity="0.9">
+           <circle cx="30" cy="20" r="2" fill="#FCD34D"><animate attributeName="cy" values="20; 15; 20" dur="1s" repeatCount="indefinite" begin="0s" /></circle>
+           <circle cx="50" cy="15" r="3" fill="#FCD34D"><animate attributeName="cy" values="15; 10; 15" dur="1s" repeatCount="indefinite" begin="0.2s" /></circle>
+           <circle cx="70" cy="20" r="2" fill="#FCD34D"><animate attributeName="cy" values="20; 15; 20" dur="1s" repeatCount="indefinite" begin="0.4s" /></circle>
+        </g>
+      )}
+
+      {/* Mouth */}
       {isSpeaking ? (
         <path d="M46 70 Q50 75 54 70" stroke="#F87171" strokeWidth="2" strokeLinecap="round" opacity="0.8">
              <animate attributeName="d" values="M46 70 Q50 75 54 70; M46 75 Q50 80 54 75; M46 70 Q50 75 54 70" dur="0.8s" repeatCount="indefinite" />
         </path>
       ) : (
-        <path d="M40 60 Q50 68 60 60" stroke="#1E1B4B" strokeWidth="3" strokeLinecap="round" fill="none">
-           {isListening && <animate attributeName="d" values="M40 60 Q50 68 60 60; M40 60 Q50 72 60 60; M40 60 Q50 68 60 60" dur="2s" repeatCount="indefinite" />}
+        <path d={isThinking ? "M45 65 Q50 65 55 65" : "M40 60 Q50 68 60 60"} stroke="#1E1B4B" strokeWidth={isThinking ? 2 : 3} strokeLinecap="round" fill="none">
+           {isListening && !isThinking && <animate attributeName="d" values="M40 60 Q50 68 60 60; M40 60 Q50 72 60 60; M40 60 Q50 68 60 60" dur="2s" repeatCount="indefinite" />}
         </path>
       )}
     </g>
@@ -406,14 +427,17 @@ const MessageList = ({
   </div>
 );
 
+// 🟢 CHANGE 3: Updated ConferenceGrid to accept isThinking prop
 const ConferenceGrid = ({
   isMicOn,
   isCameraOn,
   isAgentSpeaking,
+  isThinking, // <--- New Prop
 }: {
   isMicOn: boolean;
   isCameraOn: boolean;
   isAgentSpeaking: boolean;
+  isThinking: boolean; // <--- Type Definition
 }) => {
   const { participantTiles, gridStyles } = useVideoGridLayout();
   const participants = useParticipants();
@@ -472,10 +496,18 @@ const ConferenceGrid = ({
         ) : isAgent ? (
           <div className="absolute inset-0 flex flex-col items-center justify-center p-4">
             <div className="w-28 h-28 relative">
-              <GenieAvatar isSpeaking={isAgentSpeaking} isListening={isMicOn} />
+              {/* Pass isThinking to Avatar */}
+              <GenieAvatar 
+                 isSpeaking={isAgentSpeaking} 
+                 isListening={isMicOn} 
+                 isThinking={isThinking} 
+              />
             </div>
             <div className="mt-2 flex items-center gap-2 bg-black/20 backdrop-blur-md px-3 py-1 rounded-full">
-              <span className="text-white text-xs font-bold tracking-wide">GENIE AI</span>
+              {/* Update visual label based on state */}
+              <span className="text-white text-xs font-bold tracking-wide">
+                {isThinking ? "THINKING..." : "GENIE AI"}
+              </span>
               {isAgentSpeaking && <AudioVisualizer active={true} />}
             </div>
           </div>
@@ -528,6 +560,7 @@ const ConferenceGrid = ({
 
 // --- Main ContextAwareUI Component ---
 
+// 🟢 CHANGE 4: Updated RoomContent to accept isThinking props and listen for events
 const RoomContent = ({
   isOpen,
   isFullScreen,
@@ -542,6 +575,8 @@ const RoomContent = ({
   isCameraOn,
   isMicOn,
   onDisconnect,
+  isThinking,      // <--- New Prop
+  setIsThinking,   // <--- New Prop
 }: {
   isOpen: boolean;
   isFullScreen: boolean;
@@ -556,11 +591,46 @@ const RoomContent = ({
   isCameraOn: boolean;
   isMicOn: boolean;
   onDisconnect: () => void;
+  isThinking: boolean;               // <--- Type
+  setIsThinking: (v: boolean) => void; // <--- Type
 }) => {
   
   // NEW: Force mute tracks when Minimized (isOpen = false)
   const { localParticipant } = useLocalParticipant();
-  
+  const room = useRoomContext(); // <--- Get Room Context
+
+  // 🟢 NEW EVENT LISTENER: Catches "bot_started_speaking" from backend
+  useEffect(() => {
+    if (!room) return;
+
+    const handleDataReceived = (payload: Uint8Array, participant: any, kind: any) => {
+      try {
+        const decoder = new TextDecoder();
+        const text = decoder.decode(payload);
+        
+        // Listen for the specific event string from Python
+        if (text === "bot_started_speaking") {
+          setIsThinking(false); // Stop thinking when bot starts speaking
+        }
+        
+        // Also check JSON format just in case
+        try {
+          const json = JSON.parse(text);
+          if (json.type === "bot_started_speaking" || json.message === "bot_started_speaking") {
+             setIsThinking(false);
+          }
+        } catch (e) {}
+      } catch (e) {
+        console.error("Failed to decode data message:", e);
+      }
+    };
+
+    room.on(RoomEvent.DataReceived, handleDataReceived);
+    return () => {
+      room.off(RoomEvent.DataReceived, handleDataReceived);
+    };
+  }, [room, setIsThinking]);
+
   useEffect(() => {
     if (!localParticipant) return;
     
@@ -653,6 +723,9 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
   const [isAgentSpeaking, setIsAgentSpeaking] = useState(false);
   const [isMicOn, setIsMicOn] = useState(false);
   const [isCameraOn, setIsCameraOn] = useState(false);
+  
+  // 🟢 CHANGE 5: Add isThinking State
+  const [isThinking, setIsThinking] = useState(false);
   
   // Use Global Config for Defaults
   const [windowSize, setWindowSize] = useState({ width: DESKTOP_INITIAL_WIDTH, height: DESKTOP_INITIAL_HEIGHT });
@@ -824,6 +897,10 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
 
   const handleSend = () => {
     if (!inputText.trim()) return;
+    
+    // 🟢 CHANGE 6: Set Thinking to True
+    setIsThinking(true);
+    
     setMessages(prev => [...prev, { id: Date.now().toString(), text: inputText, sender: "user", timestamp: new Date() }]);
     commActions.sendMessage(inputText, { questionId: currentQuestionId });
     setInputText("");
@@ -940,7 +1017,12 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
              </div>
              {/* CRITICAL FIX: Added min-h-[200px] to prevent collapse */}
              <div className="flex-1 min-h-[200px] relative w-full">
-               <ConferenceGrid isMicOn={isMicOn} isCameraOn={isCameraOn} isAgentSpeaking={isAgentSpeaking} />
+               <ConferenceGrid 
+                  isMicOn={isMicOn} 
+                  isCameraOn={isCameraOn} 
+                  isAgentSpeaking={isAgentSpeaking}
+                  isThinking={isThinking} // 🟢 CHANGE 7: Pass isThinking prop
+               />
              </div>
           </div>
 
@@ -1081,6 +1163,8 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
               isCameraOn={isCameraOn}
               isMicOn={isMicOn}
               onDisconnect={handleDisconnect}
+              isThinking={isThinking}      // 🟢 CHANGE 8: Pass State
+              setIsThinking={setIsThinking} // 🟢 CHANGE 8: Pass Setter
             />
           </LiveKitRoom>
         )}

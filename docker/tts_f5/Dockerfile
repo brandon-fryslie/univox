@@ -6,6 +6,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
     curl \
     vim \
     net-tools \
+    ngrep \
     iputils-ping \
     libopus-dev \
     git build-essential ffmpeg wget \

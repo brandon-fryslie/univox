@@ -43,6 +43,7 @@ from pipecat.audio.vad.vad_analyzer import VADParams
 # Pipecat LLM
 from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.processors.aggregators.llm_context import LLMContext, LLMContextMessage
 
 # Handle Pipecat version compatibility (0.0.100 vs 0.0.101+)
 try:
@@ -720,7 +721,10 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         api_key="sk-placeholder",
         model="Qwen/qwen2.5-coder-14b-instruct",
         timeout=30.0,
-        max_retries=3
+        max_retries=3,
+        # Force brevity at the API level
+        max_tokens=150, 
+        temperature=0.7
     )
     
     # TTS Service
@@ -769,8 +773,25 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     
     # -------------------------------------------------------------------------
     # Create LLM Context
+    # Changes:
+    # 1. Enforces brevity (reduces the 5s generation lag).
+    # 2. Bans special chars/lists (fixes TTS "reading" symbols).
+    # 3. Removes "filler" polite phrases (makes it feel snappier).
     # -------------------------------------------------------------------------
-    context = LLMContext([{"role": "system", "content": SYSTEM_PROMPT}])
+    messages: list[LLMContextMessage] = [
+        {
+            "role": "system",
+            "content": (
+                "You are Univox, a real-time voice assistant. "
+                "Your constraints: "
+                "1. Speak conversationally (no markdown, lists, or emojis). "
+                "2. Be extremely concise (1-2 sentences max) to minimize latency. "
+                "3. Avoid filler phrases like 'I can help with that'—give direct answers. "
+                "4. If the user says 'hello', reply simply: 'Hello! How can I help you today?'"
+            )
+        }
+    ]
+    context = LLMContext(messages=messages)
     context_aggregators = LLMContextAggregatorPair(context)
     user_aggregator = context_aggregators.user()
     assistant_aggregator = context_aggregators.assistant()
@@ -802,7 +823,7 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     # -------------------------------------------------------------------------
     
     # Create chat response publisher
-    chat_publisher = TextOutputService(transport)
+    chat_publisher = TextOutputService(transport, room_name=room_name)
     
     pipeline_processors: list[FrameProcessor] = [
         transport.input(),      
@@ -814,12 +835,12 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     pipeline_processors.extend([
         stt,
         input_manager,          # Routes voice/text inputs, sets output mode
-        user_aggregator,        
-        llm,                    
-        tts,                    
+        user_aggregator,
+        llm,
         chat_publisher,         # Captures TextFrames for chat history (before transport.output)
-        transport.output(),     
-        assistant_aggregator,   
+        tts,
+        transport.output(),
+        assistant_aggregator,
     ])
     
     pipeline = Pipeline(pipeline_processors)

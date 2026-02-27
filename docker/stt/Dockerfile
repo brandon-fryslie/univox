@@ -32,6 +32,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config \
     git \
     curl \
+    ngrep \
     && rm -rf /var/lib/apt/lists/*
 
 # Create virtual environment

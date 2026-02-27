@@ -39,6 +39,8 @@ from pipecat.frames.frames import (
     LLMFullResponseEndFrame,
     TextFrame,
     UserStartedSpeakingFrame,
+    LLMFullResponseStartFrame,
+    LLMFullResponseEndFrame
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
@@ -73,6 +75,7 @@ class TextOutputService(FrameProcessor):
     def __init__(
         self,
         transport,
+        room_name,
         **kwargs
     ):
         """
@@ -90,7 +93,10 @@ class TextOutputService(FrameProcessor):
         # Response collection state
         self._current_response = ""
         self._is_collecting = False
-        
+
+        self._room = room_name
+        self._last_processed_frame_id = None
+
         logger.info("💬 [TextOutput] Service initialized")
 
     # -------------------------------------------------------------------------
@@ -112,8 +118,12 @@ class TextOutputService(FrameProcessor):
         """
         # Capture TextFrames from LLM (downstream direction only)
         if isinstance(frame, TextFrame) and direction == FrameDirection.DOWNSTREAM:
+            logger.debug(f"🕵️ [TextOutput DEBUG] ServiceID={id(self)} | FrameID={id(frame)} | Text='{frame.text}'")
             await self._handle_text_frame(frame)
-        
+
+        elif isinstance(frame, LLMFullResponseStartFrame):
+            await self._handle_response_start()
+
         # Response complete - publish it
         elif isinstance(frame, LLMFullResponseEndFrame):
             await self._handle_response_end()
@@ -140,12 +150,40 @@ class TextOutputService(FrameProcessor):
         Args:
             frame: The TextFrame containing response text.
         """
+
+        # 🛡️ GUARD: If we just processed this exact frame object, ignore it.
+        if id(frame) == self._last_processed_frame_id:
+            logger.warning(f"🛡️ [TextOutput] Ignored duplicate frame processing: {id(frame)}")
+            return
+        self._last_processed_frame_id = id(frame)
+
         if not self._is_collecting:
             self._is_collecting = True
             self._current_response = ""
         
         self._current_response += frame.text
         logger.debug(f"📝 [TextOutput] Collecting: {frame.text[:200]}...")
+
+    async def _handle_response_start(self) -> None:
+        """
+        Handle LLMFullResponseStartFrame.
+        Resets the buffer and notifies frontend that the bot is starting to speak.
+        """
+        # 1. Reset Text Buffer (Critical for de-duplication)
+        self._current_response = ""
+        self._is_collecting = True
+        
+        # 2. Notify Frontend: "Thinking" -> "Speaking"
+        # This allows the UI to stop the loading spinner immediately
+        if self._transport and self._room:
+            try:
+                await self._transport.send_message(
+                    "bot_started_speaking",  # Event Name
+                    self._room
+                )
+                logger.debug("📡 [TextOutput] Sent 'bot_started_speaking' event to frontend")
+            except Exception as e:
+                logger.error(f"❌ [TextOutput] Failed to send start event: {e}")
 
     async def _handle_response_end(self) -> None:
         """
