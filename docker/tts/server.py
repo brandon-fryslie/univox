@@ -9,6 +9,7 @@ import io
 import time
 import wave
 import asyncio
+import shutil  # <--- Added for RAM disk copy
 import torch
 import torchaudio
 import numpy as np
@@ -33,7 +34,7 @@ MODEL_DIR = os.getenv("MODEL_DIR", "/models")
 TTS_MODEL_STREAMING = os.getenv("TTS_MODEL_STREAMING", "true").lower() == "true"
 TTS_SERVER_DEBUG_WRITE_AUDIO = os.getenv("TTS_SERVER_DEBUG_WRITE_AUDIO", "false").lower() == "true"
 
-# 🟢 NEW: Inference Mode Configuration
+# Inference Mode Configuration
 TTS_DEFAULT_INFERENCE_MODE = os.getenv("COSYVOICE_INFERENCE_MODE", "sft").lower()
 
 # Codec Configuration
@@ -193,16 +194,28 @@ def generate_synthetic_spk2info(model_dir: str):
     logger.info(f"✅ Generated 3D spk2info.pt")
 
 def get_dummy_prompt_wav():
+    """Generates prompt and caches it to RAM Disk for speed."""
     try:
-        path = "/tmp/dummy_prompt.wav"
-        if not os.path.exists(path):
-            sr = MODEL_SAMPLE_RATE
+        # 1. Create source file if missing
+        source_path = "/tmp/dummy_prompt.wav"
+        if not os.path.exists(source_path):
+            sr = 16000 # CosyVoice expects 16k
             data = torch.zeros(1, int(sr * 0.5)) 
-            torchaudio.save(path, data, sr)
+            torchaudio.save(source_path, data, sr)
+            
+        # 2. 🟢 TRICK: Copy to /dev/shm (RAM Disk) to eliminate Disk I/O
+        # This gives us a valid file path string (which the library demands)
+        # but 0ms latency reading (because it's actually in RAM).
+        ram_path = "/dev/shm/univox_prompt.wav"
+        if not os.path.exists(ram_path):
+            shutil.copy(source_path, ram_path)
+            logger.info(f"🚀 Cached prompt to RAM Disk: {ram_path}")
+            
+        return ram_path
+        
     except Exception as e:
         logger.error(f"❌ Failed to create dummy prompt: {e}")
         return None
-    return "/tmp/dummy_prompt.wav"
 
 async def _save_server_debug_audio(all_chunks: list, req_id: str):
     """Saves generated audio to disk. Only works for PCM currently."""
@@ -230,6 +243,7 @@ class ModelManager:
     def __init__(self):
         self.model: Any = None
         self.device = "cpu"
+        self.prompt_path = None # 🟢 NEW: Cache for path
 
 model_manager = ModelManager()
 DEFAULT_SPEAKER = '英文女'
@@ -270,7 +284,9 @@ async def lifespan(app: FastAPI):
         model_manager.model = AutoModel(model_dir=MODEL_DIR)
         model_manager.device = "cuda" if torch.cuda.is_available() else "cpu"
         
-        get_dummy_prompt_wav()
+        # 🟢 FIX: Initialize RAM Disk Cache
+        model_manager.prompt_path = get_dummy_prompt_wav()
+        
         logger.info(f"✅ [Ready] Model Loaded on {model_manager.device}")
         
         # Warmup
@@ -281,8 +297,9 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning(f"⚠️  SFT Warmup failed ({e}). Testing Zero-Shot...")
             try:
-                prompt = get_dummy_prompt_wav()
-                gen = model_manager.model.inference_zero_shot("Ready.", "Speaker.", prompt, stream=TTS_MODEL_STREAMING)
+                # Use cached RAM path
+                p_path = model_manager.prompt_path if model_manager.prompt_path else "/tmp/dummy_prompt.wav"
+                gen = model_manager.model.inference_zero_shot("Ready.", "Speaker.", p_path, stream=TTS_MODEL_STREAMING)
                 for _ in gen: pass
                 logger.info("✅ Zero-Shot Warmup complete")
             except Exception as z:
@@ -353,20 +370,20 @@ async def websocket_speech_stream(websocket: WebSocket):
         first_byte_time = None
         output = None
         
-        # 🟢 2. OPTIMIZED INFERENCE LOGIC
+        # 🟢 2. OPTIMIZED INFERENCE LOGIC (Using RAM Cache)
         try:
             if requested_mode == "zero_shot":
-                # FAST PATH: Skip SFT completely
-                prompt = get_dummy_prompt_wav()
-                output = model_manager.model.inference_zero_shot(text, "Speaker.", prompt, stream=True)
+                # FAST PATH: Skip SFT completely, use RAM disk prompt
+                prompt_path = model_manager.prompt_path if model_manager.prompt_path else "/tmp/dummy_prompt.wav"
+                output = model_manager.model.inference_zero_shot(text, "Speaker.", prompt_path, stream=True)
             else:
                 # DEFAULT PATH: Try SFT (keep fallback for backward compatibility)
                 try:
                     output = model_manager.model.inference_sft(text, DEFAULT_SPEAKER, stream=True)
                 except Exception as e:
                     logger.warning(f"⚠️  [{req_id}] SFT Failed ({e}). Switching to Zero-Shot Fallback.")
-                    prompt = get_dummy_prompt_wav()
-                    output = model_manager.model.inference_zero_shot(text, "Speaker.", prompt, stream=True)
+                    prompt_path = model_manager.prompt_path if model_manager.prompt_path else "/tmp/dummy_prompt.wav"
+                    output = model_manager.model.inference_zero_shot(text, "Speaker.", prompt_path, stream=True)
 
             first_item = next(output)
             output = itertools.chain([first_item], output)
