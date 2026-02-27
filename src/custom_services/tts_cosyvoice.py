@@ -866,10 +866,18 @@ class CosyVoiceTTSService(TTSService):
                 self._current_ws = ws
                 logger.debug("✅ [CosyVoice TTS] WebSocket connected")
                 
-                # Send synthesis request with text and codec
-                request = {"text": text, "codec": self.codec_name}
+                # 🟢 NEW: Read mode from env (Default to zero_shot to avoid crashes)
+                inference_mode = os.getenv("COSYVOICE_INFERENCE_MODE", "zero_shot").lower()
+                logger.debug(f"🔧 [CosyVoice TTS] Using inference mode: {inference_mode}")
+                
+                request = {
+                    "text": text,
+                    "codec": self.codec_name,
+                    "mode": inference_mode,
+                    "stream": True
+                }
                 await ws.send(json.dumps(request))
-                logger.debug(f"📤 [CosyVoice TTS] Sent request: codec={self.codec_name}")
+                logger.debug(f"📤 [CosyVoice TTS] Sent request: codec={self.codec_name} | mode={inference_mode}")
                 
                 # Process incoming messages
                 while True:

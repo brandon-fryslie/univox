@@ -33,6 +33,9 @@ MODEL_DIR = os.getenv("MODEL_DIR", "/models")
 TTS_MODEL_STREAMING = os.getenv("TTS_MODEL_STREAMING", "true").lower() == "true"
 TTS_SERVER_DEBUG_WRITE_AUDIO = os.getenv("TTS_SERVER_DEBUG_WRITE_AUDIO", "false").lower() == "true"
 
+# 🟢 NEW: Inference Mode Configuration
+TTS_DEFAULT_INFERENCE_MODE = os.getenv("COSYVOICE_INFERENCE_MODE", "sft").lower()
+
 # Codec Configuration
 # Supported codecs (comma-separated list, e.g., "opus,pcm")
 TTS_SUPPORTED_CODECS = [c.strip().lower() for c in os.getenv("TTS_SUPPORTED_CODECS", "opus,pcm").split(",")]
@@ -316,6 +319,10 @@ async def websocket_speech_stream(websocket: WebSocket):
         
         data = await websocket.receive_json()
         raw_text = data.get("text", "")
+        
+        # 🟢 1. GET MODE FROM REQUEST OR ENV
+        requested_mode = data.get("mode", TTS_DEFAULT_INFERENCE_MODE).lower()
+        
         requested_codec = data.get("codec", TTS_DEFAULT_CODEC).lower()
         
         # Validate codec against supported list
@@ -329,7 +336,7 @@ async def websocket_speech_stream(websocket: WebSocket):
         else:
             codec = PcmCodec()
         
-        logger.info(f"🎧 [{req_id}] Using codec: {requested_codec.upper()}")
+        logger.info(f"🎧 [{req_id}] Using codec: {requested_codec.upper()} | Mode: {requested_mode.upper()}")
         
         if not raw_text:
             await websocket.close(code=1000)
@@ -346,22 +353,27 @@ async def websocket_speech_stream(websocket: WebSocket):
         first_byte_time = None
         output = None
         
-        # Inference
+        # 🟢 2. OPTIMIZED INFERENCE LOGIC (Fixing the Loop)
         try:
-            output = model_manager.model.inference_sft(text, DEFAULT_SPEAKER, stream=True)
+            if requested_mode == "zero_shot":
+                # FAST PATH: Skip SFT completely
+                prompt = get_dummy_prompt_wav()
+                output = model_manager.model.inference_zero_shot(text, "Speaker.", prompt, stream=True)
+            else:
+                # DEFAULT PATH: Try SFT (keep fallback for backward compatibility)
+                try:
+                    output = model_manager.model.inference_sft(text, DEFAULT_SPEAKER, stream=True)
+                except Exception as e:
+                    logger.warning(f"⚠️  [{req_id}] SFT Failed ({e}). Switching to Zero-Shot Fallback.")
+                    prompt = get_dummy_prompt_wav()
+                    output = model_manager.model.inference_zero_shot(text, "Speaker.", prompt, stream=True)
+
             first_item = next(output)
             output = itertools.chain([first_item], output)
         except Exception as e:
-            logger.warning(f"⚠️  [{req_id}] SFT Failed ({e}). Switching to Zero-Shot Fallback.")
-            try:
-                prompt = get_dummy_prompt_wav()
-                output = model_manager.model.inference_zero_shot(text, "Speaker.", prompt, stream=True)
-                first_item = next(output)
-                output = itertools.chain([first_item], output)
-            except Exception as z_e:
-                logger.error(f"❌ [{req_id}] Generation failed: {z_e}")
-                await websocket.close(code=1011)
-                return
+            logger.error(f"❌ [{req_id}] Generation failed: {e}")
+            await websocket.close(code=1011)
+            return
 
         metrics = {"samples": 0, "chunks": 0, "bytes_sent": 0}
         all_chunks_debug = [] if TTS_SERVER_DEBUG_WRITE_AUDIO else None
