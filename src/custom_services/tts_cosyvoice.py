@@ -32,6 +32,7 @@ import json
 import os
 import time
 import wave
+import re  # Required for smart aggregation
 from abc import ABC, abstractmethod
 from typing import AsyncGenerator, Optional
 
@@ -57,6 +58,7 @@ from pipecat.frames.frames import (
     InterruptionFrame,
     TextFrame,
     LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.tts_service import TTSService
@@ -421,8 +423,9 @@ class CosyVoiceTTSService(TTSService):
             **kwargs: Additional arguments passed to parent TTSService
         """
         # Initialize parent TTSService with optimal settings
+        # 🟢 FIX: Disable default aggregation to implement Hybrid (Dynamic) logic
         super().__init__(
-            aggregate_sentences=True,   # Let TTSService handle text aggregation
+            aggregate_sentences=False,  # We handle aggregation manually
             push_text_frames=True,      # TTSService will push text frames
             push_stop_frames=True,      # TTSService will push TTSStoppedFrame
             stop_frame_timeout_s=1.0,   # Wait 1s before pushing stop frame
@@ -445,6 +448,16 @@ class CosyVoiceTTSService(TTSService):
         
         # FIX: Track the current WebSocket connection for immediate closure on cancel
         self._current_ws: Optional[WebSocketClientProtocol] = None
+        
+        # 🟢 FIX: Custom buffers for dynamic aggregation
+        self._text_buffer = ""
+        
+        # 🟢 CONFIG: Dynamic threshold for "Fast Start" -> "High Throughput"
+        # We start with a low threshold (18 chars) to get the first audio out quickly.
+        # Then we increase it to 40 chars for subsequent chunks to be more efficient.
+        self._default_min_chars = 18
+        self._active_min_chars = 40
+        self._current_threshold = self._default_min_chars
         
         # FIX: Placeholder for potential soxr resampler (if used in future)
         self._resampler = None
@@ -470,6 +483,7 @@ class CosyVoiceTTSService(TTSService):
         logger.info(f"📦 Jitter Buffer: {JITTER_BUFFER_TARGET_BYTES} bytes")
         logger.info(f"⏱️ Pacing: {TTS_PACING_DELAY}s")
         logger.info(f"🔊 Audio Gain: {TTS_AUDIO_GAIN}x")
+        logger.info(f"⚡ Smart Buffer: {self._default_min_chars} -> {self._active_min_chars} chars")
         logger.info("=" * 60)
     
     def set_codec(self, codec_name: str) -> bool:
@@ -617,6 +631,14 @@ class CosyVoiceTTSService(TTSService):
         """
         logger.info("🚫 [CosyVoice TTS] Cancelling speech synthesis")
         
+        # 🟢 FIX: Force clear all buffers immediately to prevent "ghost" speech
+        self._text_buffer = ""
+        self._current_threshold = self._default_min_chars # Reset dynamic threshold
+        
+        # Also clear parent buffer if it exists (defensive programming)
+        if hasattr(self, '_current_text'):
+            self._current_text = ""
+
         # FIX: Close any open WebSocket right away
         if self._current_ws is not None:
             try:
@@ -695,6 +717,10 @@ class CosyVoiceTTSService(TTSService):
                 logger.debug(f"⏭️ [CosyVoice TTS] Bypassing TTS for text mode")
                 await self.push_frame(frame, direction)
                 return
+            
+            # 🟢 FIX: Handle text frame manually for Smart (Hybrid) Aggregation
+            await self._handle_text_frame(frame, direction)
+            return
         
         # Handle LLMFullResponseEndFrame - pass through for text mode
         if isinstance(frame, LLMFullResponseEndFrame):
@@ -705,8 +731,95 @@ class CosyVoiceTTSService(TTSService):
                 logger.debug(f"⏭️ [CosyVoice TTS] Bypassing TTS for text mode (response end)")
                 await self.push_frame(frame, direction)
                 return
+            
+            # 🟢 FIX: Flush any remaining text in the buffer (no matter how short)
+            await self._flush_buffer()
+            await super().process_frame(frame, direction)
+            return
+
+        # 🟢 FIX: Handle Response Start to clear buffer
+        if isinstance(frame, LLMFullResponseStartFrame):
+            self._text_buffer = ""
+            self._current_threshold = self._default_min_chars # Reset threshold
+            await super().process_frame(frame, direction)
+            return
         
         await super().process_frame(frame, direction)
+
+    # 🟢 FIX: Smart (Hybrid) Aggregation Logic
+    async def _handle_text_frame(self, frame: TextFrame, direction: FrameDirection):
+        """
+        Accumulate text and flush using a dynamic threshold strategy.
+        
+        1. Fast Start: Initially flush small chunks (~18 chars) to reduce TTFB.
+        2. High Throughput: After the first chunk, flush larger chunks (~40 chars)
+           to improve generation efficiency and smoothness.
+        3. Punctuation: Always split on punctuation boundaries.
+        """
+        text = frame.text
+        if not text: return
+
+        # Append incoming text to our internal buffer
+        self._text_buffer += text
+        
+        # Split buffer by ANY punctuation to analyze segments
+        # Regex keeps the punctuation in the result list
+        parts = re.split(r'([.,!?;：，。！？]+)', self._text_buffer)
+        
+        # If we have fewer than 2 parts, we don't have a complete segment yet.
+        if len(parts) < 2:
+            return
+
+        new_buffer = ""
+        
+        # Iterate over pairs: [Text, Punctuation]
+        for i in range(0, len(parts) - 1, 2):
+            text_chunk = parts[i]
+            punct_chunk = parts[i+1]
+            full_segment = text_chunk + punct_chunk
+            
+            # Combine this segment with whatever we are currently holding in the temporary new buffer
+            candidate_chunk = new_buffer + full_segment
+            
+            # 🟢 LOGIC: Should we flush this candidate?
+            
+            # Condition A: Strong Punctuation (End of Sentence)
+            # If the punctuation is a period, question mark, or exclamation, we flush immediately.
+            is_strong = bool(re.search(r'[.?!。！？]', punct_chunk))
+            
+            # Condition B: Dynamic Buffer Length
+            # Use the current dynamic threshold (starts low, gets high)
+            is_long = len(candidate_chunk) > self._current_threshold
+            
+            if is_strong or is_long:
+                if candidate_chunk.strip():
+                    # Flush this batch to TTS
+                    async for audio_frame in self.run_tts(candidate_chunk):
+                        await self.push_frame(audio_frame, FrameDirection.DOWNSTREAM)
+                    
+                    # 🟢 Increase threshold for next chunks (optimization)
+                    # Once we have sent audio, we can afford to buffer more for better RTF
+                    self._current_threshold = self._active_min_chars
+                    
+                # Reset temp buffer since we flushed
+                new_buffer = ""
+            else:
+                # Keep accumulating into temp buffer
+                new_buffer = candidate_chunk
+        
+        # The remaining part (after the last punctuation) + any held-back segments
+        # goes back into the main state buffer to await more text
+        remaining_text = parts[-1]
+        self._text_buffer = new_buffer + remaining_text
+
+    async def _flush_buffer(self):
+        """Flush any remaining text in the buffer."""
+        if self._text_buffer.strip():
+            logger.debug(f"🧹 [CosyVoice TTS] Flushing remainder: '{self._text_buffer}'")
+            async for audio_frame in self.run_tts(self._text_buffer):
+                await self.push_frame(audio_frame, FrameDirection.DOWNSTREAM)
+        self._text_buffer = ""
+        self._current_threshold = self._default_min_chars # Reset for next turn
     
     # -------------------------------------------------------------------------
     # Core TTS Implementation (Abstract Method)
@@ -866,25 +979,23 @@ class CosyVoiceTTSService(TTSService):
                 self._current_ws = ws
                 logger.debug("✅ [CosyVoice TTS] WebSocket connected")
                 
-                # 🟢 NEW: Read mode from env (Default to zero_shot to avoid crashes)
-                inference_mode = os.getenv("COSYVOICE_INFERENCE_MODE", "zero_shot").lower()
-                logger.debug(f"🔧 [CosyVoice TTS] Using inference mode: {inference_mode}")
-                
+                # Send synthesis request with text and codec
+                # 🟢 FIX: Send Zero-Shot Mode Explicitly
                 request = {
-                    "text": text,
+                    "text": text, 
                     "codec": self.codec_name,
-                    "mode": inference_mode,
+                    "mode": "zero_shot",  # Force Zero-Shot mode for dynamic lists
                     "stream": True
                 }
                 await ws.send(json.dumps(request))
-                logger.debug(f"📤 [CosyVoice TTS] Sent request: codec={self.codec_name} | mode={inference_mode}")
+                logger.debug(f"📤 [CosyVoice TTS] Sent request: codec={self.codec_name} | mode=zero_shot")
                 
                 # Process incoming messages
                 while True:
-                    # FIX: Check for cancellation before each recv
+                    # 🟢 FIX: Raise CancelledError immediately to break deadlock
                     if asyncio.current_task().cancelled():
-                        logger.debug("🚫 [CosyVoice TTS] Cancellation detected, breaking WebSocket loop")
-                        break
+                        logger.debug("🚫 [CosyVoice TTS] Cancellation detected - raising immediately")
+                        raise asyncio.CancelledError()
                     
                     try:
                         # Use a timeout so we can periodically check cancellation
@@ -943,7 +1054,8 @@ class CosyVoiceTTSService(TTSService):
                         break
                         
         except asyncio.CancelledError:
-            logger.debug("🚫 [CosyVoice TTS] WebSocket streaming cancelled")
+            logger.debug("🚫 [CosyVoice TTS] WebSocket streaming cancelled (clean exit)")
+            # 🟢 FIX: Re-raise to prevent falling through to jitter buffer flush
             raise
         except Exception as e:
             logger.error(f"❌ [CosyVoice TTS] WebSocket error: {e}")
@@ -957,7 +1069,7 @@ class CosyVoiceTTSService(TTSService):
             # FIX: Always clear the stored websocket reference
             self._current_ws = None
         
-        # Flush any remaining buffered audio
+        # Flush any remaining buffered audio (only if NOT cancelled)
         if jitter_buffer:
             logger.debug(f"🧹 [CosyVoice TTS] Flushing {len(jitter_buffer)} remaining chunks")
             for chunk in jitter_buffer:

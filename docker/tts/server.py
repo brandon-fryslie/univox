@@ -305,7 +305,7 @@ async def health():
     return {
         "status": "healthy",
         "default_codec": TTS_DEFAULT_CODEC,
-        "supported_codecs": TTS_SUPPORTED_CODECS,
+        "default_mode": TTS_DEFAULT_INFERENCE_MODE,
         "device": model_manager.device
     }
 
@@ -353,7 +353,7 @@ async def websocket_speech_stream(websocket: WebSocket):
         first_byte_time = None
         output = None
         
-        # 🟢 2. OPTIMIZED INFERENCE LOGIC (Fixing the Loop)
+        # 🟢 2. OPTIMIZED INFERENCE LOGIC
         try:
             if requested_mode == "zero_shot":
                 # FAST PATH: Skip SFT completely
@@ -383,6 +383,11 @@ async def websocket_speech_stream(websocket: WebSocket):
         rep_filter = RepetitionFilter(history_size=8)
         
         for item in output:
+            # 🟢 FIX: Check for client disconnection/orphan state
+            if websocket.client_state.name == "DISCONNECTED":
+                logger.warning(f"🛑 [{req_id}] Client disconnected - stopping generation")
+                break
+
             if "tts_speech" in item:
                 audio_tensor = item["tts_speech"]
                 if audio_tensor.dim() > 1: audio_tensor = audio_tensor.reshape(-1)
@@ -411,11 +416,16 @@ async def websocket_speech_stream(websocket: WebSocket):
                     latency_ms = (first_byte_time - start_time) * 1000
                     logger.info(f"⚡ [{req_id}] First chunk: {latency_ms:.0f}ms")
 
-                for packet in encoded_packets:
-                    metrics["chunks"] += 1
-                    metrics["bytes_sent"] += len(packet)
-                    if all_chunks_debug != None: all_chunks_debug.append(packet)
-                    await websocket.send_bytes(packet)
+                # 🟢 FIX: Wrap send in try/except to catch dropped connections
+                try:
+                    for packet in encoded_packets:
+                        metrics["chunks"] += 1
+                        metrics["bytes_sent"] += len(packet)
+                        if all_chunks_debug != None: all_chunks_debug.append(packet)
+                        await websocket.send_bytes(packet)
+                except Exception as e:
+                    logger.warning(f"🛑 [{req_id}] Send failed (client likely gone): {e}")
+                    break
 
         total_time = time.time() - start_time
         audio_duration = metrics["samples"] / MODEL_SAMPLE_RATE
