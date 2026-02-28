@@ -855,9 +855,10 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
       // Save session state
       sessionStorage.setItem(GENIE_SESSION_KEY, "true");
 
-      // If manually connecting, open the window. If reconnecting, stay closed (button state) or open depending on pref? 
-      // For now, let's open it to show it worked.
-      setIsOpen(true);
+      // If manually connecting, open the window. If reconnecting, stay closed.
+      if (!isAutoReconnect) {
+        setIsOpen(true);
+      }
 
     } catch (error: any) {
       console.error("Connection failed:", error);
