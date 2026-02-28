@@ -66,6 +66,8 @@ from pipecat.frames.frames import (
     UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
     TTSAudioRawFrame,
+    LLMFullResponseStartFrame,
+    LLMFullResponseEndFrame,
 )
 
 # Custom Services
@@ -209,7 +211,8 @@ def register_event_handlers(
         llm=None, 
         context=None, 
         keyword_interrupter=None,
-        input_manager=None  # <--- Added missing argument
+        input_manager=None,
+        chat_publisher=None  # <--- Added chat_publisher
     ):
     """
     Register all LiveKit transport event handlers.
@@ -225,6 +228,7 @@ def register_event_handlers(
         context: LLM context (for conversation history)
         keyword_interrupter: Keyword interrupter instance
         input_manager: InputManager instance (for text handling)
+        chat_publisher: TextOutputService instance (for pushing responses to chat)
     """
     # Track shutdown task to cancel if participant reconnects
     import asyncio
@@ -324,13 +328,15 @@ def register_event_handlers(
         await asyncio.sleep(1)
         await transport.unmute_participant(p_id)
         
-        # Queue StartFrame to re-initialize all downstream processors.
-        # This ensures LLMUserAggregator and other processors have _started=True
-        # before we push the greeting TextFrame.
-        logger.info("🎬 [Pipeline] Queuing StartFrame for participant initialization")
+        # Queue frames to the pipeline.
+        # This ensures the greeting is both spoken (TTS) and logged to chat (TextOutputService).
+        logger.info("🎬 [Pipeline] Queuing StartFrame and Greeting for participant initialization")
         await task.queue_frame(StartFrame())
+        await task.queue_frame(LLMFullResponseStartFrame())
         await task.queue_frame(TextFrame(GREETING_MESSAGE))
-        logger.info(f"👋 [Greeting] Queued greeting for participant: {p_id}")
+        await task.queue_frame(LLMFullResponseEndFrame())
+        
+        logger.info(f"👋 [Greeting] Queued framed greeting for participant: {p_id}")
 
     @transport.event_handler("on_audio_track_subscribed")
     async def on_audio_track_subscribed(transport, track, publication=None, participant=None):
@@ -868,7 +874,8 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         llm=llm, 
         context=context, 
         keyword_interrupter=keyword_interrupter,
-        input_manager=input_manager # Pass the manager to handlers
+        input_manager=input_manager, # Pass the manager to handlers
+        chat_publisher=chat_publisher # Pass the publisher to handlers
     )
     
     # -------------------------------------------------------------------------
