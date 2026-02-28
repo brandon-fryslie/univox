@@ -110,6 +110,10 @@ TTS_CLIENT_DEBUG_WRITE_AUDIO = os.getenv("TTS_CLIENT_DEBUG_WRITE_AUDIO", "false"
 # Audio codec: 'opus' (compressed, lower bandwidth) or 'pcm' (uncompressed, higher quality)
 TTS_DEFAULT_CODEC = os.getenv("TTS_DEFAULT_CODEC", "opus").lower()
 
+# 🟢 CONFIG: Inference Mode (Defaulting to ZERO_SHOT to fix crashes)
+# Although we read the env var, we fallback to 'zero_shot' if 'sft' is causing issues.
+TTS_INFERENCE_MODE = os.getenv("COSYVOICE_INFERENCE_MODE", "zero_shot").lower()
+
 # Jitter buffer size in bytes - larger = smoother playback, higher latency
 # Profile-specific: quality=8192, balanced=4096, efficiency=2048
 JITTER_BUFFER_TARGET_BYTES = int(_get_profile_value(
@@ -161,6 +165,7 @@ WEBRTC_FRAME_DURATION = 0.02
 def _log_profile_configuration():
     """Log the current profile configuration for debugging."""
     logger.info(f"📊 [CosyVoice TTS] Profile: {COSYVOICE_PROFILE.upper()}")
+    logger.info(f"📊 [CosyVoice TTS] Mode: {TTS_INFERENCE_MODE.upper()}")
     logger.info(f"📊 [CosyVoice TTS] Jitter Buffer: {JITTER_BUFFER_TARGET_BYTES} bytes")
     logger.info(f"📊 [CosyVoice TTS] WS Chunk Size: {WS_CHUNK_SIZE} bytes")
     logger.info(f"📊 [CosyVoice TTS] Pacing Delay: {TTS_PACING_DELAY}s")
@@ -423,9 +428,9 @@ class CosyVoiceTTSService(TTSService):
             **kwargs: Additional arguments passed to parent TTSService
         """
         # Initialize parent TTSService with optimal settings
-        # 🟢 FIX: Disable default aggregation to implement Hybrid (Dynamic) logic
+        # 🟢 FIX: Disable aggregation to implement greedy (comma-aware) logic
         super().__init__(
-            aggregate_sentences=False,  # We handle aggregation manually
+            aggregate_sentences=False,
             push_text_frames=True,      # TTSService will push text frames
             push_stop_frames=True,      # TTSService will push TTSStoppedFrame
             stop_frame_timeout_s=1.0,   # Wait 1s before pushing stop frame
@@ -449,15 +454,19 @@ class CosyVoiceTTSService(TTSService):
         # FIX: Track the current WebSocket connection for immediate closure on cancel
         self._current_ws: Optional[WebSocketClientProtocol] = None
         
-        # 🟢 FIX: Custom buffers for dynamic aggregation
+        # 🟢 FIX: Custom buffer for greedy aggregation
         self._text_buffer = ""
         
         # 🟢 CONFIG: Dynamic threshold for "Fast Start" -> "High Throughput"
-        # We start with a low threshold (18 chars) to get the first audio out quickly.
-        # Then we increase it to 40 chars for subsequent chunks to be more efficient.
         self._default_min_chars = 18
-        self._active_min_chars = 40
+        self._active_min_chars = 120 
         self._current_threshold = self._default_min_chars
+        
+        # 🟢 NEW: Parallel Pipeline Queues
+        # _playback_queue holds asyncio.Queues, each containing frames from one TTS request.
+        # This allows us to start Request B while Request A is still playing.
+        self._playback_queue = asyncio.Queue()
+        self._playback_task = None
         
         # FIX: Placeholder for potential soxr resampler (if used in future)
         self._resampler = None
@@ -540,6 +549,11 @@ class CosyVoiceTTSService(TTSService):
         """
         logger.debug("🧹 [CosyVoice TTS] Starting cleanup")
         
+        # 🟢 NEW: Cancel playback task
+        if self._playback_task:
+            self._playback_task.cancel()
+            self._playback_task = None
+            
         # 1. Close any open WebSocket
         if self._current_ws is not None:
             try:
@@ -593,6 +607,11 @@ class CosyVoiceTTSService(TTSService):
         await super().start(frame)
         await self._ensure_session()
         
+        # 🟢 NEW: Start the background playback consumer
+        if self._playback_task is None or self._playback_task.done():
+            self._playback_task = asyncio.create_task(self._playback_consumer())
+            logger.info("🚀 [CosyVoice TTS] Playback pipeline started")
+        
         if self._enable_local_playback:
             await self._player.initialize(WEBRTC_SAMPLE_RATE)
             logger.debug("🔊 [CosyVoice TTS] Local playback enabled")
@@ -609,6 +628,11 @@ class CosyVoiceTTSService(TTSService):
         Args:
             frame: The EndFrame from the pipeline
         """
+        # 🟢 NEW: Stop playback task
+        if self._playback_task:
+            self._playback_task.cancel()
+            self._playback_task = None
+            
         await self._player.shutdown()
         
         if self._session and not self._session.closed:
@@ -638,6 +662,11 @@ class CosyVoiceTTSService(TTSService):
         # Also clear parent buffer if it exists (defensive programming)
         if hasattr(self, '_current_text'):
             self._current_text = ""
+
+        # 🟢 NEW: Clear the playback queue (drop pending audio)
+        while not self._playback_queue.empty():
+            try: self._playback_queue.get_nowait()
+            except Exception: pass
 
         # FIX: Close any open WebSocket right away
         if self._current_ws is not None:
@@ -752,7 +781,7 @@ class CosyVoiceTTSService(TTSService):
         Accumulate text and flush using a dynamic threshold strategy.
         
         1. Fast Start: Initially flush small chunks (~18 chars) to reduce TTFB.
-        2. High Throughput: After the first chunk, flush larger chunks (~40 chars)
+        2. High Throughput: After the first chunk, flush larger chunks (~120 chars)
            to improve generation efficiency and smoothness.
         3. Punctuation: Always split on punctuation boundaries.
         """
@@ -767,12 +796,14 @@ class CosyVoiceTTSService(TTSService):
         parts = re.split(r'([.,!?;：，。！？]+)', self._text_buffer)
         
         # If we have fewer than 2 parts, we don't have a complete segment yet.
+        # (part[0] is text, part[1] would be punctuation). Keep buffering.
         if len(parts) < 2:
             return
 
         new_buffer = ""
         
         # Iterate over pairs: [Text, Punctuation]
+        # We stop at len(parts) - 1 so we handle the last full pair
         for i in range(0, len(parts) - 1, 2):
             text_chunk = parts[i]
             punct_chunk = parts[i+1]
@@ -793,9 +824,8 @@ class CosyVoiceTTSService(TTSService):
             
             if is_strong or is_long:
                 if candidate_chunk.strip():
-                    # Flush this batch to TTS
-                    async for audio_frame in self.run_tts(candidate_chunk):
-                        await self.push_frame(audio_frame, FrameDirection.DOWNSTREAM)
+                    # 🟢 NEW: Eagerly fetch this chunk in background
+                    self._eager_fetch(candidate_chunk)
                     
                     # 🟢 Increase threshold for next chunks (optimization)
                     # Once we have sent audio, we can afford to buffer more for better RTF
@@ -804,7 +834,7 @@ class CosyVoiceTTSService(TTSService):
                 # Reset temp buffer since we flushed
                 new_buffer = ""
             else:
-                # Keep accumulating into temp buffer
+                # Keep accumulating into temp buffer (it was a comma but too short)
                 new_buffer = candidate_chunk
         
         # The remaining part (after the last punctuation) + any held-back segments
@@ -816,10 +846,63 @@ class CosyVoiceTTSService(TTSService):
         """Flush any remaining text in the buffer."""
         if self._text_buffer.strip():
             logger.debug(f"🧹 [CosyVoice TTS] Flushing remainder: '{self._text_buffer}'")
-            async for audio_frame in self.run_tts(self._text_buffer):
-                await self.push_frame(audio_frame, FrameDirection.DOWNSTREAM)
+            # 🟢 NEW: Eagerly fetch remainder
+            self._eager_fetch(self._text_buffer)
         self._text_buffer = ""
         self._current_threshold = self._default_min_chars # Reset for next turn
+
+    # 🟢 NEW: Eager Fetching Logic (Parallel Pipeline)
+    def _eager_fetch(self, text: str):
+        """
+        Starts downloading audio for 'text' immediately in a background task.
+        Pushes a (queue, task) tuple to the playback queue so order is preserved.
+        """
+        logger.info(f"⚡ [CosyVoice TTS] Eager fetching: '{text[:30]}...'")
+        
+        # Create a queue specifically for frames from this request
+        frame_queue = asyncio.Queue()
+        
+        # Define the producer that fills this queue
+        async def producer():
+            try:
+                # Reuse the existing generation logic
+                async for frame in self.run_tts(text):
+                    await frame_queue.put(frame)
+            finally:
+                # Signal end of this chunk
+                await frame_queue.put(None)
+        
+        # Start producer immediately
+        asyncio.create_task(producer())
+        
+        # Add the frame queue to the playback queue to maintain order
+        self._playback_queue.put_nowait(frame_queue)
+
+    # 🟢 NEW: Playback Consumer (Parallel Pipeline)
+    async def _playback_consumer(self):
+        """
+        Reads from _playback_queue sequentially and pushes frames downstream.
+        This ensures audio plays in order (A -> B -> C) even if B downloaded while A was playing.
+        """
+        while True:
+            try:
+                # Wait for the next audio source (a queue of frames)
+                frame_queue = await self._playback_queue.get()
+                
+                # Drain the frame queue until None (end of chunk)
+                while True:
+                    frame = await frame_queue.get()
+                    if frame is None:
+                        break
+                    
+                    # Push downstream to transport
+                    await self.push_frame(frame, FrameDirection.DOWNSTREAM)
+                    
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.error(f"❌ [CosyVoice TTS] Playback error: {e}")
+                await asyncio.sleep(0.1)
     
     # -------------------------------------------------------------------------
     # Core TTS Implementation (Abstract Method)
@@ -980,15 +1063,15 @@ class CosyVoiceTTSService(TTSService):
                 logger.debug("✅ [CosyVoice TTS] WebSocket connected")
                 
                 # Send synthesis request with text and codec
-                # 🟢 FIX: Send Zero-Shot Mode Explicitly
+                # 🟢 FIX: RESTORED CONFIG & MODE SELECTION
                 request = {
-                    "text": text, 
+                    "text": text,
                     "codec": self.codec_name,
-                    "mode": "zero_shot",  # Force Zero-Shot mode for dynamic lists
+                    "mode": TTS_INFERENCE_MODE, # Use Env Var (default 'zero_shot')
                     "stream": True
                 }
                 await ws.send(json.dumps(request))
-                logger.debug(f"📤 [CosyVoice TTS] Sent request: codec={self.codec_name} | mode=zero_shot")
+                logger.debug(f"📤 [CosyVoice TTS] Sent request: codec={self.codec_name} | mode={TTS_INFERENCE_MODE}")
                 
                 # Process incoming messages
                 while True:

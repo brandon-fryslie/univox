@@ -35,7 +35,7 @@ TTS_MODEL_STREAMING = os.getenv("TTS_MODEL_STREAMING", "true").lower() == "true"
 TTS_SERVER_DEBUG_WRITE_AUDIO = os.getenv("TTS_SERVER_DEBUG_WRITE_AUDIO", "false").lower() == "true"
 
 # Inference Mode Configuration
-TTS_DEFAULT_INFERENCE_MODE = os.getenv("COSYVOICE_INFERENCE_MODE", "sft").lower()
+TTS_DEFAULT_INFERENCE_MODE = os.getenv("COSYVOICE_INFERENCE_MODE", "zero_shot").lower()
 
 # Codec Configuration
 # Supported codecs (comma-separated list, e.g., "opus,pcm")
