@@ -666,7 +666,7 @@ class KeywordInterrupter(FrameProcessor):
         LIGHTWEIGHT SNIFFER: Just queue raw bytes. 
         """
         # Always log first few frames to confirm audio is flowing
-        if self._frame_count < 5:
+        if self._frame_count < 3:
             logger.info(f"AUDIO [KeywordInterrupter] Received audio frame #{self._frame_count}: {len(frame.audio)} bytes")
             self._frame_count += 1
         
