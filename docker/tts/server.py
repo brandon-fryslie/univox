@@ -9,7 +9,7 @@ import io
 import time
 import wave
 import asyncio
-import shutil  # <--- Added for RAM disk copy
+import shutil
 import torch
 import torchaudio
 import numpy as np
@@ -275,11 +275,9 @@ async def lifespan(app: FastAPI):
 
         os.chdir(MODEL_DIR)
         
-        spk2info_path = os.path.join(MODEL_DIR, 'spk2info.pt')
-        if os.path.exists(spk2info_path):
-            os.remove(spk2info_path)
-        generate_synthetic_spk2info(MODEL_DIR)
-
+        # 🟢 MODIFIED: Generate spk2info in /app to avoid PermissionError in /models
+        generate_synthetic_spk2info("/app")
+        
         from cosyvoice.cli.cosyvoice import AutoModel
         model_manager.model = AutoModel(model_dir=MODEL_DIR)
         model_manager.device = "cuda" if torch.cuda.is_available() else "cpu"
