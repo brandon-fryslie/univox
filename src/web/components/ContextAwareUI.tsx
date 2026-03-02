@@ -612,6 +612,7 @@ const RoomContent = ({
   isThinking,      // <--- New Prop
   setIsThinking,   // <--- New Prop
   onAgentChunk,    // 🟢 CHANGE 5: Pass new callback
+  onAgentStart,    // 🟢 CHANGE 6: Pass Start Callback
 }: {
   isOpen: boolean;
   isFullScreen: boolean;
@@ -629,6 +630,7 @@ const RoomContent = ({
   isThinking: boolean;               // <--- Type
   setIsThinking: (v: boolean) => void; // <--- Type
   onAgentChunk: (text: string) => void; // <--- Type
+  onAgentStart: () => void; // <--- Type
 }) => {
 
   // NEW: Force mute tracks when Minimized (isOpen = false)
@@ -655,6 +657,12 @@ const RoomContent = ({
           if (json.type === "bot_started_speaking" || json.message === "bot_started_speaking") {
             setIsThinking(false);
           }
+          
+          // 🟢 NEW: Handle start event to reset UI bubble
+          if (json.type === "agent_response_start") {
+             setIsThinking(false);
+             onAgentStart(); // Tell UI to create a fresh bubble
+          }
           // 🟢 NEW: Handle buffered text updates
           if (json.type === "agent_text_buffer") {
              onAgentChunk(json.text);
@@ -669,7 +677,7 @@ const RoomContent = ({
     return () => {
       room.off(RoomEvent.DataReceived, handleDataReceived);
     };
-  }, [room, setIsThinking, onAgentChunk]);
+  }, [room, setIsThinking, onAgentChunk, onAgentStart]);
 
   useEffect(() => {
     if (!localParticipant) return;
@@ -924,9 +932,13 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
     }
   }, [token, hasConnected]);
 
+  // 🟢 NEW: Handles Agent Start Event to create a clean bubble
+  const handleAgentStart = useCallback(() => {
+     setMessages(prev => [...prev, { id: Date.now().toString(), text: "", sender: "bot", timestamp: new Date() }]);
+  }, []);
+
   // 🟢 NEW: Handle Agent Chunks (Append to last message)
   const handleAgentChunk = useCallback((text: string) => {
-    setIsThinking(false);
     setMessages(prev => {
       const lastMsg = prev[prev.length - 1];
       // Append if last msg is bot
@@ -947,7 +959,8 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
     wakeWords: WAKE_WORDS,
     interruptWords: INTERRUPT_WORDS,
     existingRoom: roomRef.current,
-    onAgentMessage: (text) => setMessages(prev => [...prev, { id: Date.now().toString(), text, sender: "bot", timestamp: new Date() }]),
+    // 🟢 CHANGE: Disable built-in handling to avoid double-text, rely on events
+    onAgentMessage: (text) => {}, 
     onUserMessage: (text) => setMessages(prev => [...prev, { id: Date.now().toString(), text, sender: "user", timestamp: new Date() }]),
     onConnectionStateChange: (status) => {
       const map: any = { connected: "Connected", reconnecting: "Reconnecting...", disconnected: "Disconnected" };
@@ -1262,6 +1275,7 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
               isThinking={isThinking}      // 🟢 CHANGE 8: Pass State
               setIsThinking={setIsThinking} // 🟢 CHANGE 8: Pass Setter
               onAgentChunk={handleAgentChunk} // 🟢 CHANGE 9: Pass Chunk Handler
+              onAgentStart={handleAgentStart} // 🟢 CHANGE 10: Pass Start Handler
             />
           </LiveKitRoom>
         )}

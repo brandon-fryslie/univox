@@ -18,6 +18,7 @@ import json
 import socket
 import asyncio
 import time
+import re
 from urllib.parse import urlparse
 from typing import Optional, Tuple
 
@@ -93,7 +94,7 @@ from custom_services.stt_sensevoice import SenseVoiceSTTService
 from custom_services.tts_cosyvoice import CosyVoiceTTSService
 from custom_services.keyword_interrupter import KeywordInterrupter
 from custom_services.text_output_service import TextOutputService
-from custom_services.input_manager import InputManager  # <--- NEW IMPORT
+from custom_services.input_manager import InputManager
 
 
 # =============================================================================
@@ -220,13 +221,14 @@ class TunableTextOutputService(FrameProcessor):
         self._buffer_len = 0
 
     async def process_frame(self, frame, direction):
+        # 🟢 CRITICAL: Must call super to allow StartFrame propagation to keep pipeline healthy
         await super().process_frame(frame, direction)
 
-        # 🟢 CRITICAL FIX: Push frame downstream IMMEDIATELY
-        # This ensures TTS gets the text ASAP to start generating audio
+        # 🟢 Pass frame downstream FIRST (to SentenceAggregator -> TTS)
+        # We push immediately so TTS can start processing while we buffer for UI
         await self.push_frame(frame, direction)
 
-        # Handle Buffering only for UI (JSON events)
+        # 🟢 Then handle UI side-effects (JSON stream)
         if isinstance(frame, TextFrame):
             self._buffer.append(frame.text)
             self._buffer_len += len(frame.text)
@@ -235,6 +237,11 @@ class TunableTextOutputService(FrameProcessor):
             if self._buffer_len >= self.buffer_size or any(p in frame.text for p in [".", "!", "?", "\n"]):
                 await self._publish_buffer()
                 
+        elif isinstance(frame, LLMFullResponseStartFrame):
+            # Tell UI to start a new message block
+            payload = json.dumps({"type": "agent_response_start"})
+            await self._send_payload(payload)
+            
         elif isinstance(frame, LLMFullResponseEndFrame):
             await self._publish_buffer()
 
@@ -244,8 +251,11 @@ class TunableTextOutputService(FrameProcessor):
         self._buffer = []
         self._buffer_len = 0
         
-        # Send partial chunk to frontend
+        logger.debug(f"💬 [UI Chat] Sending chunk: '{text}'")
         payload = json.dumps({"type": "agent_text_buffer", "text": text})
+        await self._send_payload(payload)
+        
+    async def _send_payload(self, payload):
         if hasattr(self.transport, "_client") and self.transport._client and self.transport._client.room:
             try:
                 await self.transport._client.room.local_participant.publish_data(
@@ -253,7 +263,80 @@ class TunableTextOutputService(FrameProcessor):
                     reliable=True
                 )
             except Exception as e:
-                logger.warning(f"Failed to publish buffer: {e}")
+                logger.warning(f"Failed to publish UI buffer: {e}")
+
+# 🟢 Smart Sentence Aggregator for Streaming TTS
+# Aggregates tokens into sentences to reduce TTS latency while maintaining prosody.
+class SentenceAggregator(FrameProcessor):
+    def __init__(self, min_buffer_size=80, flush_timeout=3.0):
+        super().__init__()
+        self._buffer = ""
+        self.min_buffer_size = min_buffer_size
+        self.flush_timeout = flush_timeout
+        self._buffer_start_time = 0.0 # Track age of buffered text
+        
+    async def process_frame(self, frame, direction):
+        # 🟢 CRITICAL: Must call super to allow pipeline start
+        await super().process_frame(frame, direction)
+
+        if isinstance(frame, TextFrame):
+            # 🟢 DEBUG: Log raw tokens directly from LLM
+            logger.debug(f"🔤 [LLM Token] '{frame.text}'") 
+            
+            if not self._buffer:
+                self._buffer_start_time = time.time()
+                
+            self._buffer += frame.text
+            
+            while True:
+                # 1. Strong Split: Always split on sentence terminators (. ! ?)
+                # 🟢 UPDATE: Added Chinese punctuation [。！？] without requirement for trailing space
+                match = re.search(r'(?:[.!?](?:\s|$)|[。！？])', self._buffer)
+                
+                # 2. Weak Split (Latency Protection):
+                # Trigger if:
+                # a) Buffer is HUGE (> min_buffer_size)
+                # b) Buffer is STALE (> flush_timeout seconds)
+                if not match:
+                    is_full = len(self._buffer) > self.min_buffer_size
+                    is_stale = (time.time() - self._buffer_start_time) > self.flush_timeout
+                    
+                    if is_full or is_stale:
+                        # 🟢 UPDATE: Added Chinese punctuation [，；：]
+                        # Find the LAST comma to ensure we send the biggest possible chunk
+                        matches = list(re.finditer(r'(?:[,:;](?:\s|$)|[，；：])', self._buffer))
+                        if matches:
+                            match = matches[-1] # Take the LAST match to ensure max context
+                
+                if match:
+                    end = match.end()
+                    sentence = self._buffer[:end]
+                    self._buffer = self._buffer[end:]
+                    
+                    # Update start time for the remaining buffer (if any)
+                    self._buffer_start_time = time.time()
+                    
+                    if sentence.strip():
+                        logger.info(f"🗣️ [TTS Queue] Sending chunk: '{sentence.strip()}'")
+                        await self.push_frame(TextFrame(sentence), direction)
+                else:
+                    break
+                    
+        elif isinstance(frame, LLMFullResponseEndFrame):
+            # Flush any remaining text
+            if self._buffer.strip():
+                logger.info(f"🗣️ [TTS Queue] Flushing final chunk: '{self._buffer.strip()}'")
+                await self.push_frame(TextFrame(self._buffer), direction)
+            self._buffer = ""
+            await self.push_frame(frame, direction)
+            
+        elif isinstance(frame, LLMFullResponseStartFrame):
+            self._buffer = ""
+            await self.push_frame(frame, direction)
+            
+        else:
+            # Pass through other frames (like AudioRawFrame, etc)
+            await self.push_frame(frame, direction)
 
 # =============================================================================
 # TRANSPORT MONITOR (Debug Tool)
@@ -280,7 +363,7 @@ class TransportMonitor(FrameProcessor):
         elif isinstance(frame, TranscriptionFrame):
             logger.info(f"🔍 [TransportMonitor] {frame_type}: '{frame.text[:200]}...' | Dir: {direction}")
         elif isinstance(frame, TextFrame):
-            logger.info(f"🔍 [TransportMonitor] {frame_type}: '{frame.text[:200]}...' | Dir: {direction}")
+            pass # Keep console clean, rely on SentenceAggregator logs
         elif isinstance(frame, LLMFullResponseStartFrame):
             logger.info(f"🔍 [TransportMonitor] {frame_type} | Dir: {direction}")
         else:
@@ -852,8 +935,8 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
                 voice_id=el_voice_id,
                 model=el_model_id,
                 # Optional: ElevenLabs optimization settings
-                # stability=0.5,
-                # similarity_boost=0.75
+                stability=0.5,
+                similarity_boost=0.75
             )
             logger.info(f"✅ [TTS] ElevenLabs Initialized (Voice: {el_voice_id})")
         except NameError:
@@ -962,6 +1045,14 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     chat_buffer_size = int(os.getenv("CHAT_BUFFER_SIZE", "30"))
     chat_publisher = TunableTextOutputService(transport, room_name=room_name, buffer_size=chat_buffer_size)
     
+    # 🟢 NEW: Sentence Aggregator
+    # Aggregates tokens for TTS to prevent "choppy" output while enabling streaming
+    tts_buffer_size = int(os.getenv("TTS_SENTENCE_BUFFER_SIZE", "80"))
+    # 🟢 ADDED: Configurable timeout for flushing audio
+    tts_flush_timeout = float(os.getenv("TTS_FLUSH_TIMEOUT", "3.0")) 
+    sentence_aggregator = SentenceAggregator(min_buffer_size=tts_buffer_size, flush_timeout=tts_flush_timeout)
+    logger.info(f"🗣️ [TTS] Buffer: {tts_buffer_size} chars | Timeout: {tts_flush_timeout}s")
+
     pipeline_processors: list[FrameProcessor] = [
         transport.input(),      
     ]
@@ -974,8 +1065,9 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         input_manager,          # Routes voice/text inputs, sets output mode
         user_aggregator,
         llm,
-        chat_publisher,         # Captures TextFrames for chat history (before transport.output)
-        tts,
+        chat_publisher,         # 1. Immediate UI updates (JSON) + Fast push downstream
+        sentence_aggregator,    # 2. Aggregates tokens into sentences for TTS
+        tts,                    # 3. TTS receives full sentences (Good prosody + Low Latency)
         transport.output(),
         assistant_aggregator,
     ])
