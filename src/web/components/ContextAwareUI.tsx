@@ -247,6 +247,34 @@ const LiveKitVoiceControls = ({
   const ENABLE_WAKE_WORDS = process.env.NEXT_PUBLIC_ENABLE_WAKE_WORDS === 'true';
   const ENABLE_BARGE_IN = process.env.NEXT_PUBLIC_ENABLE_BARGE_IN === 'true';
 
+  // 🟢 NEW: The "Beep" Trick (Psychological Padding)
+  // Plays a subtle chime when mic activates, encouraging user to wait briefly.
+  const playActivationSound = useCallback(() => {
+    try {
+      const AudioContext = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioContext) return;
+      const ctx = new AudioContext();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+
+      // Pleasant "On" chime
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(440, ctx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.15);
+
+      gain.gain.setValueAtTime(0.1, ctx.currentTime);
+      gain.gain.linearRampToValueAtTime(0, ctx.currentTime + 0.15);
+
+      osc.start();
+      osc.stop(ctx.currentTime + 0.15);
+    } catch (e) {
+      console.error("Audio chime failed", e);
+    }
+  }, []);
+
   useEffect(() => {
     const isChromium = typeof window !== "undefined" && !!(window as any).chrome;
     setIsChrome(isChromium);
@@ -298,12 +326,13 @@ const LiveKitVoiceControls = ({
       if (!localParticipant) return;
       if (localParticipant.isMicrophoneEnabled === isOpen) return;
       try {
+        if (isOpen) playActivationSound(); // 🟢 ADDED: Play beep on activation
         await localParticipant.setMicrophoneEnabled(isOpen);
       } catch (e) {
         console.error(e);
       }
     },
-    [localParticipant]
+    [localParticipant, playActivationSound]
   );
 
   const resetAutoCloseTimer = useCallback(() => {

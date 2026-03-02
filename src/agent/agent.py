@@ -111,10 +111,10 @@ GREETING_MESSAGE = "Hello! I am Univox. How can I help you today?"
 
 # VAD Presets for different environments
 VAD_PRESETS = {
-    "balanced": VADParams(confidence=0.7, start_secs=0.2, stop_secs=0.8, min_volume=0.6),
-    "sensitive": VADParams(confidence=0.5, start_secs=0.1, stop_secs=0.5, min_volume=0.4),
+    "balanced": VADParams(confidence=0.6, start_secs=0.1, stop_secs=0.8, min_volume=0.3),
+    "sensitive": VADParams(confidence=0.4, start_secs=0.05, stop_secs=1.0, min_volume=0.2),
     "strict": VADParams(confidence=0.8, start_secs=0.3, stop_secs=1.0, min_volume=0.7),
-    "patient": VADParams(confidence=0.7, start_secs=0.2, stop_secs=1.2, min_volume=0.6),
+    "patient": VADParams(confidence=0.6, start_secs=0.1, stop_secs=1.5, min_volume=0.3),
 }
 
 # =============================================================================
@@ -845,7 +845,7 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
                 "You are Univox, a real-time voice assistant. "
                 "Your constraints: "
                 "1. Speak conversationally (no markdown, lists, or emojis). "
-                "2. Be extremely concise (1-2 sentences max) to minimize latency. "
+                "2. Be concise (1-2 sentences) for simple queries, but you may provide longer detailed responses if the user explicitly asks for lists, stories, or counting."
                 "3. Avoid filler phrases like 'I can help with that'—give direct answers. "
                 "4. If the user says 'hello', reply simply: 'Hello! How can I help you today?'"
             )
