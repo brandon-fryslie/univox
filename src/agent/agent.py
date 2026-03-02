@@ -48,6 +48,17 @@ from pipecat.processors.aggregators.llm_context import LLMContext, LLMContextMes
 # Handle Pipecat version compatibility (0.0.100 vs 0.0.101+)
 try:
     from pipecat.processors.aggregators.llm_response import LLMContextAggregatorPair
+    # 🟢 CRITICAL PATCH: Fix RuntimeWarning in Pipecat 0.0.101
+    # The library calls an async timeout handler synchronously. We must wrap it.
+    from pipecat.processors.aggregators import llm_response
+    if hasattr(llm_response, "TurnAnalyzerUserTurnStopStrategy"):
+        Strategy = llm_response.TurnAnalyzerUserTurnStopStrategy
+        if asyncio.iscoroutinefunction(Strategy._timeout_handler):
+            original = Strategy._timeout_handler
+            def patched_handler(self):
+                asyncio.create_task(original(self))
+            Strategy._timeout_handler = patched_handler
+            logger.info("🚑 [Patch] Applied fix for Pipecat TurnAnalyzer timeout")
 except ImportError:
     from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
 
