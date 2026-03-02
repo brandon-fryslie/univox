@@ -109,12 +109,39 @@ SYSTEM_PROMPT = (
 
 GREETING_MESSAGE = "Hello! I am Univox. How can I help you today?"
 
-# VAD Presets for different environments
+# Optimized VAD Presets
 VAD_PRESETS = {
-    "balanced": VADParams(confidence=0.6, start_secs=0.1, stop_secs=0.8, min_volume=0.3),
-    "sensitive": VADParams(confidence=0.4, start_secs=0.05, stop_secs=1.0, min_volume=0.2),
-    "strict": VADParams(confidence=0.8, start_secs=0.3, stop_secs=1.0, min_volume=0.7),
-    "patient": VADParams(confidence=0.6, start_secs=0.1, stop_secs=1.5, min_volume=0.3),
+    # Recommended for most users: Triggers fast (0.1s) but avoids breathing noise
+    "balanced": VADParams(
+        confidence=0.6,      # Slightly lower to catch "soft" starts like 'h' or 'f'
+        start_secs=0.1,      # ⚡ CUT from 0.2 -> 0.1 (Triggers 2x faster)
+        stop_secs=0.8,       # Waits 0.8s of silence before sending
+        min_volume=0.3       # ⚡ CUT from 0.6 -> 0.3 (Catches quiet starts)
+    ),
+    
+    # Use this if "balanced" still cuts off the start
+    "sensitive": VADParams(
+        confidence=0.4,      # Aggressive speech detection
+        start_secs=0.05,     # ⚡ Almost instant trigger (50ms)
+        stop_secs=1.0,       # Slightly longer wait to prevent cutting mid-sentence
+        min_volume=0.2       # Detects whispers/background noise
+    ),
+    
+    # Use in noisy environments (cafes, loud fans)
+    "strict": VADParams(
+        confidence=0.8, 
+        start_secs=0.3, 
+        stop_secs=1.0, 
+        min_volume=0.7
+    ),
+    
+    # Use for thoughtful conversations with long pauses
+    "patient": VADParams(
+        confidence=0.6, 
+        start_secs=0.1,      # Fast start
+        stop_secs=1.5,       # ⏳ Long wait (1.5s) for pauses
+        min_volume=0.3
+    ),
 }
 
 # =============================================================================
@@ -180,6 +207,50 @@ def get_participant_name(participant, transport) -> str:
         return getattr(remote_participants[p_id], "name", "N/A")
     return "N/A"
 
+# 🟢 NEW: Tunable Buffering Chat Service
+# Replaces TextOutputService to provide "tuned masochism" (buffered output)
+class TunableTextOutputService(FrameProcessor):
+    def __init__(self, transport, room_name, buffer_size=50):
+        super().__init__()
+        self.transport = transport
+        self.room_name = room_name
+        self.buffer_size = buffer_size
+        self._buffer = []
+        self._buffer_len = 0
+
+    async def process_frame(self, frame, direction):
+        await super().process_frame(frame, direction)
+
+        if isinstance(frame, TextFrame):
+            self._buffer.append(frame.text)
+            self._buffer_len += len(frame.text)
+            
+            # Flush if buffer gets too big or hits sentence end
+            if self._buffer_len >= self.buffer_size or any(p in frame.text for p in [".", "!", "?", "\n"]):
+                await self._publish_buffer()
+                
+        elif isinstance(frame, LLMFullResponseEndFrame):
+            await self._publish_buffer()
+
+        # IMPORTANT: Push frame downstream so TTS gets it!
+        await self.push_frame(frame, direction)
+
+    async def _publish_buffer(self):
+        if not self._buffer: return
+        text = "".join(self._buffer)
+        self._buffer = []
+        self._buffer_len = 0
+        
+        # Send partial chunk to frontend
+        payload = json.dumps({"type": "agent_text_buffer", "text": text})
+        if hasattr(self.transport, "_client") and self.transport._client and self.transport._client.room:
+            try:
+                await self.transport._client.room.local_participant.publish_data(
+                    payload.encode('utf-8'),
+                    reliable=True
+                )
+            except Exception as e:
+                logger.warning(f"Failed to publish buffer: {e}")
 
 # =============================================================================
 # TRANSPORT MONITOR (Debug Tool)
@@ -207,8 +278,8 @@ class TransportMonitor(FrameProcessor):
             logger.info(f"🔍 [TransportMonitor] {frame_type}: '{frame.text[:200]}...' | Dir: {direction}")
         elif isinstance(frame, TextFrame):
             logger.info(f"🔍 [TransportMonitor] {frame_type}: '{frame.text[:200]}...' | Dir: {direction}")
-        elif isinstance(frame, LLMConfigureOutputFrame):
-            logger.info(f"🔍 [TransportMonitor] {frame_type}: skip_tts={frame.skip_tts} | Dir: {direction}")
+        elif isinstance(frame, LLMFullResponseStartFrame):
+            logger.info(f"🔍 [TransportMonitor] {frame_type} | Dir: {direction}")
         else:
             # Log other frame types at debug level
             logger.debug(f"🔍 [TransportMonitor] {frame_type} | Dir: {direction}")
@@ -845,7 +916,7 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
                 "You are Univox, a real-time voice assistant. "
                 "Your constraints: "
                 "1. Speak conversationally (no markdown, lists, or emojis). "
-                "2. Be concise (1-2 sentences) for simple queries, but you may provide longer detailed responses if the user explicitly asks for lists, stories, or counting."
+                "2. Be concise (1-2 sentences) for simple queries, but you may provide longer detailed responses if the user explicitly asks for lists, stories, or counting. "
                 "3. Avoid filler phrases like 'I can help with that'—give direct answers. "
                 "4. If the user says 'hello', reply simply: 'Hello! How can I help you today?'"
             )
@@ -883,7 +954,10 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     # -------------------------------------------------------------------------
     
     # Create chat response publisher
-    chat_publisher = TextOutputService(transport, room_name=room_name)
+    # 🟢 CHANGED: Replaced TextOutputService with TunableTextOutputService
+    # Configurable buffering "masochism"
+    chat_buffer_size = int(os.getenv("CHAT_BUFFER_SIZE", "50"))
+    chat_publisher = TunableTextOutputService(transport, room_name=room_name, buffer_size=chat_buffer_size)
     
     pipeline_processors: list[FrameProcessor] = [
         transport.input(),      

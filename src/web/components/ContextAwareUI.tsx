@@ -611,6 +611,7 @@ const RoomContent = ({
   onDisconnect,
   isThinking,      // <--- New Prop
   setIsThinking,   // <--- New Prop
+  onAgentChunk,    // 🟢 CHANGE 5: Pass new callback
 }: {
   isOpen: boolean;
   isFullScreen: boolean;
@@ -627,6 +628,7 @@ const RoomContent = ({
   onDisconnect: () => void;
   isThinking: boolean;               // <--- Type
   setIsThinking: (v: boolean) => void; // <--- Type
+  onAgentChunk: (text: string) => void; // <--- Type
 }) => {
 
   // NEW: Force mute tracks when Minimized (isOpen = false)
@@ -653,6 +655,10 @@ const RoomContent = ({
           if (json.type === "bot_started_speaking" || json.message === "bot_started_speaking") {
             setIsThinking(false);
           }
+          // 🟢 NEW: Handle buffered text updates
+          if (json.type === "agent_text_buffer") {
+             onAgentChunk(json.text);
+          }
         } catch (e) { }
       } catch (e) {
         console.error("Failed to decode data message:", e);
@@ -663,7 +669,7 @@ const RoomContent = ({
     return () => {
       room.off(RoomEvent.DataReceived, handleDataReceived);
     };
-  }, [room, setIsThinking]);
+  }, [room, setIsThinking, onAgentChunk]);
 
   useEffect(() => {
     if (!localParticipant) return;
@@ -917,6 +923,22 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
       // Logic handled by LiveKitRoom
     }
   }, [token, hasConnected]);
+
+  // 🟢 NEW: Handle Agent Chunks (Append to last message)
+  const handleAgentChunk = useCallback((text: string) => {
+    setIsThinking(false);
+    setMessages(prev => {
+      const lastMsg = prev[prev.length - 1];
+      // Append if last msg is bot
+      if (lastMsg && lastMsg.sender === "bot" && !lastMsg.id.startsWith("init")) {
+         return [
+             ...prev.slice(0, -1),
+             { ...lastMsg, text: lastMsg.text + text }
+         ];
+      }
+      return [...prev, { id: Date.now().toString(), text, sender: "bot", timestamp: new Date() }];
+    });
+  }, []);
 
   const { actions: commActions } = useGenieCommunication({
     liveKitUrl: LIVEKIT_CONFIG.wsUrl,
@@ -1239,6 +1261,7 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
               onDisconnect={handleDisconnect}
               isThinking={isThinking}      // 🟢 CHANGE 8: Pass State
               setIsThinking={setIsThinking} // 🟢 CHANGE 8: Pass Setter
+              onAgentChunk={handleAgentChunk} // 🟢 CHANGE 9: Pass Chunk Handler
             />
           </LiveKitRoom>
         )}
