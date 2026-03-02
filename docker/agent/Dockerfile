@@ -24,20 +24,25 @@ RUN apt-get update && apt-get install -y \
 # Install uv
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
-ENV UV_SYSTEM_PYTHON=1
+# 🟢 OPTIMIZATION: Setup Virtual Environment
+# Setting PATH ensures all subsequent commands use the venv automatically
+ENV VIRTUAL_ENV=/app/.venv
+ENV PATH="$VIRTUAL_ENV/bin:$PATH"
+
+# Create the virtual environment
+RUN uv venv
 
 # Copy dependency files
 COPY docker/agent/pyproject.toml ./
 
-# Install dependencies
-# Note: We don't use --frozen because uv.lock is generated at build time
-RUN uv pip install --system --no-cache -r pyproject.toml
-
-# Install openwakeword with ONNX runtime for keyword detection
-# Note: tflite-runtime only supports Python 3.11, but we use ONNX which works with 3.11+
-RUN uv pip install --system --no-cache \
-    openwakeword>=0.6.0 \
-    onnxruntime>=1.16.0
+# 🟢 SURGICAL FIX: Install dependencies and PyTorch correctly
+# 1. Installs project deps from toml
+# 2. Installs torch CPU version (Optimized for size/compatibility)
+# 3. Installs openwakeword/onnx
+# Note: We removed --system because we are using the venv
+RUN uv pip install --no-cache -r pyproject.toml && \
+    uv pip install --no-cache openwakeword>=0.6.0 onnxruntime>=1.16.0 && \
+    uv pip install --no-cache torch --index-url https://download.pytorch.org/whl/cpu
 
 # Pre-download OpenWakeWord built-in models during build
 # This avoids delays on first run and ensures models are available
@@ -49,4 +54,5 @@ RUN mkdir -p /app/wakeword_models/built-in /app/wakeword_models/custom
 # Copy source code
 COPY src/ /app/src/
 
-CMD ["python3", "src/agent/main.py"]
+# Run from docker-compose
+#CMD ["python3", "src/agent/main.py"]

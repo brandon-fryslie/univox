@@ -48,7 +48,8 @@ from pipecat.processors.aggregators.llm_context import LLMContext, LLMContextMes
 
 # Pipecat TTS (ElevenLabs Integration)
 try:
-    from pipecat.services.elevenlabs import ElevenLabsTTSService
+    # 🟢 UPDATED: Fix Deprecation Warning (use .tts submodule)
+    from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
 except ImportError:
     logger.warning("⚠️ Could not import ElevenLabsTTSService. Ensure 'pipecat-ai[elevenlabs]' is installed.")
 
@@ -221,11 +222,8 @@ class TunableTextOutputService(FrameProcessor):
         self._buffer_len = 0
 
     async def process_frame(self, frame, direction):
-        # 🟢 CRITICAL: Must call super to allow StartFrame propagation to keep pipeline healthy
-        await super().process_frame(frame, direction)
-
         # 🟢 Pass frame downstream FIRST (to SentenceAggregator -> TTS)
-        # We push immediately so TTS can start processing while we buffer for UI
+        await super().process_frame(frame, direction)
         await self.push_frame(frame, direction)
 
         # 🟢 Then handle UI side-effects (JSON stream)
@@ -268,7 +266,7 @@ class TunableTextOutputService(FrameProcessor):
 # 🟢 Smart Sentence Aggregator for Streaming TTS
 # Aggregates tokens into sentences to reduce TTS latency while maintaining prosody.
 class SentenceAggregator(FrameProcessor):
-    def __init__(self, min_buffer_size=80, flush_timeout=3.0):
+    def __init__(self, min_buffer_size=50, flush_timeout=2.0):
         super().__init__()
         self._buffer = ""
         self.min_buffer_size = min_buffer_size
@@ -930,6 +928,8 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
             raise ValueError("ELEVENLABS_API_KEY required for ElevenLabs TTS")
 
         try:
+            # 🟢 UPDATED: Fix Deprecation Warning (use .tts submodule)
+            from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
             tts = ElevenLabsTTSService(
                 api_key=el_api_key,
                 voice_id=el_voice_id,
@@ -1047,9 +1047,10 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     
     # 🟢 NEW: Sentence Aggregator
     # Aggregates tokens for TTS to prevent "choppy" output while enabling streaming
-    tts_buffer_size = int(os.getenv("TTS_SENTENCE_BUFFER_SIZE", "80"))
-    # 🟢 ADDED: Configurable timeout for flushing audio
-    tts_flush_timeout = float(os.getenv("TTS_FLUSH_TIMEOUT", "3.0")) 
+    # 🟢 UPDATED: Increased default buffer to 200 chars to wait longer
+    tts_buffer_size = int(os.getenv("TTS_SENTENCE_BUFFER_SIZE", "200"))
+    # 🟢 ADDED: Configurable timeout for flushing audio (default 5.0s)
+    tts_flush_timeout = float(os.getenv("TTS_FLUSH_TIMEOUT", "5.0")) 
     sentence_aggregator = SentenceAggregator(min_buffer_size=tts_buffer_size, flush_timeout=tts_flush_timeout)
     logger.info(f"🗣️ [TTS] Buffer: {tts_buffer_size} chars | Timeout: {tts_flush_timeout}s")
 
