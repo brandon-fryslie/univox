@@ -6,7 +6,7 @@ This module implements a real-time voice agent using Pipecat 0.0.101 with:
 - SenseVoice STT for speech-to-text
 - InputManager for concurrent Voice/Text handling
 - OpenAI-compatible LLM for response generation
-- CosyVoice TTS for text-to-speech
+- CosyVoice TTS OR ElevenLabs TTS (Configurable)
 
 Pipeline Flow:
     User Audio → STT → [InputManager] → User Aggregator → LLM → TTS → Transport Output → Assistant Aggregator
@@ -44,6 +44,12 @@ from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_context import LLMContext, LLMContextMessage
+
+# Pipecat TTS (ElevenLabs Integration)
+try:
+    from pipecat.services.elevenlabs import ElevenLabsTTSService
+except ImportError:
+    logger.warning("⚠️ Could not import ElevenLabsTTSService. Ensure 'pipecat-ai[elevenlabs]' is installed.")
 
 # Handle Pipecat version compatibility (0.0.100 vs 0.0.101+)
 try:
@@ -277,8 +283,10 @@ def register_event_handlers(
                 metadata_dict = json.loads(metadata) if isinstance(metadata, str) else metadata
                 preferred_codec = metadata_dict.get("preferred_codec", None)
                 if preferred_codec:
-                    logger.info(f"🎧 [Participant] Preferred codec: {preferred_codec}")
-                    tts.set_codec(preferred_codec)
+                    # Note: Not all TTS providers support set_codec
+                    if hasattr(tts, "set_codec"):
+                        logger.info(f"🎧 [Participant] Preferred codec: {preferred_codec}")
+                        tts.set_codec(preferred_codec)
         except Exception as e:
             logger.warning(f"⚠️ [Participant] Failed to read metadata: {e}")
         
@@ -746,13 +754,45 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         temperature=0.7
     )
     
-    # TTS Service
-    enable_local_playback = os.getenv("TTS_ENABLE_LOCAL_PLAYBACK", "true").lower() == "true"
-    tts = CosyVoiceTTSService(
-        api_url=tts_url,
-        speaking_state=speaking_state,
-        enable_local_playback=enable_local_playback
-    )
+    # -------------------------------------------------------------------------
+    # TTS Service Selection (CosyVoice vs ElevenLabs)
+    # -------------------------------------------------------------------------
+    tts_provider = os.getenv("TTS_PROVIDER", "cosyvoice").lower()
+    tts = None
+
+    if tts_provider == "elevenlabs":
+        logger.info("🔊 [TTS] Using ElevenLabs Provider")
+        
+        # ElevenLabs Configuration
+        el_api_key = os.getenv("ELEVENLABS_API_KEY")
+        el_voice_id = os.getenv("ELEVENLABS_VOICE_ID", "JBFqnCBsd6RMkjVDRZzb")
+        el_model_id = os.getenv("ELEVENLABS_MODEL_ID", "eleven_multilingual_v2")
+
+        if not el_api_key:
+            logger.error("❌ [TTS] ELEVENLABS_API_KEY is missing!")
+            raise ValueError("ELEVENLABS_API_KEY required for ElevenLabs TTS")
+
+        try:
+            tts = ElevenLabsTTSService(
+                api_key=el_api_key,
+                voice_id=el_voice_id,
+                model=el_model_id,
+                # Optional: ElevenLabs optimization settings
+                # stability=0.5,
+                # similarity_boost=0.75
+            )
+            logger.info(f"✅ [TTS] ElevenLabs Initialized (Voice: {el_voice_id})")
+        except NameError:
+             logger.error("❌ [TTS] ElevenLabs module not imported. Check dependencies.")
+             raise
+    else:
+        logger.info(f"🔊 [TTS] Using CosyVoice Provider ({tts_url})")
+        enable_local_playback = os.getenv("TTS_ENABLE_LOCAL_PLAYBACK", "true").lower() == "true"
+        tts = CosyVoiceTTSService(
+            api_url=tts_url,
+            speaking_state=speaking_state,
+            enable_local_playback=enable_local_playback
+        )
     
     # -------------------------------------------------------------------------
     # Configure VAD
