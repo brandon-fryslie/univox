@@ -471,8 +471,9 @@ def register_event_handlers(
             # Read grace period from environment (default: 300 seconds)
             grace_secs = int(os.getenv("AGENT_USER_RECONNECTION_GRACE_PERIOD_SECS", "300"))
             # Start shutdown as background task (non-blocking)
+            # 🟢 UPDATED: Pass input_manager for clean shutdown
             shutdown_task_ref["task"] = asyncio.create_task(
-                _shutdown(transport, task, running_task, user_reconnection_grace_period_secs=grace_secs)
+                _shutdown(transport, task, running_task, input_manager, user_reconnection_grace_period_secs=grace_secs)
             )
 
     @transport.event_handler("on_first_participant_joined")
@@ -774,6 +775,11 @@ async def _shutdown(transport, task, running_task, user_reconnection_grace_perio
                 return
         
         logger.info("💀 [Shutdown] Grace period elapsed - starting clean shutdown...")
+
+        # 🟢 ADDED: Stop InputManager FIRST to prevent "channel closed" errors
+        if input_manager:
+            await input_manager.shutdown()
+            
         try:
             await transport.set_metadata(json.dumps({}))
         except Exception:
@@ -1122,3 +1128,6 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         logger.error(f"❌ [Pipeline] Error: {e}")
         await input_manager.shutdown()
         raise
+    finally:
+        # 🟢 ADDED: Force Garbage Collection to clean up C++ objects (Soxr/Nanobind)
+        gc.collect()
