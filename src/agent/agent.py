@@ -720,7 +720,8 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         url=stt_url,
         speaking_state=speaking_state
     )
-    
+
+    llm_max_tokens = os.getenv("LLM_MAX_TOKENS", "1024")
     # LLM Service
     llm = OpenAILLMService(
         base_url=llm_url,
@@ -729,7 +730,7 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         timeout=30.0,
         max_retries=3,
         # Force brevity at the API level
-        max_tokens=150, 
+        max_tokens=llm_max_tokens, 
         temperature=0.7
     )
     
