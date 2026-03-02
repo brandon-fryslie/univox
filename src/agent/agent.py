@@ -19,6 +19,7 @@ import socket
 import asyncio
 import time
 import re
+import gc
 from urllib.parse import urlparse
 from typing import Optional, Tuple
 
@@ -52,6 +53,7 @@ try:
     from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
 except ImportError:
     logger.warning("⚠️ Could not import ElevenLabsTTSService. Ensure 'pipecat-ai[elevenlabs]' is installed.")
+    ElevenLabsTTSService = None # Prevent NameError if not installed
 
 # Handle Pipecat version compatibility (0.0.100 vs 0.0.101+)
 try:
@@ -208,6 +210,36 @@ def get_participant_name(participant, transport) -> str:
     if p_id in remote_participants:
         return getattr(remote_participants[p_id], "name", "N/A")
     return "N/A"
+
+# 🟢 NEW: Diagnostic TTS Service
+# Wraps ElevenLabs to provide deep insights into API failures and stream health
+if ElevenLabsTTSService:
+    class DiagnosticElevenLabsTTS(ElevenLabsTTSService):
+        async def run_tts(self, text: str):
+            logger.debug(f"🔍 [ElevenLabs] Requesting audio for: '{text}'")
+            try:
+                start_time = time.time()
+                chunk_count = 0
+                total_bytes = 0
+                
+                async for frame in super().run_tts(text):
+                    if isinstance(frame, TTSAudioRawFrame):
+                        chunk_count += 1
+                        total_bytes += len(frame.audio)
+                        if chunk_count == 1:
+                            latency = (time.time() - start_time) * 1000
+                            logger.info(f"🔊 [ElevenLabs] First Byte: {latency:.2f}ms | Size: {len(frame.audio)} bytes")
+                    yield frame
+                
+                logger.info(f"✅ [ElevenLabs] Finished: {chunk_count} frames, {total_bytes} bytes")
+                
+                # Warning for empty/failed streams
+                if total_bytes == 0:
+                    logger.error(f"⚠️ [ElevenLabs] API returned 0 bytes for text: '{text}' (Check API Key / Quota)")
+                    
+            except Exception as e:
+                logger.error(f"💥 [ElevenLabs] API Crash: {e}")
+                raise
 
 # 🟢 NEW: Tunable Buffering Chat Service
 # Replaces TextOutputService to provide "tuned masochism" (buffered output)
@@ -934,17 +966,19 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
             raise ValueError("ELEVENLABS_API_KEY required for ElevenLabs TTS")
 
         try:
-            # 🟢 UPDATED: Fix Deprecation Warning (use .tts submodule)
-            from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
-            tts = ElevenLabsTTSService(
-                api_key=el_api_key,
-                voice_id=el_voice_id,
-                model=el_model_id,
-                # Optional: ElevenLabs optimization settings
-                stability=0.5,
-                similarity_boost=0.75
-            )
-            logger.info(f"✅ [TTS] ElevenLabs Initialized (Voice: {el_voice_id})")
+            # 🟢 UPDATED: Use Diagnostic ElevenLabs Wrapper if available
+            if ElevenLabsTTSService:
+                tts = DiagnosticElevenLabsTTS(
+                    api_key=el_api_key,
+                    voice_id=el_voice_id,
+                    model=el_model_id,
+                    # Optional: ElevenLabs optimization settings
+                    stability=0.5,
+                    similarity_boost=0.75
+                )
+                logger.info(f"✅ [TTS] Diagnostic ElevenLabs Initialized (Voice: {el_voice_id})")
+            else:
+                logger.error("❌ [TTS] ElevenLabs library not loaded")
         except NameError:
              logger.error("❌ [TTS] ElevenLabs module not imported. Check dependencies.")
              raise
@@ -1055,7 +1089,7 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     # Aggregates tokens for TTS to prevent "choppy" output while enabling streaming
     # 🟢 UPDATED: Increased default buffer to 200 chars to wait longer
     tts_buffer_size = int(os.getenv("TTS_SENTENCE_BUFFER_SIZE", "200"))
-    # 🟢 ADDED: Configurable timeout for flushing audio (default 5.0s)
+    # 🟢 ADDED: Configurable timeout for flushing audio
     tts_flush_timeout = float(os.getenv("TTS_FLUSH_TIMEOUT", "5.0")) 
     sentence_aggregator = SentenceAggregator(min_buffer_size=tts_buffer_size, flush_timeout=tts_flush_timeout)
     logger.info(f"🗣️ [TTS] Buffer: {tts_buffer_size} chars | Timeout: {tts_flush_timeout}s")
@@ -1073,7 +1107,7 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         user_aggregator,
         llm,
         chat_publisher,         # 1. Immediate UI updates (JSON) + Fast push downstream
-        sentence_aggregator,    # 2. Aggregates tokens into sentences for TTS
+        sentence_aggregator,    # 2. Aggregates tokens for TTS
         tts,                    # 3. TTS receives full sentences (Good prosody + Low Latency)
         transport.output(),
         assistant_aggregator,
