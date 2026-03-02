@@ -215,14 +215,16 @@ def get_participant_name(participant, transport) -> str:
 # Wraps ElevenLabs to provide deep insights into API failures and stream health
 if ElevenLabsTTSService:
     class DiagnosticElevenLabsTTS(ElevenLabsTTSService):
-        async def run_tts(self, text: str):
+        # 🟢 FIX: Added *args, **kwargs to handle extra arguments from Pipecat framework
+        async def run_tts(self, text: str, *args, **kwargs):
             logger.debug(f"🔍 [ElevenLabs] Requesting audio for: '{text}'")
             try:
                 start_time = time.time()
                 chunk_count = 0
                 total_bytes = 0
                 
-                async for frame in super().run_tts(text):
+                # 🟢 FIX: Pass *args, **kwargs to super() to ensure proper framework behavior
+                async for frame in super().run_tts(text, *args, **kwargs):
                     if isinstance(frame, TTSAudioRawFrame):
                         chunk_count += 1
                         total_bytes += len(frame.audio)
@@ -243,7 +245,6 @@ if ElevenLabsTTSService:
 
 # 🟢 NEW: Tunable Buffering Chat Service
 # Replaces TextOutputService to provide "tuned masochism" (buffered output)
-# Latency Fix: Pushes audio frames IMMEDIATELY, buffers only JSON output
 class TunableTextOutputService(FrameProcessor):
     def __init__(self, transport, room_name, buffer_size=30):
         super().__init__()
@@ -296,7 +297,6 @@ class TunableTextOutputService(FrameProcessor):
                 logger.warning(f"Failed to publish UI buffer: {e}")
 
 # 🟢 Smart Sentence Aggregator for Streaming TTS
-# Aggregates tokens into sentences to reduce TTS latency while maintaining prosody.
 class SentenceAggregator(FrameProcessor):
     def __init__(self, min_buffer_size=50, flush_timeout=2.0):
         super().__init__()
@@ -1087,10 +1087,10 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     
     # 🟢 NEW: Sentence Aggregator
     # Aggregates tokens for TTS to prevent "choppy" output while enabling streaming
-    # 🟢 UPDATED: Increased default buffer to 200 chars to wait longer
-    tts_buffer_size = int(os.getenv("TTS_SENTENCE_BUFFER_SIZE", "200"))
-    # 🟢 ADDED: Configurable timeout for flushing audio
-    tts_flush_timeout = float(os.getenv("TTS_FLUSH_TIMEOUT", "5.0")) 
+    # 🟢 UPDATED: Increased default buffer to 300 chars to wait longer (Prevents "1," -> "1, 2" hallucination)
+    tts_buffer_size = int(os.getenv("TTS_SENTENCE_BUFFER_SIZE", "300"))
+    # 🟢 ADDED: Configurable timeout for flushing audio (default 10.0s)
+    tts_flush_timeout = float(os.getenv("TTS_FLUSH_TIMEOUT", "10.0")) 
     sentence_aggregator = SentenceAggregator(min_buffer_size=tts_buffer_size, flush_timeout=tts_flush_timeout)
     logger.info(f"🗣️ [TTS] Buffer: {tts_buffer_size} chars | Timeout: {tts_flush_timeout}s")
 
