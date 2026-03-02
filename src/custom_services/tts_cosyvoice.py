@@ -567,7 +567,7 @@ class CosyVoiceTTSService(TTSService):
             self._playback_task = None
             
         # 1. Close any open WebSocket
-        if self._current_ws is not None:
+        if self._current_ws != None:
             try:
                 await self._current_ws.close()
                 logger.debug("🔌 [CosyVoice TTS] WebSocket closed during cleanup")
@@ -583,7 +583,7 @@ class CosyVoiceTTSService(TTSService):
             logger.debug("🔌 [CosyVoice TTS] HTTP session closed")
         
         # 3. Destroy soxr resampler if it exists (e.g., from previous code or future use)
-        if self._resampler is not None:
+        if self._resampler != None:
             try:
                 # Soxr Python bindings often provide .close() or .clear()
                 if hasattr(self._resampler, 'close'):
@@ -685,7 +685,7 @@ class CosyVoiceTTSService(TTSService):
             except Exception: pass
 
         # FIX: Close any open WebSocket right away
-        if self._current_ws is not None:
+        if self._current_ws != None:
             try:
                 await self._current_ws.close()
                 logger.debug("🔌 [CosyVoice TTS] WebSocket closed on cancel")
@@ -714,7 +714,7 @@ class CosyVoiceTTSService(TTSService):
             try:
                 result = frame.complete()
                 # Only await if the result is a coroutine/awaitable, not None
-                if result is not None and hasattr(result, '__await__'):
+                if result != None and hasattr(result, '__await__'):
                     await result
                     logger.debug("✅ [CosyVoice TTS] Frame marked as complete")
                 else:

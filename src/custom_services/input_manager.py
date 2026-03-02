@@ -209,7 +209,7 @@ class InputManager(FrameProcessor):
         self._text_interruption_keywords = text_interruption_keywords if text_interruption_keywords else []
         
         # Shared state for TTS coordination
-        self._speaking_state = speaking_state if speaking_state is not None else {}
+        self._speaking_state = speaking_state if speaking_state != None else {}
         
         # State management
         self._state = InputState()
@@ -583,7 +583,7 @@ class InputManager(FrameProcessor):
         # TEXT mode: skip_tts=True (responses go to chat only)
         # VOICE mode: skip_tts=False (responses go through TTS)
         skip_tts = (item.mode == InputMode.TEXT)
-        if self._speaking_state is not None:
+        if self._speaking_state != None:
             self._speaking_state["input_mode"] = "text" if skip_tts else "voice"
             logger.debug(f"🎯 [InputManager] Set input_mode: {self._speaking_state['input_mode']}")
         
@@ -712,10 +712,10 @@ class InputManager(FrameProcessor):
         })
         
         # Diagnostic logging for transport state
-        logger.debug(f"🔍 [InputManager] Transport state: transport={self._transport is not None}, "
+        logger.debug(f"🔍 [InputManager] Transport state: transport={self._transport != None}, "
                     f"has_client={hasattr(self._transport, '_client') if self._transport else False}, "
-                    f"client={self._transport._client is not None if hasattr(self._transport, '_client') and self._transport._client else False}, "
-                    f"room={self._transport._client.room is not None if hasattr(self._transport, '_client') and self._transport._client and hasattr(self._transport._client, 'room') else False}")
+                    f"client={self._transport._client != None if hasattr(self._transport, '_client') and self._transport._client else False}, "
+                    f"room={self._transport._client.room != None if hasattr(self._transport, '_client') and self._transport._client and hasattr(self._transport._client, 'room') else False}")
         
         try:
             if (hasattr(self._transport, "_client") and 
@@ -728,7 +728,7 @@ class InputManager(FrameProcessor):
                 logger.info(f"✅ [InputManager] Voice transcription published to chat history")
             else:
                 logger.warning(f"⚠️ [InputManager] Cannot publish transcription - transport not available "
-                              f"(transport={self._transport is not None}, "
+                              f"(transport={self._transport != None}, "
                               f"has_client={hasattr(self._transport, '_client') if self._transport else False})")
         except Exception as e:
             logger.warning(f"⚠️ [InputManager] Failed to publish transcription to chat: {e}")
