@@ -209,8 +209,9 @@ def get_participant_name(participant, transport) -> str:
 
 # 🟢 NEW: Tunable Buffering Chat Service
 # Replaces TextOutputService to provide "tuned masochism" (buffered output)
+# Latency Fix: Pushes audio frames IMMEDIATELY, buffers only JSON output
 class TunableTextOutputService(FrameProcessor):
-    def __init__(self, transport, room_name, buffer_size=50):
+    def __init__(self, transport, room_name, buffer_size=30):
         super().__init__()
         self.transport = transport
         self.room_name = room_name
@@ -221,6 +222,11 @@ class TunableTextOutputService(FrameProcessor):
     async def process_frame(self, frame, direction):
         await super().process_frame(frame, direction)
 
+        # 🟢 CRITICAL FIX: Push frame downstream IMMEDIATELY
+        # This ensures TTS gets the text ASAP to start generating audio
+        await self.push_frame(frame, direction)
+
+        # Handle Buffering only for UI (JSON events)
         if isinstance(frame, TextFrame):
             self._buffer.append(frame.text)
             self._buffer_len += len(frame.text)
@@ -231,9 +237,6 @@ class TunableTextOutputService(FrameProcessor):
                 
         elif isinstance(frame, LLMFullResponseEndFrame):
             await self._publish_buffer()
-
-        # IMPORTANT: Push frame downstream so TTS gets it!
-        await self.push_frame(frame, direction)
 
     async def _publish_buffer(self):
         if not self._buffer: return
@@ -955,8 +958,8 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     
     # Create chat response publisher
     # 🟢 CHANGED: Replaced TextOutputService with TunableTextOutputService
-    # Configurable buffering "masochism"
-    chat_buffer_size = int(os.getenv("CHAT_BUFFER_SIZE", "50"))
+    # Configurable buffering "masochism" - Default to 30 chars for better responsiveness
+    chat_buffer_size = int(os.getenv("CHAT_BUFFER_SIZE", "30"))
     chat_publisher = TunableTextOutputService(transport, room_name=room_name, buffer_size=chat_buffer_size)
     
     pipeline_processors: list[FrameProcessor] = [
