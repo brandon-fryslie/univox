@@ -63,6 +63,9 @@ from pipecat.frames.frames import (
     TranscriptionFrame,
     UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
+    # 🟢 ADDED: Import VAD frames so isinstance check works
+    VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
     LLMFullResponseStartFrame,
     LLMFullResponseEndFrame,
     LLMConfigureOutputFrame,
@@ -299,7 +302,8 @@ class InputManager(FrameProcessor):
         # Handle voice input start
         # CONSUMED: InputManager buffers voice state; _process_input() creates
         # fresh UserStartedSpeakingFrame when the managed path fires.
-        elif isinstance(frame, UserStartedSpeakingFrame):
+        # 🟢 UPDATED: Check for VAD frame type too
+        elif isinstance(frame, (UserStartedSpeakingFrame, VADUserStartedSpeakingFrame)):
             await self._handle_voice_start()
             return  # Block Path A: do NOT propagate to user_aggregator
         
@@ -313,7 +317,8 @@ class InputManager(FrameProcessor):
         # Handle voice input end
         # CONSUMED: InputManager tracks end-of-speech; _process_input() creates
         # fresh UserStoppedSpeakingFrame when the managed path fires.
-        elif isinstance(frame, UserStoppedSpeakingFrame):
+        # 🟢 UPDATED: Check for VAD frame type too
+        elif isinstance(frame, (UserStoppedSpeakingFrame, VADUserStoppedSpeakingFrame)):
             await self._handle_voice_end()
             return  # Block Path A: do NOT propagate to user_aggregator
         

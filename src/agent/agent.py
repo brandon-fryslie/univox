@@ -116,7 +116,7 @@ VAD_PRESETS = {
 # =============================================================================
 
 # Get log level from .env (default to INFO)
-LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+LOG_LEVEL = os.getenv("AGENT_LOG_LEVEL", "INFO").upper()
 
 logger.remove()
 logger.add(
@@ -691,7 +691,8 @@ def create_transport(url: str, token: str, room_name: str, vad_params: VADParams
             audio_out_channels=1,
             
             # Voice Activity Detection (Disabled in transport, handled by STT/InputManager)
-            vad_enabled=False,
+            # 🟢 UPDATED: Enable Silero VAD here, so it emits UserStartedSpeaking/UserStoppedSpeaking frames
+            vad_enabled=True,
             vad_analyzer=SileroVADAnalyzer(params=vad_params),
         )
     )
@@ -780,9 +781,10 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     text_interruption_keywords_raw = os.getenv("TEXT_INTERRUPTION_KEYWORDS", "stop,wait,hold on,cancel,silence")
     text_interruption_keywords = [k.strip() for k in text_interruption_keywords_raw.split(",") if k.strip()]
     
+    # 🟢 CHANGED: Reduced voice_timeout_secs to 0.2s for snappier response
     input_manager = InputManager(
         transport=transport,
-        voice_timeout_secs=0.8, # Wait 0.8s after silence before sending voice
+        voice_timeout_secs=0.2, 
         text_priority_boost=True,
         text_barge_in_enabled=text_barge_in_enabled,
         text_interruption_keywords=text_interruption_keywords,

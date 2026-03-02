@@ -212,21 +212,33 @@ class SenseVoiceSTTService(STTService):
         
         This method handles:
             - StartFrame: Initialize keyboard listener for PTT mode
-            - AudioRawFrame: Process audio with energy-based VAD
+            - AudioRawFrame: Process audio using external VAD events
+            - UserStartedSpeakingFrame: Trigger recording start
+            - UserStoppedSpeakingFrame: Trigger recording stop & transcribe
         
         Args:
             frame: The incoming frame to process.
             direction: The direction of frame flow in the pipeline.
         """
-        frame_type = type(frame).__name__
+        # 🟢 DEBUG LOGGING: Identify EXACT frame types passing through
+        if not isinstance(frame, AudioRawFrame):
+            logger.debug(f"🔎 [SenseVoice] Processing frame: {type(frame).__name__}")
 
         # Handle pipeline start
         if isinstance(frame, StartFrame):
             await self._handle_start_frame(frame, direction)
 
-        # Handle audio frames with energy-based VAD
+        # Handle audio frames (buffer if speaking)
         elif isinstance(frame, AudioRawFrame):
             await self._handle_audio_frame(frame, direction)
+        
+        # 🟢 FIX: Handle BOTH standard and VAD-specific start frames
+        elif isinstance(frame, (UserStartedSpeakingFrame, VADUserStartedSpeakingFrame)):
+            await self._handle_user_started_speaking(frame, direction)
+            
+        # 🟢 FIX: Handle BOTH standard and VAD-specific stop frames
+        elif isinstance(frame, (UserStoppedSpeakingFrame, VADUserStoppedSpeakingFrame)):
+            await self._handle_user_stopped_speaking(frame, direction)
 
         # Pass frame to parent class for standard processing
         await super().process_frame(frame, direction)
@@ -250,83 +262,58 @@ class SenseVoiceSTTService(STTService):
 
     async def _handle_audio_frame(self, frame: AudioRawFrame, direction: FrameDirection) -> None:
         """
-        Process audio frames with energy-based Voice Activity Detection.
+        Process audio frames based on VAD state.
         
-        This method:
-            1. Calculates RMS energy of the audio frame
-            2. Detects speech start when energy exceeds threshold
-            3. Detects speech end after silence limit is reached
-            4. Triggers transcription when speech ends
+        If speech is detected (by SileroVAD), accumulate audio.
         
         Args:
             frame: The AudioRawFrame containing audio data.
             direction: The frame direction.
         """
-        # Calculate RMS energy for VAD
-        data_s16 = np.frombuffer(frame.audio, dtype=np.int16)
-        rms = np.sqrt(np.mean(data_s16.astype(np.float32) ** 2))
 
-        # Speech detected (energy above threshold)
-        if rms > self.SPEECH_THRESHOLD:
-            await self._handle_speech_detected(frame, direction)
+        # Only buffer if we are currently speaking (detected by VAD)
+        if self.is_speaking:
+            self.audio_buffer.extend(frame.audio)
 
-        # Silence detected while speaking
-        elif self.is_speaking:
-            await self._handle_silence_during_speech(frame, direction)
-
-    async def _handle_speech_detected(self, frame: AudioRawFrame, direction: FrameDirection) -> None:
+    async def _handle_user_started_speaking(self, frame: Frame, direction: FrameDirection) -> None:
         """
-        Handle speech detection event with barge-in support.
+        Handle UserStartedSpeakingFrame triggered by Silero VAD.
         
-        When speech is detected while the assistant is currently speaking,
-        this will send an InterruptionFrame to stop the current TTS playback.
+        Sets state to speaking and clears buffer.
+        """
+        logger.info(f"🟢 [SenseVoice] VAD → Speech started (Type: {type(frame).__name__})")
+        self.is_speaking = True
+        self.audio_buffer = bytearray()
         
-        Args:
-            frame: The audio frame containing speech.
-            direction: The frame direction.
-        """
-        if not self.is_speaking:
-            logger.debug("🟢 [SenseVoice] VAD → Speech started")
-            self.is_speaking = True
-            
-            # Check if barge-in is enabled and assistant is currently speaking
-            enable_barge_in = os.getenv("TTS_ENABLE_BARGE_IN", "true").lower() == "true"
-            is_assistant_speaking = False
-            if self._speaking_state:
-                is_assistant_speaking = self._speaking_state.get("is_speaking", False)
-            
-            if enable_barge_in and is_assistant_speaking:
-                logger.info("🔴 [SenseVoice] Barge-in detected - interrupting assistant")
-                await self.push_frame(InterruptionFrame(), direction)
-            
-            await self.push_frame(UserStartedSpeakingFrame(), direction)
-
-        self.silence_frames = 0
-        self.audio_buffer.extend(frame.audio)
-
-    async def _handle_silence_during_speech(self, frame: AudioRawFrame, direction: FrameDirection) -> None:
-        """
-        Handle silence detected during active speech.
+        # Barge-in logic
+        enable_barge_in = os.getenv("TTS_ENABLE_BARGE_IN", "true").lower() == "true"
+        is_assistant_speaking = False
+        if self._speaking_state:
+            is_assistant_speaking = self._speaking_state.get("is_speaking", False)
         
-        Args:
-            frame: The audio frame containing silence.
-            direction: The frame direction.
+        if enable_barge_in and is_assistant_speaking:
+            logger.info("🔴 [SenseVoice] Barge-in detected - interrupting assistant")
+            await self.push_frame(InterruptionFrame(), direction)
+
+    async def _handle_user_stopped_speaking(self, frame: Frame, direction: FrameDirection) -> None:
         """
-        self.silence_frames += 1
-        self.audio_buffer.extend(frame.audio)
-
-        # Check if silence limit exceeded
-        if self.silence_frames > self.SILENCE_LIMIT:
-            buffer_size = len(self.audio_buffer)
-            logger.debug(f"🔴 [SenseVoice] VAD → Speech ended ({buffer_size} bytes)")
-            self.is_speaking = False
-
-            # Signal speech end and transcribe
-            await self.push_frame(UserStoppedSpeakingFrame(), direction)
-            await self._transcribe_audio_buffer(direction)
-
-            # Reset buffer for next utterance
-            self.audio_buffer = bytearray()
+        Handle UserStoppedSpeakingFrame triggered by Silero VAD.
+        
+        Sets state to not speaking and triggers transcription.
+        """
+        logger.info(f"🔴 [SenseVoice] VAD → Speech ended (Type: {type(frame).__name__}). Buffer: {len(self.audio_buffer)} bytes")
+        self.is_speaking = False
+        
+        # 🟢 CRITICAL OPTIMIZATION:
+        # Push the stop frame downstream IMMEDIATELY to notify InputManager that the turn ended.
+        # This prevents InputManager from waiting 5 seconds for a timeout.
+        # We synthesize a standard UserStoppedSpeakingFrame so InputManager definitely recognizes it.
+        await self.push_frame(UserStoppedSpeakingFrame(), direction)
+        logger.info("⚡ [SenseVoice] Pushed UserStoppedSpeakingFrame immediately")
+        
+        # Then start transcription (which is async and might take 200-500ms)
+        await self._transcribe_audio_buffer(direction)
+        self.audio_buffer = bytearray()
 
     # -------------------------------------------------------------------------
     # Transcription
@@ -342,13 +329,17 @@ class SenseVoiceSTTService(STTService):
             direction: The frame direction for pushing results.
         """
         if len(self.audio_buffer) < STT_MIN_AUDIO_BYTES:
-            logger.debug(f"🔇 [SenseVoice] Audio too short ({len(self.audio_buffer)} bytes), skipping")
+            logger.info(f"🔇 [SenseVoice] Audio too short ({len(self.audio_buffer)} bytes < {STT_MIN_AUDIO_BYTES}), skipping")
             return
 
+        logger.info(f"🎤 [SenseVoice] Connecting to STT ({len(self.audio_buffer)} bytes)...")
+        
         try:
-            async with websockets.connect(self.ws_url) as websocket:
+            # Added timeouts to prevent hangs
+            async with websockets.connect(self.ws_url, open_timeout=2.0, close_timeout=2.0) as websocket:
+                logger.info(f"✅ [SenseVoice] Connected. Sending audio...")
                 await websocket.send(self.audio_buffer)
-                response = await websocket.recv()
+                response = await asyncio.wait_for(websocket.recv(), timeout=5.0)
                 data = json.loads(response)
                 text = data.get("text", "").strip()
 
@@ -359,8 +350,10 @@ class SenseVoiceSTTService(STTService):
                         direction
                     )
                 else:
-                    logger.debug("🔇 [SenseVoice] No speech detected in audio")
+                    logger.info("🔇 [SenseVoice] STT returned empty text")
 
+        except asyncio.TimeoutError:
+            logger.error("❌ [SenseVoice] Transcription timed out (backend slow/unreachable)")
         except Exception as e:
             logger.error(f"❌ [SenseVoice] Transcription failed: {e}")
 
