@@ -111,7 +111,15 @@ class SenseVoiceSTTService(STTService):
             speaking_state: Optional dictionary for tracking speaking state.
             **kwargs: Additional arguments passed to the parent STTService.
         """
-        super().__init__(**kwargs)
+        super().__init__(
+            # ... your existing params ...
+            **kwargs
+        )
+        
+        # ⚡ SURGICAL FIX: Directly mutate the Pipecat settings object to clear NOT_GIVEN sentinels
+        if hasattr(self, "_settings"):
+            self._settings.model = None
+            self._settings.language = None
 
         # WebSocket configuration
         self.ws_url = url if url else STT_DEFAULT_WS_URL

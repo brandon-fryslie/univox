@@ -63,6 +63,7 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.tts_service import TTSService
+from pipecat.services.settings import TTSSettings
 
 # =============================================================================
 # Environment Configuration
@@ -442,6 +443,7 @@ class CosyVoiceTTSService(TTSService):
         # Initialize parent TTSService with optimal settings
         # 🟢 FIX: Disable aggregation to implement greedy (comma-aware) logic
         super().__init__(
+            settings=TTSSettings(model=None, voice=None, language=None),
             aggregate_sentences=False,
             push_text_frames=True,      # TTSService will push text frames
             push_stop_frames=True,      # TTSService will push TTSStoppedFrame
@@ -451,7 +453,7 @@ class CosyVoiceTTSService(TTSService):
         )
         
         # Store configuration
-        self.api_url = api_url
+        self.api_url = api_url        
         self._enable_local_playback = enable_local_playback
         self._speaking = speaking_state if speaking_state else {}
         
@@ -469,9 +471,15 @@ class CosyVoiceTTSService(TTSService):
         # 🟢 FIX: Custom buffer for greedy aggregation
         self._text_buffer = ""
         
+        # # 🟢 CONFIG: Dynamic threshold for "Fast Start" -> "High Throughput"
+        # self._default_min_chars = 18
+        # self._active_min_chars = 60 
+        # self._current_threshold = self._default_min_chars
+
         # 🟢 CONFIG: Dynamic threshold for "Fast Start" -> "High Throughput"
-        self._default_min_chars = 18
-        self._active_min_chars = 60 
+        # ⚡ SURGICAL FIX: Lowered thresholds for fully local, fluid counting
+        self._default_min_chars = 5 
+        self._active_min_chars = 15 
         self._current_threshold = self._default_min_chars
         
         # 🟢 NEW: Parallel Pipeline Queues
@@ -829,9 +837,14 @@ class CosyVoiceTTSService(TTSService):
             
             # 🟢 LOGIC: Should we flush this candidate?
             
+            # # Condition A: Strong Punctuation (End of Sentence)
+            # # If the punctuation is a period, question mark, or exclamation, we flush immediately.
+            # is_strong = bool(re.search(r'[.?!。！？]', punct_chunk))
+
             # Condition A: Strong Punctuation (End of Sentence)
             # If the punctuation is a period, question mark, or exclamation, we flush immediately.
-            is_strong = bool(re.search(r'[.?!。！？]', punct_chunk))
+            # ⚡ SURGICAL FIX: Treat commas as strong splits for fluid number counting
+            is_strong = bool(re.search(r'[.?!。！？,，]', punct_chunk))
             
             # Condition B: Dynamic Buffer Length
             # Use the current dynamic threshold (starts low, gets high)
@@ -1246,12 +1259,22 @@ class CosyVoiceTTSService(TTSService):
         """
         source_sr = decoder.get_sample_rate()
         
-        # Calculate target number of samples for 48kHz
-        num_samples = int(len(audio_chunk) * WEBRTC_SAMPLE_RATE / source_sr)
+        # # Calculate target number of samples for 48kHz
+        # num_samples = int(len(audio_chunk) * WEBRTC_SAMPLE_RATE / source_sr)
         
-        # Resample to 48kHz using scipy
-        # signal.resample returns ndarray when t=None (default)
-        resampled_data = signal.resample(audio_chunk, num_samples)
+        # # Resample to 48kHz using scipy
+        # # signal.resample returns ndarray when t=None (default)
+        # resampled_data = signal.resample(audio_chunk, num_samples)      
+        
+        # Calculate target number of samples for 48kHz
+        import math
+        up = WEBRTC_SAMPLE_RATE
+        down = source_sr
+        gcd = math.gcd(up, down)
+        
+        # ⚡ SURGICAL FIX: Replace O(N log N) FFT resampling with O(N) polyphase filter
+        # signal.resample_poly returns ndarray natively and drastically reduces CPU load
+        resampled_data = signal.resample_poly(audio_chunk, up // gcd, down // gcd)
         
         # Handle both ndarray and tuple return types (scipy version compatibility)
         if isinstance(resampled_data, np.ndarray):
