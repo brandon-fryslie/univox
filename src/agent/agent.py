@@ -118,7 +118,7 @@ VAD_PRESETS = {
     # Recommended for most users: Triggers fast (0.1s) but avoids breathing noise
     "balanced": VADParams(
         confidence=0.6,      # Slightly lower to catch "soft" starts like 'h' or 'f'
-        start_secs=0.1,      # ⚡ CUT from 0.2 -> 0.1 (Triggers 2x faster)
+        start_secs=0.05,      # ⚡ CUT from 0.2 -> 0.1 (Triggers 2x faster)
         stop_secs=0.8,       # Waits 0.8s of silence before sending
         min_volume=0.3       # ⚡ CUT from 0.6 -> 0.3 (Catches quiet starts)
     ),
@@ -126,7 +126,7 @@ VAD_PRESETS = {
     # Use this if "balanced" still cuts off the start
     "sensitive": VADParams(
         confidence=0.4,      # Aggressive speech detection
-        start_secs=0.05,     # ⚡ Almost instant trigger (50ms)
+        start_secs=0.03,     # ⚡ Almost instant trigger (50ms)
         stop_secs=1.0,       # Slightly longer wait to prevent cutting mid-sentence
         min_volume=0.2       # Detects whispers/background noise
     ),

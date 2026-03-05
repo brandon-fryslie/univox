@@ -461,12 +461,15 @@ class CosyVoiceTTSService(TTSService):
         self._lock = asyncio.Lock()
         self._session: Optional[aiohttp.ClientSession] = None
         self._session_lock = asyncio.Lock()
+        self._ws_lock = asyncio.Lock()
         
         # Local audio player for debugging
         self._player = DirectAudioPlayer()
         
         # FIX: Track the current WebSocket connection for immediate closure on cancel
         self._current_ws: Optional[WebSocketClientProtocol] = None
+        self._active_requests = 0
+        self._turn_ended = True
         
         # 🟢 FIX: Custom buffer for greedy aggregation
         self._text_buffer = ""
@@ -487,6 +490,7 @@ class CosyVoiceTTSService(TTSService):
         # This allows us to start Request B while Request A is still playing.
         self._playback_queue = asyncio.Queue()
         self._playback_task = None
+        self._producer_tasks = set()
         
         # 🟢 NEW: Configurable Queue Management
         # Semaphore limits how many requests actl hit the server (Load Control)
@@ -559,6 +563,26 @@ class CosyVoiceTTSService(TTSService):
                 logger.debug("🔌 [CosyVoice TTS] HTTP session created")
         return self._session
     
+# -------------------------------------------------------------------------
+    # WebSocket Lifecycle Management (Turn-Based)
+    # -------------------------------------------------------------------------
+    async def _close_turn_ws(self):
+        """Closes the persistent WebSocket connection gracefully."""
+        async with self._session_lock:
+            if self._current_ws:
+                # ⚡ SURGICAL FIX: Support both legacy and modern websockets library states
+                is_closed = getattr(self._current_ws, 'closed', False)
+                if hasattr(self._current_ws, 'state'):
+                    is_closed = getattr(self._current_ws.state, 'name', '') in ('CLOSED', 'CLOSING')
+                
+                if not is_closed:
+                    try:
+                        await self._current_ws.close()
+                        logger.debug("🔌 [CosyVoice TTS] Turn WebSocket closed gracefully")
+                    except Exception as e:
+                        logger.warning(f"⚠️ [CosyVoice TTS] Error closing Turn WS: {e}")
+            self._current_ws = None
+
     # -------------------------------------------------------------------------
     # FIX: New cleanup method for proper resource deallocation
     # -------------------------------------------------------------------------
@@ -691,6 +715,11 @@ class CosyVoiceTTSService(TTSService):
                 # Drain items inside those queues (if applicable)
                 # We can't cancel the tasks directly easily, but we drop their output
             except Exception: pass
+            
+        # ⚡ SURGICAL FIX: Cancel all active producer tasks
+        for task in list(self._producer_tasks):
+            if not task.done():
+                task.cancel()
 
         # FIX: Close any open WebSocket right away
         if self._current_ws != None:
@@ -787,6 +816,12 @@ class CosyVoiceTTSService(TTSService):
             
             # 🟢 FIX: Flush any remaining text in the buffer (no matter how short)
             await self._flush_buffer()
+            
+            # ⚡ SURGICAL FIX: Mark turn as ended and trigger cleanup if all chunks are done
+            self._turn_ended = True
+            if self._active_requests == 0:
+                asyncio.create_task(self._close_turn_ws())
+                
             await super().process_frame(frame, direction)
             return
 
@@ -794,6 +829,7 @@ class CosyVoiceTTSService(TTSService):
         if isinstance(frame, LLMFullResponseStartFrame):
             self._text_buffer = ""
             self._current_threshold = self._default_min_chars # Reset threshold
+            self._turn_ended = False
             await super().process_frame(frame, direction)
             return
         
@@ -853,7 +889,7 @@ class CosyVoiceTTSService(TTSService):
             if is_strong or is_long:
                 if candidate_chunk.strip():
                     # 🟢 NEW: Eagerly fetch this chunk in background
-                    self._eager_fetch(candidate_chunk)
+                    await self._eager_fetch(candidate_chunk)
                     
                     # 🟢 Increase threshold for next chunks (optimization)
                     # Once we have sent audio, we can afford to buffer more for better RTF
@@ -875,15 +911,15 @@ class CosyVoiceTTSService(TTSService):
         if self._text_buffer.strip():
             logger.debug(f"🧹 [CosyVoice TTS] Flushing remainder: '{self._text_buffer}'")
             # 🟢 NEW: Eagerly fetch remainder
-            self._eager_fetch(self._text_buffer)
+            await self._eager_fetch(self._text_buffer)
         self._text_buffer = ""
         self._current_threshold = self._default_min_chars # Reset for next turn
 
     # 🟢 NEW: Eager Fetching Logic with Queue Control
-    def _eager_fetch(self, text: str):
+    async def _eager_fetch(self, text: str):
         """
         Starts downloading audio for 'text' immediately in a background task.
-        Uses semaphore for rate limiting and queue size for backpressure.
+        Uses semaphore for rate limiting and native asyncio backpressure.
         """
         logger.info(f"⚡ [CosyVoice TTS] Queuing fetch: '{text[:200]}...'")
         
@@ -892,24 +928,33 @@ class CosyVoiceTTSService(TTSService):
         
         # Define the producer that fills this queue
         async def producer():
-            # 1. Backpressure: Wait if we are too far ahead (Feedback from downstream)
-            while self._playback_queue.qsize() >= TTS_MAX_LOOKAHEAD_CHUNKS:
-                await asyncio.sleep(0.1)
-                
-            # 2. Rate Limit: Wait for server slot (Prevent overload)
-            async with self._request_semaphore:
-                try:
-                    logger.debug(f"🚀 [CosyVoice TTS] Starting request: '{text[:200]}...'")
-                    # Reuse the existing generation logic
-                    async for frame in self.run_tts(text):
-                        await frame_queue.put(frame)
-                finally:
-                    # Signal end of this chunk
-                    await frame_queue.put(None)
+            self._active_requests += 1
+            try:
+                # 1. Rate Limit: Wait for server slot (Prevent overload)
+                async with self._request_semaphore:
+                    try:
+                        logger.debug(f"🚀 [CosyVoice TTS] Starting request: '{text[:200]}...'")
+                        # Reuse the existing generation logic
+                        async for frame in self.run_tts(text):
+                            await frame_queue.put(frame)
+                    finally:
+                        # Signal end of this chunk
+                        await frame_queue.put(None)
+            finally:
+                self._active_requests -= 1
+                if self._active_requests == 0 and getattr(self, '_turn_ended', True):
+                    await self._close_turn_ws()
         
         # Start producer immediately
-        asyncio.create_task(producer())
+        task = asyncio.create_task(producer())
+        self._producer_tasks.add(task)
+        task.add_done_callback(self._producer_tasks.discard)
         
+        # 2. Backpressure: Wait if we are too far ahead (Feedback from downstream)
+        # ⚡ SURGICAL FIX: Apply backpressure HERE so the LLM processing pauses!
+        while self._playback_queue.qsize() >= self._max_lookahead:
+            await asyncio.sleep(0.05)
+            
         # Add the frame queue to the playback queue to maintain order
         self._playback_queue.put_nowait(frame_queue)
 
@@ -932,6 +977,12 @@ class CosyVoiceTTSService(TTSService):
                     
                     # Push downstream to transport
                     await self.push_frame(frame, FrameDirection.DOWNSTREAM)
+                    
+                    # ⚡ SURGICAL FIX: Pace the playback here, NOT in the download loop.
+                    # This allows the WebSocket to download at max speed and release the semaphore
+                    # so the next number buffers in the background while this one plays.
+                    if isinstance(frame, TTSAudioRawFrame):
+                        await asyncio.sleep(TTS_PACING_DELAY)
                     
             except asyncio.CancelledError:
                 break
@@ -1098,17 +1149,29 @@ class CosyVoiceTTSService(TTSService):
         logger.debug(f"🔌 [CosyVoice TTS] Connecting to WebSocket: {ws_url}")
         
         try:
-            # FIX: Store the websocket as an instance variable for cancellation
-            async with websockets.connect(ws_url, open_timeout=5) as ws:
-                self._current_ws = ws
-                logger.debug("✅ [CosyVoice TTS] WebSocket connected")
+            # ⚡ SURGICAL FIX: Lock the socket transaction so concurrent requests safely queue 
+            # and use the connection one by one, preventing recv() collisions.
+            async with self._ws_lock:
+                # Manage persistent WebSocket connection manually (Turn-based logic)
+                async with self._session_lock:
+                    is_closed = True
+                    if self._current_ws is not None:
+                        # Check connection state dynamically
+                        is_closed = getattr(self._current_ws, 'closed', False)
+                        if hasattr(self._current_ws, 'state'):
+                            is_closed = getattr(self._current_ws.state, 'name', '') in ('CLOSED', 'CLOSING')
+    
+                    if is_closed:
+                        self._current_ws = await websockets.connect(ws_url, open_timeout=5)
+                        logger.debug("✅ [CosyVoice TTS] Turn WebSocket opened")
+                
+                ws = self._current_ws
                 
                 # Send synthesis request with text and codec
-                # 🟢 FIX: RESTORED CONFIG & MODE SELECTION
                 request = {
                     "text": text,
                     "codec": self.codec_name,
-                    "mode": TTS_INFERENCE_MODE, # Use Env Var (default 'zero_shot')
+                    "mode": TTS_INFERENCE_MODE, 
                     "stream": True
                 }
                 await ws.send(json.dumps(request))
@@ -1116,21 +1179,19 @@ class CosyVoiceTTSService(TTSService):
                 
                 # Process incoming messages
                 while True:
-                    # 🟢 FIX: Raise CancelledError immediately to break deadlock
                     if asyncio.current_task().cancelled():
                         logger.debug("🚫 [CosyVoice TTS] Cancellation detected - raising immediately")
                         raise asyncio.CancelledError()
                     
                     try:
-                        # Use a timeout so we can periodically check cancellation
-                        msg = await asyncio.wait_for(ws.recv(), timeout=0.5)
+                        msg = await ws.recv()
                         
                         # Handle JSON control messages (completion signal)
                         if isinstance(msg, str):
                             data = json.loads(msg)
                             if data.get("done"):
                                 duration = data.get("duration_sec", 0)
-                                logger.debug(f"✅ [CosyVoice TTS] Stream complete | Audio: {duration:.2f}s")
+                                logger.debug(f"✅ [CosyVoice TTS] Chunk stream complete | Audio: {duration:.2f}s")
                                 break
                             continue
                         
@@ -1144,7 +1205,6 @@ class CosyVoiceTTSService(TTSService):
                             continue
                         
                         # === Initial Buffering Phase ===
-                        # Collect audio until jitter buffer is full for smooth start
                         if is_buffering:
                             jitter_buffer.append(audio_chunk)
                             buffered_samples += len(audio_chunk)
@@ -1165,16 +1225,13 @@ class CosyVoiceTTSService(TTSService):
                                 is_buffering = False
                         
                         # === Real-time Streaming Phase ===
-                        # Yield frames as they arrive with pacing
                         else:
                             async for frame in self._yield_webrtc_frames(audio_chunk, decoder):
                                 yield frame
-                                
-                    except asyncio.TimeoutError:
-                        # Timeout is expected – just loop again to check cancellation
-                        continue
+                                    
                     except websockets.exceptions.ConnectionClosed:
-                        logger.warning("⚠️ [CosyVoice TTS] WebSocket closed unexpectedly")
+                        logger.warning("⚠️ [CosyVoice TTS] WebSocket closed unexpectedly by server")
+                        self._current_ws = None
                         break
                         
         except asyncio.CancelledError:
@@ -1184,13 +1241,15 @@ class CosyVoiceTTSService(TTSService):
         except Exception as e:
             logger.error(f"❌ [CosyVoice TTS] WebSocket error: {e}")
             
+            # ⚡ Close the broken WS so it recreates safely on the next chunk
+            await self._close_turn_ws()
+            
             # Fallback to HTTP on WebSocket failure
             logger.info("🔄 [CosyVoice TTS] Falling back to HTTP")
             async for frame in self._stream_http(text):
                 yield frame
             return
         finally:
-            # FIX: Always clear the stored websocket reference
             self._current_ws = None
         
         # Flush any remaining buffered audio (only if NOT cancelled)
@@ -1312,14 +1371,6 @@ class CosyVoiceTTSService(TTSService):
                 num_channels=1
             )
             frame_count += 1
-            
-            # Pacing delay to prevent network congestion
-            # Slightly faster than real-time (18ms vs 20ms) to stay ahead
-            try:
-                await asyncio.sleep(TTS_PACING_DELAY)
-            except asyncio.CancelledError:
-                logger.debug("🚫 [CosyVoice TTS] Pacing sleep cancelled")
-                break
         
         logger.debug(f"📤 [CosyVoice TTS] Dispatched {frame_count} WebRTC frames")
         
