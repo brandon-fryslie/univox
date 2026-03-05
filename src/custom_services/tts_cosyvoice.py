@@ -962,8 +962,11 @@ class CosyVoiceTTSService(TTSService):
     async def _playback_consumer(self):
         """
         Reads from _playback_queue sequentially and pushes frames downstream.
-        This ensures audio plays in order (A -> B -> C) even if B downloaded while A was playing.
+        Uses an absolute media clock to guarantee precise WebRTC pacing and prevent buffer underruns.
         """
+        media_time = 0.0
+        start_time = None
+
         while True:
             try:
                 # Wait for the next audio source (a queue of frames)
@@ -978,11 +981,27 @@ class CosyVoiceTTSService(TTSService):
                     # Push downstream to transport
                     await self.push_frame(frame, FrameDirection.DOWNSTREAM)
                     
-                    # ⚡ SURGICAL FIX: Pace the playback here, NOT in the download loop.
-                    # This allows the WebSocket to download at max speed and release the semaphore
-                    # so the next number buffers in the background while this one plays.
                     if isinstance(frame, TTSAudioRawFrame):
-                        await asyncio.sleep(TTS_PACING_DELAY)
+                        # 1. Initialize absolute clock on the very first audio frame
+                        if start_time is None:
+                            start_time = asyncio.get_running_loop().time()
+                            media_time = 0.0
+                        
+                        # 2. Advance theoretical media time by exactly one WebRTC frame (20ms)
+                        media_time += WEBRTC_FRAME_DURATION
+                        
+                        # 3. Calculate how far ahead of real-world time we are
+                        now = asyncio.get_running_loop().time()
+                        elapsed = now - start_time
+                        sleep_time = media_time - elapsed
+                        
+                        # 4. Only yield to the event loop if we are actually pushing faster than real-time
+                        if sleep_time > 0:
+                            await asyncio.sleep(sleep_time)
+                        elif sleep_time < -0.5:
+                            # If Python lag puts us >500ms behind, reset the clock to avoid rapid-fire catchup
+                            start_time = now
+                            media_time = 0.0
                     
             except asyncio.CancelledError:
                 break
