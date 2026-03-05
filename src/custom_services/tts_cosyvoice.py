@@ -790,8 +790,10 @@ class CosyVoiceTTSService(TTSService):
                 await self.push_frame(frame, direction)
                 return
             
-            # 🟢 FIX: Handle text frame manually for Smart (Hybrid) Aggregation
-            await self._handle_text_frame(frame, direction)
+            # ⚡ SURGICAL FIX: Remove malicious internal chunking.
+            # The upstream AdaptiveSentenceAggregator has already perfectly grouped the SBD clauses.
+            # We simply queue the frame's text directly for immediate synthesis.
+            await self._eager_fetch(frame.text)
             return
         
         # Handle LLMFullResponseEndFrame - pass through for text mode
@@ -804,9 +806,6 @@ class CosyVoiceTTSService(TTSService):
                 await self.push_frame(frame, direction)
                 return
             
-            # 🟢 FIX: Flush any remaining text in the buffer (no matter how short)
-            await self._flush_buffer()
-            
             # ⚡ SURGICAL FIX: Mark turn as ended and trigger cleanup if all chunks are done
             self._turn_ended = True
             if self._active_requests == 0:
@@ -817,10 +816,8 @@ class CosyVoiceTTSService(TTSService):
             self._playback_queue.put_nowait(frame)
             return
 
-        # 🟢 FIX: Handle Response Start to clear buffer
+        # 🟢 FIX: Handle Response Start to reset turn flags
         if isinstance(frame, LLMFullResponseStartFrame):
-            self._text_buffer = ""
-            self._is_first_chunk_of_turn = True
             self._turn_ended = False
             await super().process_frame(frame, direction)
             return

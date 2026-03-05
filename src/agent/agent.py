@@ -100,6 +100,7 @@ from custom_services.text_output_service import TextOutputService
 from custom_services.input_manager import InputManager
 from custom_services.audio_resampler import AudioResamplerProcessor
 
+from custom_services.adaptive_aggregator import AdaptiveSentenceAggregator
 
 # =============================================================================
 # CONSTANTS
@@ -296,98 +297,6 @@ class TunableTextOutputService(FrameProcessor):
                 )
             except Exception as e:
                 logger.warning(f"Failed to publish UI buffer: {e}")
-
-# 🟢 Adaptive Sentence Aggregator for Streaming TTS
-class AdaptiveSentenceAggregator(FrameProcessor):
-    def __init__(self, list_threshold=25, pressure_valve=120, flush_timeout=3.0):
-        super().__init__()
-        self._buffer = ""
-        self.list_threshold = list_threshold
-        self.pressure_valve = pressure_valve
-        self.flush_timeout = flush_timeout
-        self._buffer_start_time = 0.0
-        
-        # ⚡ ABBREVIATION SHIELD: Prevents splitting on "Mr. ", "Dr. ", etc.
-        titles = r"(?<!\bMr)(?<!\bDr)(?<!\bMs)(?<!\bMrs)(?<!\bSt)(?<!\bMt)(?<!\bProf)"
-        self.hard_pattern = re.compile(f'{titles}(?:[.!?]+(?:\\s|$)|[。！？]+)')
-        
-        # ⚡ NUMBER PROTECTION: Prevents splitting on "20,000"
-        self.soft_pattern = re.compile(r'(?:(?<!\d)[,:;]+(?!\d)(?:\s|$)|[，；：]+)')
-
-    async def process_frame(self, frame, direction):
-        await super().process_frame(frame, direction)
-
-        if isinstance(frame, TextFrame):
-            if not self._buffer:
-                self._buffer_start_time = time.time()
-            
-            self._buffer += frame.text
-            
-            while True:
-                # Find all potential boundaries
-                hard_matches = list(self.hard_pattern.finditer(self._buffer))
-                soft_matches = list(self.soft_pattern.finditer(self._buffer))
-                
-                # Order them left-to-right as they appear in the buffer
-                all_matches = sorted(hard_matches + soft_matches, key=lambda x: x.start())
-                split_index = -1
-                
-                for match in all_matches:
-                    is_hard = match in hard_matches
-                    clause_length = match.start()
-                    
-                    if is_hard:
-                        # TERMINAL PUNCTUATION: Always split
-                        split_index = match.end()
-                        break
-                    else:
-                        # ⚡ ADAPTIVE SBD POLICY ⚡
-                        # 1. Fast List Detection: If clause is short, it's a list item -> SPLIT
-                        if clause_length <= self.list_threshold:
-                            split_index = match.end()
-                            break
-                        # 2. Pressure Valve: If buffer is massive, act as safety release -> SPLIT
-                        elif len(self._buffer) >= self.pressure_valve:
-                            split_index = match.end()
-                            break
-                        # 3. Conversational Prosody: It's a normal mid-sentence comma -> IGNORE
-                
-                # ⚡ TIME-BASED FALLBACK (Anti-Stall)
-                if split_index == -1 and self._buffer:
-                    if (time.time() - self._buffer_start_time) > self.flush_timeout:
-                        if soft_matches:
-                            split_index = soft_matches[-1].end()
-                        else:
-                            split_index = len(self._buffer)
-                
-                if split_index > 0:
-                    sentence = self._buffer[:split_index]
-                    self._buffer = self._buffer[split_index:]
-                    self._buffer_start_time = time.time()
-                    
-                    if sentence.strip():
-                        logger.info(f"🗣️ [TTS Queue] Sending chunk: '{sentence.strip()}'")
-                        await self.push_frame(TextFrame(sentence), direction)
-                else:
-                    break
-                    
-        elif isinstance(frame, LLMFullResponseEndFrame):
-            if self._buffer.strip():
-                logger.info(f"🗣️ [TTS Queue] Flushing final chunk: '{self._buffer.strip()}'")
-                await self.push_frame(TextFrame(self._buffer), direction)
-            self._buffer = ""
-            await self.push_frame(frame, direction)
-            
-        elif isinstance(frame, LLMFullResponseStartFrame):
-            self._buffer = ""
-            await self.push_frame(frame, direction)
-            
-        elif isinstance(frame, (CancelFrame, InterruptionFrame)):
-            self._buffer = ""
-            await self.push_frame(frame, direction)
-            
-        else:
-            await self.push_frame(frame, direction)
 
 # =============================================================================
 # TRANSPORT MONITOR (Debug Tool)
