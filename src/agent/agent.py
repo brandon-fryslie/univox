@@ -297,55 +297,72 @@ class TunableTextOutputService(FrameProcessor):
             except Exception as e:
                 logger.warning(f"Failed to publish UI buffer: {e}")
 
-# 🟢 Smart Sentence Aggregator for Streaming TTS
-class SentenceAggregator(FrameProcessor):
-    def __init__(self, min_buffer_size=50, flush_timeout=2.0):
+# 🟢 Adaptive Sentence Aggregator for Streaming TTS
+class AdaptiveSentenceAggregator(FrameProcessor):
+    def __init__(self, list_threshold=25, pressure_valve=120, flush_timeout=3.0):
         super().__init__()
         self._buffer = ""
-        self.min_buffer_size = min_buffer_size
+        self.list_threshold = list_threshold
+        self.pressure_valve = pressure_valve
         self.flush_timeout = flush_timeout
-        self._buffer_start_time = 0.0 # Track age of buffered text
-        self._is_first_chunk = True
+        self._buffer_start_time = 0.0
         
+        # ⚡ ABBREVIATION SHIELD: Prevents splitting on "Mr. ", "Dr. ", etc.
+        titles = r"(?<!\bMr)(?<!\bDr)(?<!\bMs)(?<!\bMrs)(?<!\bSt)(?<!\bMt)(?<!\bProf)"
+        self.hard_pattern = re.compile(f'{titles}(?:[.!?]+(?:\\s|$)|[。！？]+)')
+        
+        # ⚡ NUMBER PROTECTION: Prevents splitting on "20,000"
+        self.soft_pattern = re.compile(r'(?:(?<!\d)[,:;]+(?!\d)(?:\s|$)|[，；：]+)')
+
     async def process_frame(self, frame, direction):
-        # 🟢 CRITICAL: Must call super to allow pipeline start
         await super().process_frame(frame, direction)
 
         if isinstance(frame, TextFrame):
-            # 🟢 DEBUG: Log raw tokens directly from LLM
-            logger.debug(f"🔤 [LLM Token] '{frame.text}'") 
-            
             if not self._buffer:
                 self._buffer_start_time = time.time()
-                
+            
             self._buffer += frame.text
             
             while True:
-                # ⚡ SURGICAL FIX: Global Streaming Aggregation
-                # ALWAYS split on commas and periods to keep latency minimal
-                match = re.search(r'(?:[.!?,:;](?:\s|$)|[。！？，；：])', self._buffer)
-
-                # 2. Weak Split (Latency Protection):
-                # Trigger if:
-                # a) Buffer is HUGE (> min_buffer_size)
-                # b) Buffer is STALE (> flush_timeout seconds)
-                if not match:
-                    is_full = len(self._buffer) > self.min_buffer_size
-                    is_stale = (time.time() - self._buffer_start_time) > self.flush_timeout
-                    
-                    if is_full or is_stale:
-                        # 🟢 UPDATE: Added Chinese punctuation [，；：]
-                        # Find the LAST comma to ensure we send the biggest possible chunk
-                        matches = list(re.finditer(r'(?:[,:;](?:\s|$)|[，；：])', self._buffer))
-                        if matches:
-                            match = matches[-1] # Take the LAST match to ensure max context
+                # Find all potential boundaries
+                hard_matches = list(self.hard_pattern.finditer(self._buffer))
+                soft_matches = list(self.soft_pattern.finditer(self._buffer))
                 
-                if match:
-                    end = match.end()
-                    sentence = self._buffer[:end]
-                    self._buffer = self._buffer[end:]
+                # Order them left-to-right as they appear in the buffer
+                all_matches = sorted(hard_matches + soft_matches, key=lambda x: x.start())
+                split_index = -1
+                
+                for match in all_matches:
+                    is_hard = match in hard_matches
+                    clause_length = match.start()
                     
-                    # Update start time for the remaining buffer (if any)
+                    if is_hard:
+                        # TERMINAL PUNCTUATION: Always split
+                        split_index = match.end()
+                        break
+                    else:
+                        # ⚡ ADAPTIVE SBD POLICY ⚡
+                        # 1. Fast List Detection: If clause is short, it's a list item -> SPLIT
+                        if clause_length <= self.list_threshold:
+                            split_index = match.end()
+                            break
+                        # 2. Pressure Valve: If buffer is massive, act as safety release -> SPLIT
+                        elif len(self._buffer) >= self.pressure_valve:
+                            split_index = match.end()
+                            break
+                        # 3. Conversational Prosody: It's a normal mid-sentence comma -> IGNORE
+                
+                # ⚡ TIME-BASED FALLBACK (Anti-Stall)
+                if split_index == -1 and self._buffer:
+                    if (time.time() - self._buffer_start_time) > self.flush_timeout:
+                        if soft_matches:
+                            split_index = soft_matches[-1].end()
+                        else:
+                            split_index = len(self._buffer)
+                
+                if split_index > 0:
+                    sentence = self._buffer[:split_index]
+                    self._buffer = self._buffer[split_index:]
                     self._buffer_start_time = time.time()
                     
                     if sentence.strip():
@@ -355,7 +372,6 @@ class SentenceAggregator(FrameProcessor):
                     break
                     
         elif isinstance(frame, LLMFullResponseEndFrame):
-            # Flush any remaining text
             if self._buffer.strip():
                 logger.info(f"🗣️ [TTS Queue] Flushing final chunk: '{self._buffer.strip()}'")
                 await self.push_frame(TextFrame(self._buffer), direction)
@@ -364,16 +380,13 @@ class SentenceAggregator(FrameProcessor):
             
         elif isinstance(frame, LLMFullResponseStartFrame):
             self._buffer = ""
-            self._is_first_chunk = True
             await self.push_frame(frame, direction)
             
         elif isinstance(frame, (CancelFrame, InterruptionFrame)):
             self._buffer = ""
-            self._is_first_chunk = True
             await self.push_frame(frame, direction)
             
         else:
-            # Pass through other frames (like AudioRawFrame, etc)
             await self.push_frame(frame, direction)
 
 # =============================================================================
@@ -1093,14 +1106,16 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     chat_buffer_size = int(os.getenv("CHAT_BUFFER_SIZE", "30"))
     chat_publisher = TunableTextOutputService(transport, room_name=room_name, buffer_size=chat_buffer_size)
     
-    # 🟢 NEW: Sentence Aggregator
-    # Aggregates tokens for TTS to prevent "choppy" output while enabling streaming
-    # 🟢 UPDATED: Increased default buffer to 300 chars to wait longer (Prevents "1," -> "1, 2" hallucination)
-    tts_buffer_size = int(os.getenv("TTS_SENTENCE_BUFFER_SIZE", "300"))
-    # 🟢 ADDED: Configurable timeout for flushing audio (default 10.0s)
-    tts_flush_timeout = float(os.getenv("TTS_FLUSH_TIMEOUT", "10.0")) 
-    sentence_aggregator = SentenceAggregator(min_buffer_size=tts_buffer_size, flush_timeout=tts_flush_timeout)
-    logger.info(f"🗣️ [TTS] Buffer: {tts_buffer_size} chars | Timeout: {tts_flush_timeout}s")
+    # 🟢 NEW: Adaptive Sentence Aggregator
+    # Toggles between Fast List (Latency) and Conversational (Prosody) automatically
+    tts_flush_timeout = float(os.getenv("TTS_FLUSH_TIMEOUT", "3.0")) 
+    sentence_aggregator = AdaptiveSentenceAggregator(
+        list_threshold=25, 
+        pressure_valve=150, 
+        flush_timeout=tts_flush_timeout
+    )
+    logger.info(f"🗣️ [TTS Adaptive SBD] List Threshold: 25 chars | Pressure Valve: 150 chars")
+
 
     # 🟢 NEW: Initialize the Audio Resampler Plugin
     audio_resampler = AudioResamplerProcessor(target_sample_rate=48000)
