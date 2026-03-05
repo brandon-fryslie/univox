@@ -319,12 +319,9 @@ class SentenceAggregator(FrameProcessor):
             self._buffer += frame.text
             
             while True:
-                # # 1. Strong Split: Always split on sentence terminators (. ! ?)
-                # # 🟢 UPDATE: Added Chinese punctuation [。！？] without requirement for trailing space
-                # match = re.search(r'(?:[.!?](?:\s|$)|[。！？])', self._buffer)
-
-                # ⚡ SURGICAL FIX: Include commas and colons to flush numbers rapidly for fluid counting
-                match = re.search(r'(?:[.!?,:;](?:\s|$)|[。！？，；：])', self._buffer)
+                # 1. Strong Split: Always split on sentence terminators (. ! ?)
+                # 🟢 UPDATE: Added Chinese punctuation [。！？] without requirement for trailing space
+                match = re.search(r'(?:[.!?](?:\s|$)|[。！？])', self._buffer)
 
                 # 2. Weak Split (Latency Protection):
                 # Trigger if:

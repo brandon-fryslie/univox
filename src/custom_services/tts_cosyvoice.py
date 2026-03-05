@@ -158,6 +158,14 @@ TTS_RESAMPLE_QUALITY = safe_int("TTS_RESAMPLE_QUALITY", 80)
 # Default: 3.0 (triple the volume)
 TTS_AUDIO_GAIN = float(os.getenv("TTS_AUDIO_GAIN", "3.0"))
 
+# 🟢 CONFIG: Audio Frame Buffer & Pacing
+# How many audio frames to buffer before pushing to LiveKit (1 frame = 20ms)
+TTS_AUDIO_BUFFER_FRAMES = int(os.getenv("TTS_AUDIO_BUFFER_FRAMES", "25"))
+
+# How much time to sleep between frames. Standard WebRTC is 0.02s.
+# Increase this (e.g., 0.025) to physically slow down how fast audio is pushed.
+TTS_FRAME_DELAY = float(os.getenv("TTS_FRAME_DELAY", "0.02"))
+
 # =============================================================================
 # WebRTC Audio Constants (Fixed for Compatibility)
 # =============================================================================
@@ -474,15 +482,9 @@ class CosyVoiceTTSService(TTSService):
         # 🟢 FIX: Custom buffer for greedy aggregation
         self._text_buffer = ""
         
-        # # 🟢 CONFIG: Dynamic threshold for "Fast Start" -> "High Throughput"
-        # self._default_min_chars = 18
-        # self._active_min_chars = 60 
-        # self._current_threshold = self._default_min_chars
-
         # 🟢 CONFIG: Dynamic threshold for "Fast Start" -> "High Throughput"
-        # ⚡ SURGICAL FIX: Lowered thresholds for fully local, fluid counting
-        self._default_min_chars = 5 
-        self._active_min_chars = 15 
+        self._default_min_chars = 18
+        self._active_min_chars = 60 
         self._current_threshold = self._default_min_chars
         
         # 🟢 NEW: Parallel Pipeline Queues
@@ -873,27 +875,18 @@ class CosyVoiceTTSService(TTSService):
             
             # 🟢 LOGIC: Should we flush this candidate?
             
-            # # Condition A: Strong Punctuation (End of Sentence)
-            # # If the punctuation is a period, question mark, or exclamation, we flush immediately.
-            # is_strong = bool(re.search(r'[.?!。！？]', punct_chunk))
-
             # Condition A: Strong Punctuation (End of Sentence)
             # If the punctuation is a period, question mark, or exclamation, we flush immediately.
-            # ⚡ SURGICAL FIX: Treat commas as strong splits for fluid number counting
-            is_strong = bool(re.search(r'[.?!。！？,，]', punct_chunk))
+            is_strong = bool(re.search(r'[.?!。！？]', punct_chunk))
             
             # Condition B: Dynamic Buffer Length
             # Use the current dynamic threshold (starts low, gets high)
             is_long = len(candidate_chunk) > self._current_threshold
             
-            if is_strong or is_long:
+            if is_strong:
                 if candidate_chunk.strip():
                     # 🟢 NEW: Eagerly fetch this chunk in background
                     await self._eager_fetch(candidate_chunk)
-                    
-                    # 🟢 Increase threshold for next chunks (optimization)
-                    # Once we have sent audio, we can afford to buffer more for better RTF
-                    self._current_threshold = self._active_min_chars
                     
                 # Reset temp buffer since we flushed
                 new_buffer = ""
@@ -961,12 +954,11 @@ class CosyVoiceTTSService(TTSService):
     # 🟢 NEW: Playback Consumer (Parallel Pipeline)
     async def _playback_consumer(self):
         """
-        Reads from _playback_queue sequentially and pushes frames downstream.
-        Uses an absolute media clock to guarantee precise WebRTC pacing and prevent buffer underruns.
+        Reads from _playback_queue, buffers the frames, and pushes them downstream
+        at a strictly controlled, configurable rate.
         """
-        media_time = 0.0
-        start_time = None
-
+        frame_buffer = []
+        
         while True:
             try:
                 # Wait for the next audio source (a queue of frames)
@@ -978,32 +970,26 @@ class CosyVoiceTTSService(TTSService):
                     if frame is None:
                         break
                     
-                    # Push downstream to transport
-                    await self.push_frame(frame, FrameDirection.DOWNSTREAM)
+                    # Add to our configurable buffer
+                    frame_buffer.append(frame)
                     
-                    if isinstance(frame, TTSAudioRawFrame):
-                        # 1. Initialize absolute clock on the very first audio frame
-                        if start_time is None:
-                            start_time = asyncio.get_running_loop().time()
-                            media_time = 0.0
-                        
-                        # 2. Advance theoretical media time by exactly one WebRTC frame (20ms)
-                        media_time += WEBRTC_FRAME_DURATION
-                        
-                        # 3. Calculate how far ahead of real-world time we are
-                        now = asyncio.get_running_loop().time()
-                        elapsed = now - start_time
-                        sleep_time = media_time - elapsed
-                        
-                        # 4. Only yield to the event loop if we are actually pushing faster than real-time
-                        if sleep_time > 0:
-                            await asyncio.sleep(sleep_time)
-                        elif sleep_time < -0.5:
-                            # If Python lag puts us >500ms behind, reset the clock to avoid rapid-fire catchup
-                            start_time = now
-                            media_time = 0.0
+                    # Once buffer is full, drip it out at the configurable speed
+                    if len(frame_buffer) >= TTS_AUDIO_BUFFER_FRAMES:
+                        while frame_buffer:
+                            f = frame_buffer.pop(0)
+                            await self.push_frame(f, FrameDirection.DOWNSTREAM)
+                            if isinstance(f, TTSAudioRawFrame):
+                                await asyncio.sleep(TTS_FRAME_DELAY)
+                                
+                # Flush any remaining frames at the end of the chunk
+                while frame_buffer:
+                    f = frame_buffer.pop(0)
+                    await self.push_frame(f, FrameDirection.DOWNSTREAM)
+                    if isinstance(f, TTSAudioRawFrame):
+                        await asyncio.sleep(TTS_FRAME_DELAY)
                     
             except asyncio.CancelledError:
+                frame_buffer.clear()
                 break
             except Exception as e:
                 logger.error(f"❌ [CosyVoice TTS] Playback error: {e}")
