@@ -135,6 +135,11 @@ class SenseVoiceSTTService(STTService):
         # Speaking state management
         self._speaking_state = speaking_state if speaking_state != None else {}
         self._speaking_lock = None
+        
+        # ⚡ SURGICAL FIX: Pre-speech buffer to capture the first 500ms of words BEFORE VAD triggers
+        self._pre_speech_buffer = bytearray()
+        # 16000 Hz * 2 bytes (16-bit) * 0.5 seconds = 16000 bytes
+        self._pre_speech_max_bytes = 16000
 
         # Push-to-Talk / Headless configuration
         self._configure_ptt_mode()
@@ -269,29 +274,23 @@ class SenseVoiceSTTService(STTService):
                 self.kb_thread.start()
 
     async def _handle_audio_frame(self, frame: AudioRawFrame, direction: FrameDirection) -> None:
-        """
-        Process audio frames based on VAD state.
-        
-        If speech is detected (by SileroVAD), accumulate audio.
-        
-        Args:
-            frame: The AudioRawFrame containing audio data.
-            direction: The frame direction.
-        """
-
-        # Only buffer if we are currently speaking (detected by VAD)
+        """Process audio frames based on VAD state."""
         if self.is_speaking:
             self.audio_buffer.extend(frame.audio)
+        else:
+            # ⚡ SURGICAL FIX: Rolling buffer to catch words spoken *just before* VAD triggered
+            self._pre_speech_buffer.extend(frame.audio)
+            if len(self._pre_speech_buffer) > self._pre_speech_max_bytes:
+                self._pre_speech_buffer = self._pre_speech_buffer[-self._pre_speech_max_bytes:]
 
     async def _handle_user_started_speaking(self, frame: Frame, direction: FrameDirection) -> None:
-        """
-        Handle UserStartedSpeakingFrame triggered by Silero VAD.
-        
-        Sets state to speaking and clears buffer.
-        """
+        """Handle UserStartedSpeakingFrame triggered by Silero VAD."""
         logger.info(f"🟢 [SenseVoice] VAD → Speech started (Type: {type(frame).__name__})")
         self.is_speaking = True
-        self.audio_buffer = bytearray()
+        
+        # ⚡ SURGICAL FIX: Prepend the rolling buffer so we don't drop the first word/syllable
+        self.audio_buffer = bytearray(self._pre_speech_buffer)
+        self._pre_speech_buffer.clear()
         
         # Barge-in logic
         enable_barge_in = os.getenv("TTS_ENABLE_BARGE_IN", "true").lower() == "true"

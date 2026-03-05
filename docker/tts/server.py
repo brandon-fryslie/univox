@@ -49,7 +49,8 @@ if TTS_DEFAULT_CODEC not in TTS_SUPPORTED_CODECS:
 
 # Audio Constants
 MODEL_SAMPLE_RATE = 22050
-OPUS_SAMPLE_RATE = 24000
+# ⚡ SURGICAL FIX: Align Opus encoder to LiveKit's native 48kHz expectation
+OPUS_SAMPLE_RATE = 48000
 WS_CHUNK_SIZE = int(os.getenv("WS_CHUNK_SIZE", "8192"))
 VOLUME_GAIN = 1.2
 DEBUG_PATH = "/app/debug_audio"
@@ -411,10 +412,6 @@ async def websocket_speech_stream(websocket: WebSocket):
                 metrics = {"samples": 0, "chunks": 0, "bytes_sent": 0}
                 all_chunks_debug = [] if TTS_SERVER_DEBUG_WRITE_AUDIO else None
                 
-                has_speech_started = False
-                SILENCE_THRESHOLD = 100 
-                rep_filter = RepetitionFilter(history_size=8)
-                
                 for item in output:
                     if websocket.client_state.name == "DISCONNECTED":
                         logger.warning(f"🛑 [{req_id}] Client disconnected - stopping generation")
@@ -424,20 +421,10 @@ async def websocket_speech_stream(websocket: WebSocket):
                         audio_tensor = item["tts_speech"]
                         if audio_tensor.dim() > 1: audio_tensor = audio_tensor.reshape(-1)
                         
-                        raw_np = (audio_tensor.cpu().numpy() * 32767).astype(np.int16)
-                        
-                        if not has_speech_started:
-                            peak = np.max(np.abs(raw_np))
-                            if peak < SILENCE_THRESHOLD: continue 
-                            else: has_speech_started = True
-                        
-                        if rep_filter.is_repeating(raw_np):
-                            logger.warning(f"⚠️ [{req_id}] Loop detected. Stopping stream.")
-                            break 
-
+                        # ⚡ SURGICAL FIX: Removed SILENCE_THRESHOLD and RepetitionFilter 
+                        # These were maliciously deleting beginning words and randomly aborting streams.
                         encoded_packets = codec.process(audio_tensor)
-                        
-                        metrics["samples"] += len(raw_np)
+                        metrics["samples"] += len(audio_tensor)
                         
                         if first_byte_time is None and len(encoded_packets) > 0:
                             first_byte_time = time.time()

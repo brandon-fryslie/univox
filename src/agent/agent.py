@@ -98,6 +98,7 @@ from custom_services.tts_cosyvoice import CosyVoiceTTSService
 from custom_services.keyword_interrupter import KeywordInterrupter
 from custom_services.text_output_service import TextOutputService
 from custom_services.input_manager import InputManager
+from custom_services.audio_resampler import AudioResamplerProcessor
 
 
 # =============================================================================
@@ -1101,6 +1102,9 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     sentence_aggregator = SentenceAggregator(min_buffer_size=tts_buffer_size, flush_timeout=tts_flush_timeout)
     logger.info(f"🗣️ [TTS] Buffer: {tts_buffer_size} chars | Timeout: {tts_flush_timeout}s")
 
+    # 🟢 NEW: Initialize the Audio Resampler Plugin
+    audio_resampler = AudioResamplerProcessor(target_sample_rate=48000)
+
     pipeline_processors: list[FrameProcessor] = [
         transport.input(),      
     ]
@@ -1116,6 +1120,7 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         chat_publisher,         # 1. Immediate UI updates (JSON) + Fast push downstream
         sentence_aggregator,    # 2. Aggregates tokens for TTS
         tts,                    # 3. TTS receives full sentences (Good prosody + Low Latency)
+        audio_resampler,        # ⚡ 4. Format-agnostic plugin snaps ANY audio to 48kHz for WebRTC
         transport.output(),
         assistant_aggregator,
     ])

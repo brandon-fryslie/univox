@@ -271,33 +271,25 @@ class OpusDecoder(CodecDecoder):
     """
     
     def __init__(self):
-        """Initialize the Opus decoder with 24kHz mono configuration."""
+        """Initialize the Opus decoder natively aligned to WebRTC (48kHz)."""
         try:
             import opuslib
-            # Opus decoder: 24kHz sample rate, 1 channel (mono)
-            self._decoder = opuslib.Decoder(24000, 1)
-            logger.debug("✅ [OpusDecoder] Initialized at 24kHz mono")
+            # ⚡ SURGICAL FIX: Initialize strictly at 48kHz to match LiveKit WebRTC
+            self._decoder = opuslib.Decoder(48000, 1)
+            logger.debug("✅ [OpusDecoder] Initialized at 48kHz mono")
         except ImportError:
             logger.error("❌ [OpusDecoder] opuslib not found. Install with: pip install opuslib")
             raise
     
     def get_sample_rate(self) -> int:
-        """Return Opus decoder sample rate (24000 Hz)."""
-        return 24000
+        """Return Opus decoder sample rate natively aligned to WebRTC."""
+        return 48000
     
     def decode(self, chunk: bytes) -> np.ndarray:
-        """
-        Decode Opus frame to PCM audio.
-        
-        Args:
-            chunk: Opus encoded frame (typically 20ms)
-        
-        Returns:
-            Decoded audio as int16 numpy array
-        """
+        """Decode Opus frame directly to 48kHz PCM audio."""
         try:
-            # Decode 20ms frame (480 samples at 24kHz)
-            decoded = self._decoder.decode(chunk, 480)
+            # ⚡ SURGICAL FIX: Decode 20ms frame directly into 960 samples
+            decoded = self._decoder.decode(chunk, 960)
             return np.frombuffer(decoded, dtype=np.int16)
         except Exception as e:
             logger.warning(f"⚠️ [OpusDecoder] Decode error: {e}")
@@ -1309,26 +1301,19 @@ class CosyVoiceTTSService(TTSService):
         audio_chunk: np.ndarray,
         decoder: CodecDecoder
     ) -> AsyncGenerator[Frame, None]:
-        """Process and yield 24000Hz frames decoded from the Opus stream."""
-        source_sr = decoder.get_sample_rate() # 24000
+        """Directly yield Native WebRTC 48kHz frames decoded from Opus."""
+        source_sr = decoder.get_sample_rate() # 48000
         
-        # ⚡ SURGICAL FIX: Safely apply gain to float to prevent integer overflow static
         audio_float = audio_chunk.astype(np.float32) * TTS_AUDIO_GAIN
         audio_clipped = np.clip(audio_float, -32768, 32767).astype(np.int16)
         
-        # Yield native 20ms chunks (480 samples at 24000Hz)
-        frame_size = int(source_sr * 0.02)
-        
-        for i in range(0, len(audio_clipped), frame_size):
-            if asyncio.current_task().cancelled():
-                break
-                
-            frame_data = audio_clipped[i:i + frame_size]
-            yield TTSAudioRawFrame(
-                audio=frame_data.tobytes(),
-                sample_rate=source_sr,
-                num_channels=1
-            )
+        # ⚡ SURGICAL FIX: The Opus packet is already perfectly sized for WebRTC
+        # 1 Packet = 20ms = 960 samples. We yield it immediately without slicing loops.
+        yield TTSAudioRawFrame(
+            audio=audio_clipped.tobytes(),
+            sample_rate=source_sr,
+            num_channels=1
+        )
             
         if self._enable_local_playback:
             await self._player.play_audio(audio_clipped)
