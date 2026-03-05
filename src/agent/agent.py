@@ -107,11 +107,11 @@ from custom_services.adaptive_aggregator import AdaptiveSentenceAggregator
 # =============================================================================
 
 SYSTEM_PROMPT = (
-    "Univox, you are a helpful LLM in a WebRTC call. "
+    "Univox, you are a spoken voice assistant. You must speak in very short, punchy, conversational sentences. Never use sentences longer than 15 words. Avoid complex lists and semicolons."
     "Your goal is to demonstrate your capabilities in a succinct way. "
-    "Your output will be spoken aloud, so avoid special characters that can't easily be spoken, "
-    "such as emojis or bullet points. Respond to what the user said in a creative and helpful way."
-)
+    "Your output will be spoken aloud, so avoid special characters that can't easily be spoken. Do not use parentheses or provide metric and imperial conversions."
+    "Do not use emojis or bullet points. Respond to what the user said in a creative and helpful way."
+    )
 
 GREETING_MESSAGE = "Hello! I am Univox. How can I help you today?"
 
@@ -297,6 +297,34 @@ class TunableTextOutputService(FrameProcessor):
                 )
             except Exception as e:
                 logger.warning(f"Failed to publish UI buffer: {e}")
+
+# 🟢 NEW: Filler Word Processor (Path 3: Architectural Illusion)
+import random
+
+class FillerWordProcessor(FrameProcessor):
+    """
+    Injects a filler word immediately when the LLM starts processing
+    to mask the 3-6 second Time-To-First-Byte (TTFB) latency.
+    """
+    def __init__(self):
+        super().__init__()
+        # ⚡ We add a trailing space so the Sentence Aggregator flushes it instantly!
+        self.fillers = ["Hmm... ", "Let's see... ", "Well... ", "Umm... "]
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+        
+        if isinstance(frame, LLMFullResponseStartFrame):
+            # Pass the start frame down first
+            await self.push_frame(frame, direction)
+            
+            # Instantly push a filler word
+            filler = random.choice(self.fillers)
+            logger.info(f"🎭 [Filler Word] Injecting latency mask: '{filler}'")
+            await self.push_frame(TextFrame(filler), direction)
+            return
+            
+        await self.push_frame(frame, direction)
 
 # =============================================================================
 # TRANSPORT MONITOR (Debug Tool)
@@ -966,18 +994,19 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     # 3. Removes "filler" polite phrases (makes it feel snappier).
     # -------------------------------------------------------------------------
     messages: list[LLMContextMessage] = [
-        {
-            "role": "system",
-            "content": (
-                "You are Univox, a real-time voice assistant. "
-                "Your constraints: "
-                "1. Speak conversationally (no markdown, lists, or emojis). "
-                "2. Be concise (1-2 sentences) for simple queries, but you may provide longer detailed responses if the user explicitly asks for lists, stories, or counting. "
-                "3. Avoid filler phrases like 'I can help with that'—give direct answers. "
-                "4. If the user says 'hello', reply simply: 'Hello! How can I help you today?'"
-            )
-        }
-    ]
+            {
+                "role": "system",
+                "content": (
+                    "You are Univox, a real-time voice assistant. "
+                    "Your constraints: "
+                    "1. Speak conversationally (no markdown, lists, emojis, or parentheses). Do not provide metric/imperial conversions. "
+                    "2. Be concise (1-2 sentences) for simple queries, but you may provide longer detailed responses if the user explicitly asks for lists, stories, or counting. "
+                    "3. Avoid filler phrases like 'I can help with that'—give direct answers. "
+                    "4. If the user says 'hello', reply simply: 'Hello! How can I help you today?'"
+                    "5. Only speak English or Mandarin Chinese."
+                )
+            }
+        ]
     context = LLMContext(messages=messages)
     context_aggregators = LLMContextAggregatorPair(context)
     user_aggregator = context_aggregators.user()
@@ -1016,15 +1045,10 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     chat_publisher = TunableTextOutputService(transport, room_name=room_name, buffer_size=chat_buffer_size)
     
     # 🟢 NEW: Adaptive Sentence Aggregator
-    # Toggles between Fast List (Latency) and Conversational (Prosody) automatically
-    tts_flush_timeout = float(os.getenv("TTS_FLUSH_TIMEOUT", "3.0")) 
-    sentence_aggregator = AdaptiveSentenceAggregator(
-        list_threshold=25, 
-        pressure_valve=150, 
-        flush_timeout=tts_flush_timeout
-    )
-    logger.info(f"🗣️ [TTS Adaptive SBD] List Threshold: 25 chars | Pressure Valve: 150 chars")
+    sentence_aggregator = AdaptiveSentenceAggregator(pressure_valve=100)
 
+    # 🟢 NEW: Initialize the Latency Mask Plugin
+    filler_word_processor = FillerWordProcessor()
 
     # 🟢 NEW: Initialize the Audio Resampler Plugin
     audio_resampler = AudioResamplerProcessor(target_sample_rate=48000)
@@ -1041,6 +1065,7 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         input_manager,          # Routes voice/text inputs, sets output mode
         user_aggregator,
         llm,
+        filler_word_processor,  # ⚡ Injects 'Hmm...' instantly to mask TTFB
         chat_publisher,         # 1. Immediate UI updates (JSON) + Fast push downstream
         sentence_aggregator,    # 2. Aggregates tokens for TTS
         tts,                    # 3. TTS receives full sentences (Good prosody + Low Latency)
