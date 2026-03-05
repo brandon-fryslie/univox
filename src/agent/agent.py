@@ -304,6 +304,7 @@ class SentenceAggregator(FrameProcessor):
         self.min_buffer_size = min_buffer_size
         self.flush_timeout = flush_timeout
         self._buffer_start_time = 0.0 # Track age of buffered text
+        self._is_first_chunk = True
         
     async def process_frame(self, frame, direction):
         # 🟢 CRITICAL: Must call super to allow pipeline start
@@ -319,9 +320,9 @@ class SentenceAggregator(FrameProcessor):
             self._buffer += frame.text
             
             while True:
-                # 1. Strong Split: Always split on sentence terminators (. ! ?)
-                # 🟢 UPDATE: Added Chinese punctuation [。！？] without requirement for trailing space
-                match = re.search(r'(?:[.!?](?:\s|$)|[。！？])', self._buffer)
+                # ⚡ SURGICAL FIX: Global Streaming Aggregation
+                # ALWAYS split on commas and periods to keep latency minimal
+                match = re.search(r'(?:[.!?,:;](?:\s|$)|[。！？，；：])', self._buffer)
 
                 # 2. Weak Split (Latency Protection):
                 # Trigger if:
@@ -362,6 +363,12 @@ class SentenceAggregator(FrameProcessor):
             
         elif isinstance(frame, LLMFullResponseStartFrame):
             self._buffer = ""
+            self._is_first_chunk = True
+            await self.push_frame(frame, direction)
+            
+        elif isinstance(frame, (CancelFrame, InterruptionFrame)):
+            self._buffer = ""
+            self._is_first_chunk = True
             await self.push_frame(frame, direction)
             
         else:

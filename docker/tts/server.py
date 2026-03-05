@@ -19,7 +19,7 @@ import itertools
 import re
 from abc import ABC, abstractmethod
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException, WebSocket
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from typing import Optional, List
 from loguru import logger
 from dotenv import load_dotenv
@@ -36,6 +36,7 @@ TTS_SERVER_DEBUG_WRITE_AUDIO = os.getenv("TTS_SERVER_DEBUG_WRITE_AUDIO", "false"
 
 # Inference Mode Configuration
 TTS_DEFAULT_INFERENCE_MODE = os.getenv("COSYVOICE_INFERENCE_MODE", "zero_shot").lower()
+TTS_ZERO_SHOT_TEXT = os.getenv("TTS_ZERO_SHOT_TEXT", "The warning for memory stocks.")
 
 # Codec Configuration
 # Supported codecs (comma-separated list, e.g., "opus,pcm")
@@ -77,7 +78,19 @@ fake_modelscope.snapshot_download = fake_snapshot_download
 
 try:
     import cosyvoice.utils.file_utils
-    cosyvoice.utils.file_utils.load_wav = lambda path, sample_rate=None: torchaudio.load(path)[0]
+    
+    def _safe_load_wav(path, sample_rate=16000):
+        waveform, sr = torchaudio.load(path)
+        target_sr = sample_rate if sample_rate else 16000
+        
+        if sr != target_sr:
+            logger.debug(f"🔄 Resampling prompt from {sr}Hz to {target_sr}Hz")
+            waveform = torchaudio.transforms.Resample(orig_freq=sr, new_freq=target_sr)(waveform)
+            
+        # ⚡ SURGICAL FIX: Return the full 2D tensor [Channels, Time]
+        return waveform
+
+    cosyvoice.utils.file_utils.load_wav = _safe_load_wav
 except Exception: pass
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -130,7 +143,9 @@ class OpusCodec(AudioCodec):
             frame_tensor = self.buffer[:self.frame_size]
             self.buffer = self.buffer[self.frame_size:]
             
-            pcm_data = (frame_tensor.numpy() * 32767).astype(np.int16)
+            # ⚡ SURGICAL FIX: Clamp the volume multiplier BEFORE casting to int16
+            pcm_float = frame_tensor.numpy() * 32767
+            pcm_data = np.clip(pcm_float, -32768, 32767).astype(np.int16)
             try:
                 encoded_packet = self.encoder.encode(pcm_data.tobytes(), self.frame_size)
                 output_packets.append(encoded_packet)
@@ -193,28 +208,25 @@ def generate_synthetic_spk2info(model_dir: str):
     torch.save(data, spk2info_path)
     logger.info(f"✅ Generated 3D spk2info.pt")
 
-def get_dummy_prompt_wav():
-    """Generates prompt and caches it to RAM Disk for speed."""
+def get_ram_prompt_wav():
+    """Caches the real prompt to RAM Disk for 0ms latency reads."""
     try:
-        # 1. Create source file if missing
-        source_path = "/tmp/dummy_prompt.wav"
+        # ⚡ SURGICAL FIX: Update to use the cross_lingual prompt file
+        source_path = "/app/cross_lingual_prompt.wav"
+        ram_path = "/dev/shm/cross_lingual_prompt.wav"
+        
         if not os.path.exists(source_path):
-            sr = 16000 # CosyVoice expects 16k
-            data = torch.zeros(1, int(sr * 0.5)) 
-            torchaudio.save(source_path, data, sr)
+            logger.error(f"❌ Prompt file not found at {source_path}")
+            return None
             
-        # 2. 🟢 TRICK: Copy to /dev/shm (RAM Disk) to eliminate Disk I/O
-        # This gives us a valid file path string (which the library demands)
-        # but 0ms latency reading (because it's actually in RAM).
-        ram_path = "/dev/shm/univox_prompt.wav"
         if not os.path.exists(ram_path):
             shutil.copy(source_path, ram_path)
-            logger.info(f"🚀 Cached prompt to RAM Disk: {ram_path}")
+            logger.info(f"🚀 Cached REAL prompt to RAM Disk: {ram_path}")
             
         return ram_path
         
     except Exception as e:
-        logger.error(f"❌ Failed to create dummy prompt: {e}")
+        logger.error(f"❌ Failed to cache prompt to RAM: {e}")
         return None
 
 async def _save_server_debug_audio(all_chunks: list, req_id: str):
@@ -283,7 +295,7 @@ async def lifespan(app: FastAPI):
         model_manager.device = "cuda" if torch.cuda.is_available() else "cpu"
         
         # 🟢 FIX: Initialize RAM Disk Cache
-        model_manager.prompt_path = get_dummy_prompt_wav()
+        model_manager.prompt_path = get_ram_prompt_wav()
         
         logger.info(f"✅ [Ready] Model Loaded on {model_manager.device}")
         
@@ -296,10 +308,13 @@ async def lifespan(app: FastAPI):
             logger.warning(f"⚠️  SFT Warmup failed ({e}). Testing Zero-Shot...")
             try:
                 # Use cached RAM path
-                p_path = model_manager.prompt_path if model_manager.prompt_path else "/tmp/dummy_prompt.wav"
-                gen = model_manager.model.inference_zero_shot("Ready.", "Speaker.", p_path, stream=TTS_MODEL_STREAMING)
+                p_path = model_manager.prompt_path if model_manager.prompt_path else "/app/cross_lingual_prompt.wav"
+                if TTS_DEFAULT_INFERENCE_MODE == "cross_lingual":
+                    gen = model_manager.model.inference_cross_lingual("Ready.", p_path, stream=TTS_MODEL_STREAMING)
+                else:
+                    gen = model_manager.model.inference_zero_shot("Ready.", TTS_ZERO_SHOT_TEXT, p_path, stream=TTS_MODEL_STREAMING)
                 for _ in gen: pass
-                logger.info("✅ Zero-Shot Warmup complete")
+                logger.info("✅ Warmup complete")
             except Exception as z:
                 logger.error(f"❌ All warmups failed: {z}")
         
@@ -326,141 +341,157 @@ async def health():
 
 @app.websocket("/v1/audio/speech/stream")
 async def websocket_speech_stream(websocket: WebSocket):
-    req_id = str(uuid.uuid4())[:8]
-    logger.info(f"🔌 [{req_id}] Client connected")
+    session_id = str(uuid.uuid4())[:8]
+    logger.info(f"🔌 [{session_id}] Client connected for continuous streaming")
     
     try:
         await websocket.accept()
         
-        data = await websocket.receive_json()
-        raw_text = data.get("text", "")
-        
-        # 🟢 1. GET MODE FROM REQUEST OR ENV
-        requested_mode = data.get("mode", TTS_DEFAULT_INFERENCE_MODE).lower()
-        
-        requested_codec = data.get("codec", TTS_DEFAULT_CODEC).lower()
-        
-        # Validate codec against supported list
-        if requested_codec not in TTS_SUPPORTED_CODECS:
-            logger.warning(f"⚠️ [{req_id}] Unsupported codec '{requested_codec}', falling back to {TTS_DEFAULT_CODEC}")
-            requested_codec = TTS_DEFAULT_CODEC
-        
-        # Create fresh codec instance for each request to avoid buffer state issues
-        if requested_codec == "opus":
-            codec = OpusCodec()
-        else:
-            codec = PcmCodec()
-        
-        logger.info(f"🎧 [{req_id}] Using codec: {requested_codec.upper()} | Mode: {requested_mode.upper()}")
-        
-        if not raw_text:
-            await websocket.close(code=1000)
-            return
-            
-        text = normalize_text(raw_text)
-        logger.info(f"📝 [{req_id}] Input: '{raw_text[:200]}...'")
-        logger.info(f"🔍 [{req_id}] Norm:  '{text[:200]}...'")
-        
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-            
-        start_time = time.time()
-        first_byte_time = None
-        output = None
-        
-        # 🟢 2. OPTIMIZED INFERENCE LOGIC (Using RAM Cache)
-        try:
-            if requested_mode == "zero_shot":
-                # FAST PATH: Skip SFT completely, use RAM disk prompt
-                prompt_path = model_manager.prompt_path if model_manager.prompt_path else "/tmp/dummy_prompt.wav"
-                output = model_manager.model.inference_zero_shot(text, "Speaker.", prompt_path, stream=True)
-            else:
-                # DEFAULT PATH: Try SFT (keep fallback for backward compatibility)
-                try:
-                    output = model_manager.model.inference_sft(text, DEFAULT_SPEAKER, stream=True)
-                except Exception as e:
-                    logger.warning(f"⚠️  [{req_id}] SFT Failed ({e}). Switching to Zero-Shot Fallback.")
-                    prompt_path = model_manager.prompt_path if model_manager.prompt_path else "/tmp/dummy_prompt.wav"
-                    output = model_manager.model.inference_zero_shot(text, "Speaker.", prompt_path, stream=True)
-
-            first_item = next(output)
-            output = itertools.chain([first_item], output)
-        except Exception as e:
-            logger.error(f"❌ [{req_id}] Generation failed: {e}")
-            await websocket.close(code=1011)
-            return
-
-        metrics = {"samples": 0, "chunks": 0, "bytes_sent": 0}
-        all_chunks_debug = [] if TTS_SERVER_DEBUG_WRITE_AUDIO else None
-        
-        has_speech_started = False
-        SILENCE_THRESHOLD = 100 
-        rep_filter = RepetitionFilter(history_size=8)
-        
-        for item in output:
-            # 🟢 FIX: Check for client disconnection/orphan state
-            if websocket.client_state.name == "DISCONNECTED":
-                logger.warning(f"🛑 [{req_id}] Client disconnected - stopping generation")
+        # ⚡ SURGICAL FIX: True Bidirectional Streaming Loop
+        while True:
+            try:
+                # Wait for the next chunk of text from the open socket
+                data = await websocket.receive_json()
+            except WebSocketDisconnect:
+                logger.info(f"🔌 [{session_id}] Client disconnected normally")
                 break
+                
+            raw_text = data.get("text", "")
+            if not raw_text:
+                continue # Ignore empty payloads and wait for the next one
+            
+            # Create a sub-id for this specific text chunk
+            req_id = f"{session_id}-{str(uuid.uuid4())[:4]}"
+            
+            requested_mode = data.get("mode", TTS_DEFAULT_INFERENCE_MODE).lower()
+            requested_codec = data.get("codec", TTS_DEFAULT_CODEC).lower()
+            
+            if requested_codec not in TTS_SUPPORTED_CODECS:
+                logger.warning(f"⚠️ [{req_id}] Unsupported codec '{requested_codec}', falling back to {TTS_DEFAULT_CODEC}")
+                requested_codec = TTS_DEFAULT_CODEC
+            
+            if requested_codec == "opus":
+                codec = OpusCodec()
+            else:
+                codec = PcmCodec()
+            
+            logger.info(f"🎧 [{req_id}] Using codec: {requested_codec.upper()} | Mode: {requested_mode.upper()}")
+                
+            text = normalize_text(raw_text)
+            logger.info(f"📝 [{req_id}] Input: '{raw_text[:200]}...'")
+            logger.info(f"🔍 [{req_id}] Norm:  '{text[:200]}...'")
+            
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+                
+            start_time = time.time()
+            first_byte_time = None
+            output = None
+            
+            raw_output = None
+            try:
+                if requested_mode == "zero_shot":
+                    prompt_path = model_manager.prompt_path if model_manager.prompt_path else "/app/cross_lingual_prompt.wav"
+                    raw_output = model_manager.model.inference_zero_shot(text, TTS_ZERO_SHOT_TEXT, prompt_path, stream=True)
+                elif requested_mode == "cross_lingual":
+                    prompt_path = model_manager.prompt_path if model_manager.prompt_path else "/app/cross_lingual_prompt.wav"
+                    # ⚡ SURGICAL FIX: Cross-lingual extracts voice timbre without requiring text alignment. 
+                    raw_output = model_manager.model.inference_cross_lingual(text, prompt_path, stream=True)
+                else:
+                    try:
+                        raw_output = model_manager.model.inference_sft(text, DEFAULT_SPEAKER, stream=True)
+                    except Exception as e:
+                        logger.warning(f"⚠️  [{req_id}] SFT Failed ({e}). Switching to Cross-Lingual Fallback.")
+                        prompt_path = model_manager.prompt_path if model_manager.prompt_path else "/app/cross_lingual_prompt.wav"
+                        raw_output = model_manager.model.inference_cross_lingual(text, prompt_path, stream=True)
 
-            if "tts_speech" in item:
-                audio_tensor = item["tts_speech"]
-                if audio_tensor.dim() > 1: audio_tensor = audio_tensor.reshape(-1)
+                first_item = next(raw_output)
+                output = itertools.chain([first_item], raw_output)
                 
-                # Analyze Raw Samples (Before Encoding)
-                raw_np = (audio_tensor.cpu().numpy() * 32767).astype(np.int16)
+                metrics = {"samples": 0, "chunks": 0, "bytes_sent": 0}
+                all_chunks_debug = [] if TTS_SERVER_DEBUG_WRITE_AUDIO else None
                 
-                # Filter 1: Silence
-                if not has_speech_started:
-                    peak = np.max(np.abs(raw_np))
-                    if peak < SILENCE_THRESHOLD: continue 
-                    else: has_speech_started = True
+                has_speech_started = False
+                SILENCE_THRESHOLD = 100 
+                rep_filter = RepetitionFilter(history_size=8)
                 
-                # Filter 2: Loop Detection
-                if rep_filter.is_repeating(raw_np):
-                    logger.warning(f"⚠️ [{req_id}] Loop detected. Stopping stream.")
-                    break 
+                for item in output:
+                    if websocket.client_state.name == "DISCONNECTED":
+                        logger.warning(f"🛑 [{req_id}] Client disconnected - stopping generation")
+                        break
 
-                # Process using selected Codec (Opus/PCM)
-                encoded_packets = codec.process(audio_tensor)
-                
-                metrics["samples"] += len(raw_np)
-                
-                if first_byte_time is None and len(encoded_packets) > 0:
-                    first_byte_time = time.time()
-                    latency_ms = (first_byte_time - start_time) * 1000
-                    logger.info(f"⚡ [{req_id}] First chunk: {latency_ms:.0f}ms")
+                    if "tts_speech" in item:
+                        audio_tensor = item["tts_speech"]
+                        if audio_tensor.dim() > 1: audio_tensor = audio_tensor.reshape(-1)
+                        
+                        raw_np = (audio_tensor.cpu().numpy() * 32767).astype(np.int16)
+                        
+                        if not has_speech_started:
+                            peak = np.max(np.abs(raw_np))
+                            if peak < SILENCE_THRESHOLD: continue 
+                            else: has_speech_started = True
+                        
+                        if rep_filter.is_repeating(raw_np):
+                            logger.warning(f"⚠️ [{req_id}] Loop detected. Stopping stream.")
+                            break 
 
-                # 🟢 FIX: Wrap send in try/except to catch dropped connections
+                        encoded_packets = codec.process(audio_tensor)
+                        
+                        metrics["samples"] += len(raw_np)
+                        
+                        if first_byte_time is None and len(encoded_packets) > 0:
+                            first_byte_time = time.time()
+                            latency_ms = (first_byte_time - start_time) * 1000
+                            logger.info(f"⚡ [{req_id}] First chunk: {latency_ms:.0f}ms")
+
+                        try:
+                            for packet in encoded_packets:
+                                metrics["chunks"] += 1
+                                metrics["bytes_sent"] += len(packet)
+                                if all_chunks_debug != None: all_chunks_debug.append(packet)
+                                await websocket.send_bytes(packet)
+                        except Exception as e:
+                            logger.warning(f"🛑 [{req_id}] Send failed (client likely gone): {e}")
+                            break
+
+                total_time = time.time() - start_time
+                audio_duration = metrics["samples"] / MODEL_SAMPLE_RATE
+                rtf = total_time / audio_duration if audio_duration > 0 else 0
+                
+                logger.info(f"✅ [{req_id}] Done. Audio: {audio_duration:.2f}s | Gen Time: {total_time:.2f}s | RTF: {rtf:.2f}")
+                
+                if all_chunks_debug:
+                    await _save_server_debug_audio(all_chunks_debug, req_id)
+                
+                # Signal THIS chunk is done
                 try:
-                    for packet in encoded_packets:
-                        metrics["chunks"] += 1
-                        metrics["bytes_sent"] += len(packet)
-                        if all_chunks_debug != None: all_chunks_debug.append(packet)
-                        await websocket.send_bytes(packet)
-                except Exception as e:
-                    logger.warning(f"🛑 [{req_id}] Send failed (client likely gone): {e}")
-                    break
+                    await websocket.send_json({"done": True, "duration_sec": audio_duration})
+                except Exception:
+                    pass
 
-        total_time = time.time() - start_time
-        audio_duration = metrics["samples"] / MODEL_SAMPLE_RATE
-        rtf = total_time / audio_duration if audio_duration > 0 else 0
-        
-        logger.info(f"✅ [{req_id}] Done. Audio: {audio_duration:.2f}s | Gen Time: {total_time:.2f}s | RTF: {rtf:.2f}")
-        
-        if all_chunks_debug:
-            await _save_server_debug_audio(all_chunks_debug, req_id)
-        
-        await websocket.send_json({"done": True, "duration_sec": audio_duration})
-        await asyncio.sleep(0.05) 
-        await websocket.close(code=1000)
-        
+            except Exception as e:
+                logger.error(f"❌ [{req_id}] Generation failed: {e}")
+                continue # If one chunk fails, don't kill the socket. Wait for the next one.
+            finally:
+                # ⚡ SURGICAL FIX: Destroy the generator to kill the background thread
+                # This explicitly prevents VRAM leaks when the user interrupts the agent (barge-in)
+                if raw_output is not None:
+                    try:
+                        raw_output.close()
+                    except Exception:
+                        pass
+                raw_output = None
+                output = None
+                
+                # Force aggressive VRAM cleanup after every single chunk is done or interrupted
+                torch.cuda.empty_cache()
+                gc.collect()            
     except Exception as e:
-        logger.error(f"❌ [{req_id}] Error: {e}")
+        logger.error(f"❌ [{session_id}] Fatal session error: {e}")
         try: await websocket.close(code=1011)
         except: pass
     finally:
-        logger.info(f"🏁 [{req_id}] Session closed")
+        logger.info(f"🏁 [{session_id}] Session closed")
 
 if __name__ == "__main__":
     import uvicorn

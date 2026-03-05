@@ -481,11 +481,7 @@ class CosyVoiceTTSService(TTSService):
         
         # 🟢 FIX: Custom buffer for greedy aggregation
         self._text_buffer = ""
-        
-        # 🟢 CONFIG: Dynamic threshold for "Fast Start" -> "High Throughput"
-        self._default_min_chars = 18
-        self._active_min_chars = 60 
-        self._current_threshold = self._default_min_chars
+        self._is_first_chunk_of_turn = True
         
         # 🟢 NEW: Parallel Pipeline Queues
         # _playback_queue holds asyncio.Queues, each containing frames from one TTS request.
@@ -516,7 +512,7 @@ class CosyVoiceTTSService(TTSService):
         logger.info(f"📦 Jitter Buffer: {JITTER_BUFFER_TARGET_BYTES} bytes")
         logger.info(f"⏱️ Pacing: {TTS_PACING_DELAY}s")
         logger.info(f"🔊 Audio Gain: {TTS_AUDIO_GAIN}x")
-        logger.info(f"⚡ Smart Buffer: {self._default_min_chars} -> {self._active_min_chars} chars")
+        logger.info(f"⚡ Smart Buffer: Fast-Start (Comma) -> Full Sentences")
         logger.info(f"🚦 Rate Limit: {TTS_MAX_CONCURRENT_REQUESTS} concurrent requests")
         logger.info("=" * 60)
     
@@ -703,7 +699,7 @@ class CosyVoiceTTSService(TTSService):
         
         # 🟢 FIX: Force clear all buffers immediately to prevent "ghost" speech
         self._text_buffer = ""
-        self._current_threshold = self._default_min_chars # Reset dynamic threshold
+        self._is_first_chunk_of_turn = True
         
         # Also clear parent buffer if it exists (defensive programming)
         if hasattr(self, '_current_text'):
@@ -824,13 +820,15 @@ class CosyVoiceTTSService(TTSService):
             if self._active_requests == 0:
                 asyncio.create_task(self._close_turn_ws())
                 
-            await super().process_frame(frame, direction)
+            # ⚡ QUEUE SYNCHRONIZATION: Push the EndFrame into the audio queue 
+            # so LiveKit doesn't close the transport before the audio finishes playing.
+            self._playback_queue.put_nowait(frame)
             return
 
         # 🟢 FIX: Handle Response Start to clear buffer
         if isinstance(frame, LLMFullResponseStartFrame):
             self._text_buffer = ""
-            self._current_threshold = self._default_min_chars # Reset threshold
+            self._is_first_chunk_of_turn = True
             self._turn_ended = False
             await super().process_frame(frame, direction)
             return
@@ -873,15 +871,9 @@ class CosyVoiceTTSService(TTSService):
             # Combine this segment with whatever we are currently holding in the temporary new buffer
             candidate_chunk = new_buffer + full_segment
             
-            # 🟢 LOGIC: Should we flush this candidate?
-            
-            # Condition A: Strong Punctuation (End of Sentence)
-            # If the punctuation is a period, question mark, or exclamation, we flush immediately.
-            is_strong = bool(re.search(r'[.?!。！？]', punct_chunk))
-            
-            # Condition B: Dynamic Buffer Length
-            # Use the current dynamic threshold (starts low, gets high)
-            is_long = len(candidate_chunk) > self._current_threshold
+            # ⚡ SURGICAL FIX: Global Streaming Aggregation
+            # Always split on commas and periods to maintain continuous low-latency flow
+            is_strong = bool(re.search(r'[.?!。！？,，:;；：]', punct_chunk))
             
             if is_strong:
                 if candidate_chunk.strip():
@@ -906,7 +898,6 @@ class CosyVoiceTTSService(TTSService):
             # 🟢 NEW: Eagerly fetch remainder
             await self._eager_fetch(self._text_buffer)
         self._text_buffer = ""
-        self._current_threshold = self._default_min_chars # Reset for next turn
 
     # 🟢 NEW: Eager Fetching Logic with Queue Control
     async def _eager_fetch(self, text: str):
@@ -954,15 +945,25 @@ class CosyVoiceTTSService(TTSService):
     # 🟢 NEW: Playback Consumer (Parallel Pipeline)
     async def _playback_consumer(self):
         """
-        Reads from _playback_queue, buffers the frames, and pushes them downstream
-        at a strictly controlled, configurable rate.
+        Reads from _playback_queue sequentially and pushes frames downstream.
+        This ensures audio plays in order (A -> B -> C) even if B downloaded while A was playing.
         """
-        frame_buffer = []
-        
         while True:
             try:
-                # Wait for the next audio source (a queue of frames)
-                frame_queue = await self._playback_queue.get()
+                # Wait for the next item in the queue
+                item = await self._playback_queue.get()
+                
+                # ⚡ QUEUE SYNCHRONIZATION: If it's a control frame, push it downstream now
+                # This guarantees the turn ends ONLY after the preceding audio has finished playing.
+                if isinstance(item, Frame):
+                    await self.push_frame(item, FrameDirection.DOWNSTREAM)
+                    if isinstance(item, LLMFullResponseEndFrame):
+                        # Manually emit TTSStoppedFrame since we bypassed the parent class processing
+                        await self.push_frame(TTSStoppedFrame(), FrameDirection.DOWNSTREAM)
+                    continue
+                
+                # Otherwise, it's a queue of audio frames
+                frame_queue = item
                 
                 # Drain the frame queue until None (end of chunk)
                 while True:
@@ -970,26 +971,16 @@ class CosyVoiceTTSService(TTSService):
                     if frame is None:
                         break
                     
-                    # Add to our configurable buffer
-                    frame_buffer.append(frame)
+                    # Push downstream to transport
+                    await self.push_frame(frame, FrameDirection.DOWNSTREAM)
                     
-                    # Once buffer is full, drip it out at the configurable speed
-                    if len(frame_buffer) >= TTS_AUDIO_BUFFER_FRAMES:
-                        while frame_buffer:
-                            f = frame_buffer.pop(0)
-                            await self.push_frame(f, FrameDirection.DOWNSTREAM)
-                            if isinstance(f, TTSAudioRawFrame):
-                                await asyncio.sleep(TTS_FRAME_DELAY)
-                                
-                # Flush any remaining frames at the end of the chunk
-                while frame_buffer:
-                    f = frame_buffer.pop(0)
-                    await self.push_frame(f, FrameDirection.DOWNSTREAM)
-                    if isinstance(f, TTSAudioRawFrame):
-                        await asyncio.sleep(TTS_FRAME_DELAY)
+                    # ⚡ SURGICAL FIX: Pace the playback here, NOT in the download loop.
+                    # This allows the WebSocket to download at max speed and release the semaphore
+                    # so the next number buffers in the background while this one plays.
+                    if isinstance(frame, TTSAudioRawFrame):
+                        await asyncio.sleep(TTS_PACING_DELAY)
                     
             except asyncio.CancelledError:
-                frame_buffer.clear()
                 break
             except Exception as e:
                 logger.error(f"❌ [CosyVoice TTS] Playback error: {e}")
@@ -1223,7 +1214,7 @@ class CosyVoiceTTSService(TTSService):
                                 
                                 # Yield buffered chunks with pacing
                                 for chunk in jitter_buffer:
-                                    async for frame in self._yield_webrtc_frames(chunk, decoder):
+                                    async for frame in self._yield_pcm_frames(chunk, decoder):
                                         yield frame
                                 
                                 jitter_buffer = []
@@ -1231,7 +1222,7 @@ class CosyVoiceTTSService(TTSService):
                         
                         # === Real-time Streaming Phase ===
                         else:
-                            async for frame in self._yield_webrtc_frames(audio_chunk, decoder):
+                            async for frame in self._yield_pcm_frames(audio_chunk, decoder):
                                 yield frame
                                     
                     except websockets.exceptions.ConnectionClosed:
@@ -1261,7 +1252,7 @@ class CosyVoiceTTSService(TTSService):
         if jitter_buffer:
             logger.debug(f"🧹 [CosyVoice TTS] Flushing {len(jitter_buffer)} remaining chunks")
             for chunk in jitter_buffer:
-                async for frame in self._yield_webrtc_frames(chunk, decoder):
+                async for frame in self._yield_pcm_frames(chunk, decoder):
                     yield frame
         
         # Save debug audio if enabled
@@ -1272,116 +1263,75 @@ class CosyVoiceTTSService(TTSService):
     # Audio Processing Utilities
     # -------------------------------------------------------------------------
     async def _process_audio_chunk(self, chunk: bytes, decoder: CodecDecoder) -> AsyncGenerator[Frame, None]:
-        """
-        Process a raw audio chunk and yield WebRTC-compatible frames.
-        
-        Decodes the chunk using the configured codec and yields
-        properly formatted frames for the pipeline.
-        
-        Args:
-            chunk: Raw audio bytes from the TTS service
-        
-        Yields:
-            Frame: WebRTC-compatible audio frames
-        """
-        # Decode chunk to numpy array using local decoder
+        """Route decoded audio to the appropriate format handler."""
         audio_data = decoder.decode(chunk)
         if len(audio_data) == 0:
             return
-        
-        # Yield WebRTC-compatible frames
-        async for frame in self._yield_webrtc_frames(audio_data, decoder):
-            yield frame
+            
+        if self.codec_name == "opus":
+            async for frame in self._yield_opus_frames(audio_data, decoder):
+                yield frame
+        else:
+            async for frame in self._yield_pcm_frames(audio_data, decoder):
+                yield frame
     
-    async def _yield_webrtc_frames(
+    async def _yield_pcm_frames(
         self, 
         audio_chunk: np.ndarray,
         decoder: CodecDecoder
     ) -> AsyncGenerator[Frame, None]:
-        """
-        Resample audio to 48kHz and yield WebRTC-compatible 20ms frames.
+        """Process and yield native 22050Hz PCM frames without manual resampling."""
+        source_sr = decoder.get_sample_rate() # 22050
         
-        This method ensures efficient network transmission by:
+        # ⚡ SURGICAL FIX: Safely apply gain to float to prevent integer overflow static
+        audio_float = audio_chunk.astype(np.float32) * TTS_AUDIO_GAIN
+        audio_clipped = np.clip(audio_float, -32768, 32767).astype(np.int16)
         
-        1. Resampling to WebRTC standard 48kHz
-           - Uses scipy.signal.resample with configurable quality
-           - Higher quality = better audio but slower processing
+        # Yield native 20ms chunks (441 samples at 22050Hz)
+        frame_size = int(source_sr * 0.02)
         
-        2. Chunking into 20ms frames (960 samples)
-           - Standard WebRTC frame size
-           - Optimal for real-time transmission
-        
-        3. Using minimal pacing to prevent buffer overflow
-           - Slightly faster than real-time to stay ahead
-           - Prevents audio dropouts on network jitter
-        
-        Args:
-            audio_chunk: Decoded audio as numpy array (int16)
-        
-        Yields:
-            TTSAudioRawFrame: WebRTC-compatible audio frames
-        """
-        source_sr = decoder.get_sample_rate()
-        
-        # # Calculate target number of samples for 48kHz
-        # num_samples = int(len(audio_chunk) * WEBRTC_SAMPLE_RATE / source_sr)
-        
-        # # Resample to 48kHz using scipy
-        # # signal.resample returns ndarray when t=None (default)
-        # resampled_data = signal.resample(audio_chunk, num_samples)      
-        
-        # Calculate target number of samples for 48kHz
-        import math
-        up = WEBRTC_SAMPLE_RATE
-        down = source_sr
-        gcd = math.gcd(up, down)
-        
-        # ⚡ SURGICAL FIX: Replace O(N log N) FFT resampling with O(N) polyphase filter
-        # signal.resample_poly returns ndarray natively and drastically reduces CPU load
-        resampled_data = signal.resample_poly(audio_chunk, up // gcd, down // gcd)
-        
-        # Handle both ndarray and tuple return types (scipy version compatibility)
-        if isinstance(resampled_data, np.ndarray):
-            resampled = resampled_data.astype(np.int16)
-        else:
-            # If tuple, extract the first element (the resampled array)
-            resampled = np.asarray(resampled_data[0]).astype(np.int16)
-        
-        # Increase audio volume by multiplying with gain factor
-        # Default: 2.0 (double the volume), configurable via TTS_AUDIO_GAIN
-        resampled = (resampled * TTS_AUDIO_GAIN).astype(np.int16)
-        
-        # Clamp values to int16 range (-32768 to 32767) to prevent clipping
-        np.clip(resampled, -32768, 32767, out=resampled)
-        
-        # Yield 20ms frames for WebRTC compatibility
-        frame_count = 0
-        for i in range(0, len(resampled), WEBRTC_SAMPLES_PER_FRAME):
-            # FIX: Check for cancellation before yielding
+        for i in range(0, len(audio_clipped), frame_size):
             if asyncio.current_task().cancelled():
-                logger.debug("🚫 [CosyVoice TTS] Pacing sleep cancelled")
                 break
-            
-            frame_data = resampled[i:i + WEBRTC_SAMPLES_PER_FRAME]
-            
-            # Pad final chunk with zeros if needed
-            if len(frame_data) < WEBRTC_SAMPLES_PER_FRAME:
-                padding = WEBRTC_SAMPLES_PER_FRAME - len(frame_data)
-                frame_data = np.pad(frame_data, (0, padding))
-            
-            # Create and yield the audio frame
+                
+            frame_data = audio_clipped[i:i + frame_size]
             yield TTSAudioRawFrame(
                 audio=frame_data.tobytes(),
-                sample_rate=WEBRTC_SAMPLE_RATE,
+                sample_rate=source_sr,
                 num_channels=1
             )
-            frame_count += 1
-        
-        logger.debug(f"📤 [CosyVoice TTS] Dispatched {frame_count} WebRTC frames")
-        
-        # Local playback for debugging
+            
         if self._enable_local_playback:
-            await self._player.play_audio(resampled)
+            await self._player.play_audio(audio_clipped)
+
+    async def _yield_opus_frames(
+        self, 
+        audio_chunk: np.ndarray,
+        decoder: CodecDecoder
+    ) -> AsyncGenerator[Frame, None]:
+        """Process and yield 24000Hz frames decoded from the Opus stream."""
+        source_sr = decoder.get_sample_rate() # 24000
+        
+        # ⚡ SURGICAL FIX: Safely apply gain to float to prevent integer overflow static
+        audio_float = audio_chunk.astype(np.float32) * TTS_AUDIO_GAIN
+        audio_clipped = np.clip(audio_float, -32768, 32767).astype(np.int16)
+        
+        # Yield native 20ms chunks (480 samples at 24000Hz)
+        frame_size = int(source_sr * 0.02)
+        
+        for i in range(0, len(audio_clipped), frame_size):
+            if asyncio.current_task().cancelled():
+                break
+                
+            frame_data = audio_clipped[i:i + frame_size]
+            yield TTSAudioRawFrame(
+                audio=frame_data.tobytes(),
+                sample_rate=source_sr,
+                num_channels=1
+            )
+            
+        if self._enable_local_playback:
+            await self._player.play_audio(audio_clipped)
     
     # -------------------------------------------------------------------------
     # Debug Utilities
