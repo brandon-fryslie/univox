@@ -101,6 +101,7 @@ from custom_services.input_manager import InputManager
 from custom_services.audio_resampler import AudioResamplerProcessor
 
 from custom_services.adaptive_aggregator import AdaptiveSentenceAggregator
+from custom_services.audio_diagnostics import AudioDiagnosticsProcessor
 
 # =============================================================================
 # CONSTANTS
@@ -469,22 +470,8 @@ def register_event_handlers(
     @transport.event_handler("on_first_participant_joined")
     async def on_first_participant_joined(transport, participant, *args):
         """
-        Called when the first participant joins. Triggers greeting message.
-        
-        NOTE: Pipecat's PipelineTask automatically queues an internal StartFrame
-        when runner.run(task) is called. This handler queues a SECOND StartFrame
-        to re-initialize all downstream processors after the first participant joins.
-        
-        This is intentional: the internal StartFrame initializes the pipeline
-        infrastructure, while this StartFrame ensures all processors (including
-        LLMUserAggregator) are ready to process user input after a participant joins.
-        
-        InputManager handles both StartFrames correctly by clearing and re-setting
-        _pipeline_started for each one, ensuring text inputs wait until the LATEST
-        StartFrame has propagated to all downstream processors.
-        
-        The greeting TextFrame is queued AFTER StartFrame so that all processors
-        have initialized before the first LLM/TTS response is generated.
+        Called when the first participant joins.
+        Sends StartFrame to initialize the pipeline.
         """
         p_id = get_participant_id(participant)
         logger.info(f"🥇 [Participant] First joined: {p_id}")
@@ -493,15 +480,17 @@ def register_event_handlers(
         await asyncio.sleep(1)
         await transport.unmute_participant(p_id)
         
-        # Queue frames to the pipeline.
-        # This ensures the greeting is both spoken (TTS) and logged to chat (TextOutputService).
-        logger.info("🎬 [Pipeline] Queuing StartFrame and Greeting for participant initialization")
+        # ⚡ SURGICAL FIX: Removed the hardcoded TextFrame greeting.
+        # Injecting TextFrames at the top of the pipeline causes "Context Poisoning", 
+        # where the UserAggregator swallows the greeting and concatenates it with your first spoken sentence.
+        logger.info("🎬 [Pipeline] Queuing StartFrame for participant initialization")
         await task.queue_frame(StartFrame())
-        await task.queue_frame(LLMFullResponseStartFrame())
-        await task.queue_frame(TextFrame(GREETING_MESSAGE))
-        await task.queue_frame(LLMFullResponseEndFrame())
         
-        logger.info(f"👋 [Greeting] Queued framed greeting for participant: {p_id}")
+        # 🟢 NATIVE TRIGGER: Simulate the user saying "hello"
+        # The LLM will natively process this and respond with the greeting organically.
+        logger.info("👋 [Greeting] Triggering LLM native greeting")
+        await task.queue_frame(TranscriptionFrame(text="hello", user_id=p_id, timestamp=time.time()))
+        await task.queue_frame(UserStoppedSpeakingFrame())
 
     @transport.event_handler("on_audio_track_subscribed")
     async def on_audio_track_subscribed(transport, track, publication=None, participant=None):
@@ -950,6 +939,13 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         )
     
     # -------------------------------------------------------------------------
+    # Configure Audio Diagnostics
+    # -------------------------------------------------------------------------
+    
+    # Instantiate the evaluator
+    audio_diagnostics = AudioDiagnosticsProcessor()
+    
+    # -------------------------------------------------------------------------
     # Configure VAD
     # -------------------------------------------------------------------------
     vad_profile = os.getenv("VAD_PROFILE", "balanced")
@@ -1069,6 +1065,7 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         chat_publisher,         # 1. Immediate UI updates (JSON) + Fast push downstream
         sentence_aggregator,    # 2. Aggregates tokens for TTS
         tts,                    # 3. TTS receives full sentences (Good prosody + Low Latency)
+        audio_diagnostics,      # ⚡ EVALUATOR INTERCEPT: Mathematically checks audio before it leaves
         audio_resampler,        # ⚡ 4. Format-agnostic plugin snaps ANY audio to 48kHz for WebRTC
         transport.output(),
         assistant_aggregator,

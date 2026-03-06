@@ -27,10 +27,7 @@ class AdaptiveSentenceAggregator(FrameProcessor):
         self.hard_pattern = re.compile(f'{titles}(?:[.!?]+(?=\\s)|[。！？]+)')
         self.hard_pattern_no_space = re.compile(f'{titles}(?:[.!?]+|[。！？]+)$')
         
-        # 3. Prosody Smoother: Strips soft punctuation to prevent robotic breaths
-        self.smoother_pattern = re.compile(r'(?:(?<!\d)[,:;]+(?!\d)|[，；：]+)')
-        
-        # 4. Parentheses Purge: Removes text inside brackets
+        # 3. Parentheses Purge: Removes text inside brackets
         self.bracket_pattern = re.compile(r'\s*\([^)]*\)')
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
@@ -61,9 +58,8 @@ class AdaptiveSentenceAggregator(FrameProcessor):
                     self._buffer = self._buffer[split_index:]
                     
                     if sentence.strip():
-                        # Clean the text for CosyVoice
-                        smoothed = self.smoother_pattern.sub('', sentence)
-                        smoothed = self.bracket_pattern.sub('', smoothed)
+                        # Clean the text for CosyVoice (keep commas!)
+                        smoothed = self.bracket_pattern.sub('', sentence)
                         
                         # Safely append ellipsis ONLY if forced stall
                         if forced_stall and not self.hard_pattern_no_space.search(smoothed.strip()):
@@ -72,7 +68,8 @@ class AdaptiveSentenceAggregator(FrameProcessor):
                             smoothed_sentence = smoothed.strip()
                             
                         logger.info(f"🗣️ [TTS Queue] Yielding: '{smoothed_sentence}' (Original: '{sentence.strip()}')")
-                        await self.push_frame(TextFrame(smoothed_sentence + " "), direction)
+                        # ⚡ SURGICAL FIX: Removed `+ " "` which causes CosyVoice to hallucinate phantom words
+                        await self.push_frame(TextFrame(smoothed_sentence), direction)
                 else:
                     break
                     
@@ -81,11 +78,11 @@ class AdaptiveSentenceAggregator(FrameProcessor):
                 if not self.hard_pattern_no_space.search(self._buffer.strip()):
                     self._buffer = self._buffer.strip() + "."
                     
-                smoothed = self.smoother_pattern.sub('', self._buffer)
-                smoothed_sentence = self.bracket_pattern.sub('', smoothed).strip()
+                smoothed_sentence = self.bracket_pattern.sub('', self._buffer).strip()
                 
                 logger.info(f"🧹 [TTS Queue] Final Flush: '{smoothed_sentence}'")
-                await self.push_frame(TextFrame(smoothed_sentence + " "), direction)
+                # ⚡ SURGICAL FIX: Removed `+ " "` here as well
+                await self.push_frame(TextFrame(smoothed_sentence), direction)
                 
             self._buffer = ""
             await self.push_frame(frame, direction)

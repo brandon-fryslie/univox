@@ -991,8 +991,13 @@ class CosyVoiceTTSService(TTSService):
         try:
             session = await self._ensure_session()
             
+            # ⚡ SURGICAL FIX: Apply the exact same sanitization for HTTP fallback
+            clean_text = text.strip()
+            if not re.search(r'[.?!。！？]$', clean_text):
+                clean_text += "."
+            
             # Send POST request with text payload
-            async with session.post(self.api_url, json={"text": text}) as response:
+            async with session.post(self.api_url, json={"text": clean_text}) as response:
                 if response.status != 200:
                     logger.error(f"❌ [CosyVoice TTS] HTTP error: {response.status}")
                     return
@@ -1081,9 +1086,15 @@ class CosyVoiceTTSService(TTSService):
             async with websockets.connect(ws_url, open_timeout=15, ping_interval=20, ping_timeout=20) as ws:
                 logger.debug("✅ [CosyVoice TTS] Chunk WebSocket opened")
                 
+                # ⚡ SURGICAL FIX: Aggressively sanitize text to stop autoregressive babbling ("juan", "e")
+                clean_text = text.strip()
+                # If the chunk doesn't end with terminal punctuation, force a period.
+                if not re.search(r'[.?!。！？]$', clean_text):
+                    clean_text += "."
+
                 # Send synthesis request
                 request = {
-                    "text": text,
+                    "text": clean_text,
                     "codec": self.codec_name,
                     "mode": TTS_INFERENCE_MODE, 
                     "stream": True

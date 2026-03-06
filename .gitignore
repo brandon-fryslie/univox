@@ -5,6 +5,9 @@
 # CosyVoice will be used as a library
 CosyVoice/
 
+# Diagnostics folder and files in it
+diagnostics/
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
