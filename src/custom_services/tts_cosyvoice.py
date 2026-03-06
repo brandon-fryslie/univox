@@ -1148,6 +1148,16 @@ class CosyVoiceTTSService(TTSService):
                     for chunk in jitter_buffer:
                         async for frame in self._yield_pcm_frames(chunk, decoder):
                             yield frame
+                
+                # ⚡ SURGICAL FIX: The "Tail Pad"
+                # To prevent LiveKit from truncating the final words of the last sentence when 
+                # LLMFullResponseEndFrame arrives, we append a small padding of silence (0.2s).
+                # 0.2s * 22050 Hz * 2 bytes (16-bit) = 8820 bytes of zeros
+                padding_bytes = b'\x00' * 8820
+                if decoder:
+                    # If we have a local decoder, we yield the raw PCM padding
+                    async for frame in self._yield_pcm_frames(padding_bytes, None): # Pass None to skip decoding
+                        yield frame
                             
         except asyncio.CancelledError:
             raise
@@ -1185,19 +1195,23 @@ class CosyVoiceTTSService(TTSService):
             async for frame in self._yield_pcm_frames(audio_data, decoder):
                 yield frame
     
-    async def _yield_pcm_frames(
-        self, 
-        audio_chunk: np.ndarray,
-        decoder: CodecDecoder
-    ) -> AsyncGenerator[Frame, None]:
-        """Process and yield native 22050Hz PCM frames without manual resampling."""
-        source_sr = decoder.get_sample_rate() # 22050
+    async def _yield_pcm_frames(self, audio_data, decoder: Optional[CodecDecoder] = None) -> AsyncGenerator[TTSAudioRawFrame, None]:
+        """Convert raw audio bytes or NumPy arrays into TTSAudioRawFrames with proper pacing."""
+        if audio_data is None or len(audio_data) == 0:
+            return
+            
+        # Fallback to standard CosyVoice defaults if decoder is bypassed (Tail Pad)
+        source_sr = decoder.get_sample_rate() if decoder else 22050
         
-        # ⚡ SURGICAL FIX: Safely apply gain to float to prevent integer overflow static
-        audio_float = audio_chunk.astype(np.float32) * TTS_AUDIO_GAIN
-        audio_clipped = np.clip(audio_float, -32768, 32767).astype(np.int16)
+        # ⚡ SURGICAL FIX: Reconstructed the missing variables!
+        # Handle both raw bytes (from the Tail Pad) and NumPy arrays (from the decoder)
+        if isinstance(audio_data, bytes):
+            audio_clipped = np.frombuffer(audio_data, dtype=np.int16)
+        else:
+            audio_float = audio_data.astype(np.float32) * TTS_AUDIO_GAIN
+            audio_clipped = np.clip(audio_float, -32768, 32767).astype(np.int16)
         
-        # Yield native 20ms chunks (441 samples at 22050Hz)
+        # Calculate samples per frame for 20ms chunks (standard for WebRTC)
         frame_size = int(source_sr * 0.02)
         
         for i in range(0, len(audio_clipped), frame_size):
@@ -1211,7 +1225,7 @@ class CosyVoiceTTSService(TTSService):
                 num_channels=1
             )
             
-        if self._enable_local_playback:
+        if self._enable_local_playback and not isinstance(audio_data, bytes):
             await self._player.play_audio(audio_clipped)
 
     async def _yield_opus_frames(
