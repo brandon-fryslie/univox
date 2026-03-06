@@ -1045,7 +1045,7 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     chat_publisher = TunableTextOutputService(transport, room_name=room_name, buffer_size=chat_buffer_size)
     
     # 🟢 NEW: Adaptive Sentence Aggregator
-    sentence_aggregator = AdaptiveSentenceAggregator(pressure_valve=100)
+    sentence_aggregator = AdaptiveSentenceAggregator()
 
     # 🟢 NEW: Initialize the Latency Mask Plugin
     filler_word_processor = FillerWordProcessor()

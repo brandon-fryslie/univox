@@ -155,8 +155,9 @@ TTS_PACING_DELAY = float(_get_profile_value(
 TTS_RESAMPLE_QUALITY = safe_int("TTS_RESAMPLE_QUALITY", 80)
 
 # Audio gain factor - multiply volume by this value
-# Default: 3.0 (triple the volume)
-TTS_AUDIO_GAIN = float(os.getenv("TTS_AUDIO_GAIN", "3.0"))
+# ⚡ SURGICAL FIX: Reduced default from 3.0 to 1.0. 
+# A multiplier of 3.0 causes severe digital clipping, making words distorted and unrecognizable.
+TTS_AUDIO_GAIN = float(os.getenv("TTS_AUDIO_GAIN", "1.0"))
 
 # 🟢 CONFIG: Audio Frame Buffer & Pacing
 # How many audio frames to buffer before pushing to LiveKit (1 frame = 20ms)
@@ -602,9 +603,11 @@ class CosyVoiceTTSService(TTSService):
         await super().start(frame)
         await self._ensure_session()
         
-        # ⚡ SURGICAL FIX: Initialize Semaphore in the active event loop
+        # ⚡ SURGICAL FIX: Hardcode Semaphore to strictly 1.
+        # This guarantees we NEVER hammer the server with simultaneous generation requests, 
+        # completely preventing the WebSocket handshake collision timeouts.
         if self._request_semaphore is None:
-            self._request_semaphore = asyncio.Semaphore(TTS_MAX_CONCURRENT_REQUESTS)
+            self._request_semaphore = asyncio.Semaphore(1)
             
         # 🟢 NEW: Start the background playback consumer
         if self._playback_task is None or self._playback_task.done():
@@ -903,11 +906,9 @@ class CosyVoiceTTSService(TTSService):
                     # Push downstream to transport
                     await self.push_frame(frame, FrameDirection.DOWNSTREAM)
                     
-                    # ⚡ SURGICAL FIX: Pace the playback here, NOT in the download loop.
-                    # This allows the WebSocket to download at max speed and release the semaphore
-                    # so the next number buffers in the background while this one plays.
-                    if isinstance(frame, TTSAudioRawFrame):
-                        await asyncio.sleep(TTS_PACING_DELAY)
+                    # ⚡ SURGICAL FIX: Removed manual asyncio.sleep().
+                    # Python's sleep function is inaccurate. Forcing a sleep here starves the 
+                    # WebRTC buffer and causes robotic stuttering. Pipecat handles pacing natively.
                     
             except asyncio.CancelledError:
                 break
@@ -1074,11 +1075,10 @@ class CosyVoiceTTSService(TTSService):
         logger.debug(f"🔌 [CosyVoice TTS] Connecting to WebSocket: {ws_url}")
         
         try:
-            # ⚡ SUtry:
-            # ⚡ SURGICAL FIX: Ephemeral WebSocket Connection.
-            # We open a fresh connection for EVERY chunk. This perfectly matches the CosyVoice 
-            # server's 1-to-1 expectation and prevents all state crashes / "client gone" errors.
-            async with websockets.connect(ws_url, open_timeout=5, ping_interval=20, ping_timeout=20) as ws:
+            # ⚡ SURGICAL FIX: Extended open_timeout.
+            # Even with healthy CPU, GPU context switching from Qwen to CosyVoice takes time.
+            # Extending to 15s allows the handshake to wait gracefully without crashing.
+            async with websockets.connect(ws_url, open_timeout=15, ping_interval=20, ping_timeout=20) as ws:
                 logger.debug("✅ [CosyVoice TTS] Chunk WebSocket opened")
                 
                 # Send synthesis request
