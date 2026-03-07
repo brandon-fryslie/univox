@@ -939,13 +939,6 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         )
     
     # -------------------------------------------------------------------------
-    # Configure Audio Diagnostics
-    # -------------------------------------------------------------------------
-    
-    # Instantiate the evaluator
-    audio_diagnostics = AudioDiagnosticsProcessor()
-    
-    # -------------------------------------------------------------------------
     # Configure VAD
     # -------------------------------------------------------------------------
     vad_profile = os.getenv("VAD_PROFILE", "balanced")
@@ -957,6 +950,13 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     # -------------------------------------------------------------------------
     transport = create_transport(url, token, room_name, vad_params)
 
+    # -------------------------------------------------------------------------
+    # Configure Audio Diagnostics
+    # -------------------------------------------------------------------------
+    
+    # ⚡ NEW: Instantiate the evaluator and pass the LiveKit transport for data piping
+    audio_diagnostics = AudioDiagnosticsProcessor(transport=transport, emit_interval_sec=1.0)
+    
     # -------------------------------------------------------------------------
     # Create Input Manager (Crucial for Concurrency)
     # -------------------------------------------------------------------------
