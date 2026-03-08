@@ -5,6 +5,7 @@ import json
 import asyncio
 import difflib
 import websockets
+import re
 from loguru import logger
 from pipecat.processors.frame_processor import FrameProcessor, FrameDirection
 from pipecat.frames.frames import Frame, TextFrame, TTSAudioRawFrame, LLMFullResponseEndFrame, LLMFullResponseStartFrame
@@ -34,9 +35,10 @@ class LoopbackTextCatcher(FrameProcessor):
 
 class LoopbackAudioDumper(FrameProcessor):
     """Sits AFTER TTS to intercept generated Audio and run STT diagnostics."""
-    def __init__(self, state: LoopbackState, sample_rate: int = 48000):
+    def __init__(self, state: LoopbackState, transport, sample_rate: int = 48000):
         super().__init__()
         self.state = state
+        self.transport = transport
         self.sample_rate = sample_rate
         self.enabled = os.getenv("ENABLE_LOOPBACK_DEBUGGER", "false").lower() == "true"
         self.stt_url = os.getenv("STT_LOCAL_SERVER_URL", "ws://univox-stt-sensevoice:9090/v1/audio/transcriptions/ws")
@@ -64,7 +66,7 @@ class LoopbackAudioDumper(FrameProcessor):
             audio_data = bytes(self.state.audio_buffer)
             
             if expected_text and len(audio_data) > 0:
-                # ⚡ Spawn non-blocking task so pipeline continues instantly
+                # Spawn non-blocking task so pipeline continues instantly
                 asyncio.create_task(self._evaluate_audio(expected_text, audio_data, self.state.request_count))
                 
             self.state.audio_buffer.clear()
@@ -72,7 +74,6 @@ class LoopbackAudioDumper(FrameProcessor):
         await self.push_frame(frame, direction)
 
     async def _evaluate_audio(self, expected_text: str, audio_data: bytes, req_id: int):
-        import re 
         timestamp = int(time.time())
         wav_path = f"/app/debug_audio/req_{req_id}_{timestamp}.wav"
         txt_path = f"/app/debug_audio/req_{req_id}_{timestamp}.txt"
@@ -112,41 +113,49 @@ class LoopbackAudioDumper(FrameProcessor):
                 actual_words = get_words(actual_text)
                 
                 matcher = difflib.SequenceMatcher(None, expected_words, actual_words)
-                word_similarity = matcher.ratio()
-                word_count_ratio = len(actual_words) / max(1, len(expected_words))
                 
-                # ⚡ FIX: Build Tagged String & Good Word Retention Ratio
+                # ⚡ FIX: Calculate Word Error Rate
                 tagged_actual = []
-                good_word_count = 0
+                bad_word_count = 0
                 
                 for tag, i1, i2, j1, j2 in matcher.get_opcodes():
                     if tag == 'equal':
-                        good_word_count += (i2 - i1)
                         tagged_actual.extend(actual_words[j1:j2])
                     elif tag == 'insert':
-                        # Words hallucinated out of nowhere
+                        bad_word_count += (j2 - j1)
                         tagged_actual.extend([f"[halluc: {w}]" for w in actual_words[j1:j2]])
                     elif tag == 'replace':
-                        # Words heavily mispronounced or garbled
+                        bad_word_count += max((i2 - i1), (j2 - j1))
                         tagged_actual.extend([f"[garbled: {w}]" for w in actual_words[j1:j2]])
                     elif tag == 'delete':
-                        # Words skipped entirely by the TTS (skipped silently)
+                        bad_word_count += (i2 - i1)
                         pass
                 
-                good_word_ratio = good_word_count / max(1, len(expected_words))
+                word_error_rate = bad_word_count / max(1, len(expected_words))
                 annotated_string = " ".join(tagged_actual)
                 
-                logger.info(f"📊 [Loopback Eval | Req {req_id}] Word Match: {word_similarity:.2%} | Count Ratio: {word_count_ratio:.2f}x | Good Words Retention: {good_word_ratio:.2%}")
+                logger.info(f"📊 [Loopback Eval | Req {req_id}] Word Error Rate: {word_error_rate:.2%}")
                 logger.info(f"   ┣ 🤖 Expected: {expected_text}")
                 logger.info(f"   ┗ 🎤 Tagged  : {annotated_string}")
                 
-                # Stricter Thresholds for Audio Anomalies
-                if word_count_ratio > 1.25:
-                     logger.warning(f"🚨 [Loopback Eval | Req {req_id}] RESULT: HALLUCINATION DETECTED")
-                elif word_similarity < 0.80:
-                     logger.warning(f"🚨 [Loopback Eval | Req {req_id}] RESULT: SEVERE GARBLING DETECTED")
+                if word_error_rate > 0.20:
+                     logger.warning(f"🚨 [Loopback Eval | Req {req_id}] RESULT: HALLUCINATION/GARBLING DETECTED")
                 else:
                      logger.info(f"✅ [Loopback Eval | Req {req_id}] RESULT: AUDIO IS CLEAN")
-                     
+
+                # 5. Pipe the exact percentage to the LiveKit UI Dashboard
+                payload = json.dumps({
+                    "type": "telemetry_hallucination",
+                    "timestamp": int(time.time() * 1000),
+                    "word_error_rate": word_error_rate * 100
+                })
+                
+                if hasattr(self.transport, "_client") and self.transport._client and self.transport._client.room:
+                    await self.transport._client.room.local_participant.publish_data(
+                        payload.encode('utf-8'), reliable=True
+                    )
+                else:
+                    logger.warning(f"⚠️ [Loopback Eval | Req {req_id}] Could not publish data: Room not initialized")
+                    
         except Exception as e:
             logger.error(f"❌ [Loopback Eval | Req {req_id}] Evaluation failed: {e}")

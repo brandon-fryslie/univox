@@ -1050,12 +1050,12 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     audio_resampler = AudioResamplerProcessor(target_sample_rate=48000)
     
     vad_truncator = OutputVADTruncator(sample_rate=48000)
-    hallucination_detector = HallucinationDetector(transport=transport)
     
     # 🛠️ DEBUG: Initialize shared state loopback evaluation
     loopback_state = LoopbackState()
     loopback_text_catcher = LoopbackTextCatcher(state=loopback_state)
-    loopback_audio_dumper = LoopbackAudioDumper(state=loopback_state, sample_rate=48000)
+    # ⚡ FIX: Pass transport directly into the dumper
+    loopback_audio_dumper = LoopbackAudioDumper(state=loopback_state, transport=transport, sample_rate=48000)
 
     pipeline_processors: list[FrameProcessor] = [
         transport.input(),      
@@ -1069,13 +1069,13 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         filler_word_processor,  
         chat_publisher,         
         sentence_aggregator,
-        loopback_text_catcher,  # 🛠️ CATCHES TEXT: Must be placed BEFORE TTS
+        loopback_text_catcher,  
         tts,                    
         audio_diagnostics,      
         audio_resampler,        
         vad_truncator,          
-        hallucination_detector,
-        loopback_audio_dumper,  # 🛠️ CATCHES AUDIO: Must be placed AFTER Resampler
+        # ⚡ FIX: Deleted hallucination_detector (logic is now inside the loopback)
+        loopback_audio_dumper,  
         transport.output(),
         assistant_aggregator,
     ])
