@@ -105,6 +105,7 @@ from custom_services.adaptive_aggregator import AdaptiveSentenceAggregator
 from custom_services.audio_diagnostics import AudioDiagnosticsProcessor
 from custom_services.vad_truncator import OutputVADTruncator
 from custom_services.hallucination_detector import HallucinationDetector
+from custom_services.loopback_dumper import LoopbackState, LoopbackTextCatcher, LoopbackAudioDumper
 # =============================================================================
 # CONSTANTS
 # =============================================================================
@@ -1048,9 +1049,13 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     # 🟢 NEW: Initialize the Audio Resampler Plugin
     audio_resampler = AudioResamplerProcessor(target_sample_rate=48000)
     
-    # ⚡ NEW: Initialize the modules
     vad_truncator = OutputVADTruncator(sample_rate=48000)
     hallucination_detector = HallucinationDetector(transport=transport)
+    
+    # 🛠️ DEBUG: Initialize shared state loopback evaluation
+    loopback_state = LoopbackState()
+    loopback_text_catcher = LoopbackTextCatcher(state=loopback_state)
+    loopback_audio_dumper = LoopbackAudioDumper(state=loopback_state, sample_rate=48000)
 
     pipeline_processors: list[FrameProcessor] = [
         transport.input(),      
@@ -1063,12 +1068,14 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         llm,
         filler_word_processor,  
         chat_publisher,         
-        sentence_aggregator,    
+        sentence_aggregator,
+        loopback_text_catcher,  # 🛠️ CATCHES TEXT: Must be placed BEFORE TTS
         tts,                    
         audio_diagnostics,      
         audio_resampler,        
-        vad_truncator,          # ⚡ INTERCEPT 1: Truncates silence from 48kHz audio
-        hallucination_detector, # ⚡ INTERCEPT 2: Evaluates text vs audio length
+        vad_truncator,          
+        hallucination_detector,
+        loopback_audio_dumper,  # 🛠️ CATCHES AUDIO: Must be placed AFTER Resampler
         transport.output(),
         assistant_aggregator,
     ])
