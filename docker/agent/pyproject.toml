@@ -13,6 +13,7 @@ dependencies = [
     # --- Audio Processing ---
     "sounddevice",
     "webrtcvad",
+    "setuptools<70.0.0",
     "opuslib>=3.0.1",
     "scipy>=1.10.0",  # Required for audio resampling in KeywordInterrupter
     # --- Daily.co SDK ---

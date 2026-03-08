@@ -20,6 +20,7 @@ import asyncio
 import time
 import re
 import gc
+import webrtcvad
 from urllib.parse import urlparse
 from typing import Optional, Tuple
 
@@ -102,7 +103,8 @@ from custom_services.audio_resampler import AudioResamplerProcessor
 
 from custom_services.adaptive_aggregator import AdaptiveSentenceAggregator
 from custom_services.audio_diagnostics import AudioDiagnosticsProcessor
-
+from custom_services.vad_truncator import OutputVADTruncator
+from custom_services.hallucination_detector import HallucinationDetector
 # =============================================================================
 # CONSTANTS
 # =============================================================================
@@ -476,15 +478,13 @@ def register_event_handlers(
         p_id = get_participant_id(participant)
         logger.info(f"🥇 [Participant] First joined: {p_id}")
         
+        # ⚡ FIX: Queue StartFrame INSTANTLY before any audio packets arrive
+        logger.info("🎬 [Pipeline] Queuing StartFrame for participant initialization")
+        await task.queue_frame(StartFrame())
+
         # Brief delay for connection stabilization before unmuting
         await asyncio.sleep(1)
         await transport.unmute_participant(p_id)
-        
-        # ⚡ SURGICAL FIX: Removed the hardcoded TextFrame greeting.
-        # Injecting TextFrames at the top of the pipeline causes "Context Poisoning", 
-        # where the UserAggregator swallows the greeting and concatenates it with your first spoken sentence.
-        logger.info("🎬 [Pipeline] Queuing StartFrame for participant initialization")
-        await task.queue_frame(StartFrame())
         
         # 🟢 NATIVE TRIGGER: Simulate the user saying "hello"
         # The LLM will natively process this and respond with the greeting organically.
@@ -741,10 +741,9 @@ def _generate_message_id():
     return f"{int(time.time() * 1000)}-{os.urandom(4).hex()}"
 
 
-async def _shutdown(transport, task, running_task, user_reconnection_grace_period_secs: int = 300):
+async def _shutdown(transport, task, running_task, input_manager=None, user_reconnection_grace_period_secs: int = 300):
     """Clean shutdown of the agent when room is empty."""
-    logger.info(f"⏳ [Shutdown] Waiting {user_reconnection_grace_period_secs}s for reconnection...")
-    
+    logger.info(f"⏳ [Shutdown] Waiting {user_reconnection_grace_period_secs}s for reconnection...")    
     try:
         for i in range(user_reconnection_grace_period_secs):
             await asyncio.sleep(1)
@@ -1048,25 +1047,28 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
 
     # 🟢 NEW: Initialize the Audio Resampler Plugin
     audio_resampler = AudioResamplerProcessor(target_sample_rate=48000)
+    
+    # ⚡ NEW: Initialize the modules
+    vad_truncator = OutputVADTruncator(sample_rate=48000)
+    hallucination_detector = HallucinationDetector(transport=transport)
 
     pipeline_processors: list[FrameProcessor] = [
         transport.input(),      
     ]
-    
-    if keyword_interrupter:
-        pipeline_processors.append(keyword_interrupter)
-    
+
     pipeline_processors.extend([
         stt,
-        input_manager,          # Routes voice/text inputs, sets output mode
+        input_manager,          
         user_aggregator,
         llm,
-        filler_word_processor,  # ⚡ Injects 'Hmm...' instantly to mask TTFB
-        chat_publisher,         # 1. Immediate UI updates (JSON) + Fast push downstream
-        sentence_aggregator,    # 2. Aggregates tokens for TTS
-        tts,                    # 3. TTS receives full sentences (Good prosody + Low Latency)
-        audio_diagnostics,      # ⚡ EVALUATOR INTERCEPT: Mathematically checks audio before it leaves
-        audio_resampler,        # ⚡ 4. Format-agnostic plugin snaps ANY audio to 48kHz for WebRTC
+        filler_word_processor,  
+        chat_publisher,         
+        sentence_aggregator,    
+        tts,                    
+        audio_diagnostics,      
+        audio_resampler,        
+        vad_truncator,          # ⚡ INTERCEPT 1: Truncates silence from 48kHz audio
+        hallucination_detector, # ⚡ INTERCEPT 2: Evaluates text vs audio length
         transport.output(),
         assistant_aggregator,
     ])
