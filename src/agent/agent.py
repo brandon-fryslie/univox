@@ -567,6 +567,13 @@ def register_event_handlers(
             if msg_type == "config_update":
                 await _handle_config_update(transport, json_data, p_id, keyword_interrupter)
                 return
+
+            # ⚡ FIX: Catch WebRTC stats piped from the frontend and log them cleanly
+            if msg_type == "webrtc_stats":
+                jitter = json_data.get("jitter_ms", 0)
+                loss = json_data.get("packet_loss", 0)
+                logger.info(f"🌐 [WebRTC Stats] Jitter: {jitter:.2f}ms | Packet Loss: {loss}")
+                return
             
             # Legacy/Fallback
             if msg_type is None and "message" in json_data:
@@ -998,8 +1005,9 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
                     "1. Speak conversationally (no markdown, lists, emojis, or parentheses). Do not provide metric/imperial conversions. "
                     "2. Be concise (1-2 sentences) for simple queries, but you may provide longer detailed responses if the user explicitly asks for lists, stories, or counting. "
                     "3. Avoid filler phrases like 'I can help with that'—give direct answers. "
-                    "4. If the user says 'hello', reply simply: 'Hello! How can I help you today?'"
-                    "5. Only speak English or Mandarin Chinese."
+                    "4. If the user says 'hello', reply simply: 'Hello! How can I help you today?' "
+                    "5. Only speak English or Mandarin Chinese. "
+                    "6. Spell out all numbers and symbols as words (e.g., write 'twenty three' instead of '23', and 'percent' instead of '%')."
                 )
             }
         ]

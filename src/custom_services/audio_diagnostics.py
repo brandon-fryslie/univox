@@ -1,114 +1,69 @@
-import os
 import time
-import wave
 import json
-import numpy as np
-from datetime import datetime
+import audioop
 from loguru import logger
-
 from pipecat.processors.frame_processor import FrameProcessor, FrameDirection
-from pipecat.frames.frames import (
-    Frame,
-    TTSAudioRawFrame,
-    LLMFullResponseStartFrame,
-    LLMFullResponseEndFrame
-)
+from pipecat.frames.frames import Frame, TTSAudioRawFrame
 
 class AudioDiagnosticsProcessor(FrameProcessor):
-    def __init__(self, transport, output_dir: str = "diagnostics", emit_interval_sec: float = 1.0):
+    def __init__(self, transport, emit_interval_sec=1.0):
         super().__init__()
         self.transport = transport
-        self.emit_interval = emit_interval_sec
-        self.output_dir = output_dir
-        os.makedirs(self.output_dir, exist_ok=True)
-        self._reset_turn_stats()
-
-    def _reset_turn_stats(self):
-        self.in_turn = False
-        self.total_frames = 0
-        self.clipped_frames = 0
-        self.interval_frames = 0
-        self.interval_clipped = 0
+        self.emit_interval_sec = emit_interval_sec
         self.last_emit_time = time.time()
-        self.audio_buffer = bytearray()
-        self.current_sample_rate = 48000
+        self.frames_processed = 0
+        self.clipping_events = 0
+        self.total_audio_frames = 0
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
-        
-        if isinstance(frame, LLMFullResponseStartFrame):
-            self._reset_turn_stats()
-            self.in_turn = True
-            await self.push_frame(frame, direction)
-            return
 
-        if isinstance(frame, TTSAudioRawFrame) and direction == FrameDirection.DOWNSTREAM:
-            self.in_turn = True
-            self.total_frames += 1
-            self.interval_frames += 1
-            self.audio_buffer.extend(frame.audio)
+        if isinstance(frame, TTSAudioRawFrame):
+            self.frames_processed += 1
+            self.total_audio_frames += 1
             
-            if frame.sample_rate == 48000:
-                self.current_sample_rate = 48000
+            try:
+                # 16-bit PCM has a max amplitude of 32767. 
+                # We flag clipping if the wave exceeds 32000.
+                peak = audioop.max(frame.audio, 2)
+                if peak >= 32000:
+                    self.clipping_events += 1
+            except Exception:
+                pass
 
-            # Acoustic Math
-            audio_data = np.frombuffer(frame.audio, dtype=np.int16)
-            if len(audio_data) > 0:
-                clip_ratio = np.sum(np.abs(audio_data) >= 32700) / len(audio_data)
-                if clip_ratio > 0.02:
-                    self.clipped_frames += 1
-                    self.interval_clipped += 1
+        current_time = time.time()
+        if current_time - self.last_emit_time >= self.emit_interval_sec:
+            await self._emit_telemetry()
+            self.last_emit_time = current_time
+            self.frames_processed = 0
+            self.clipping_events = 0
+            self.total_audio_frames = 0
 
-            # ⚡ BATCH EMITTER: Broadcast to LiveKit every 1.0 second
-            current_time = time.time()
-            if current_time - self.last_emit_time >= self.emit_interval:
-                await self._emit_telemetry(current_time)
-                self.last_emit_time = current_time
-                self.interval_frames = 0
-                self.interval_clipped = 0
-
-            await self.push_frame(frame, direction)
-            return
-
-        if isinstance(frame, LLMFullResponseEndFrame):
-            if self.in_turn and self.total_frames > 0:
-                self._generate_report()
-            self._reset_turn_stats()
-            await self.push_frame(frame, direction)
-            return
-            
         await self.push_frame(frame, direction)
 
-    async def _emit_telemetry(self, current_time: float):
-        """Pipes the raw diagnostics data directly to the Next.js frontend via LiveKit."""
-        if self.interval_frames == 0:
-            return
+    async def _emit_telemetry(self):
+        clipping_ratio = 0.0
+        if self.total_audio_frames > 0:
+            clipping_ratio = (self.clipping_events / self.total_audio_frames) * 100
             
-        clip_pct = (self.interval_clipped / self.interval_frames) * 100
-        
         payload = json.dumps({
             "type": "telemetry",
             "source": "backend_audio",
-            "timestamp": int(current_time * 1000),
+            "timestamp": int(time.time() * 1000),
             "metrics": {
-                "clipping_ratio": clip_pct,
-                "frames_processed": self.interval_frames
+                "clipping_ratio": clipping_ratio,
+                "frames_processed": self.frames_processed
             }
         })
         
-        try:
-            # Send using reliable=False (UDP mode)
-            if hasattr(self.transport, "_client") and self.transport._client.room:
-                logger.info(f"📡 [Telemetry] Broadcasting: {payload}") # ⚡ ADD THIS
+        # ⚡ FIX: Consolidate logs. Only print to the terminal when the bot is actually speaking.
+        if self.frames_processed > 0:
+            logger.info(f"📉 [Audio Diagnostics] Clipping: {clipping_ratio:.2f}% | Frames: {self.frames_processed}")
+        
+        if hasattr(self.transport, "_client") and self.transport._client and self.transport._client.room:
+            try:
                 await self.transport._client.room.local_participant.publish_data(
-                    payload.encode('utf-8'),
-                    reliable=False
+                    payload.encode('utf-8'), reliable=True
                 )
-            else:
-                logger.warning("⚠️ [Telemetry] Transport or room not ready!") # ⚡ ADD THIS
-        except Exception as e:
-            logger.warning(f"⚠️ [Diagnostics] Failed to pipe telemetry: {e}")
-
-    def _generate_report(self):
-        # (Keep your existing _generate_report logic here for the WAV/MD files)
-        pass
+            except Exception:
+                pass
