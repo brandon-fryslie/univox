@@ -106,6 +106,7 @@ from custom_services.audio_diagnostics import AudioDiagnosticsProcessor
 from custom_services.vad_truncator import OutputVADTruncator
 from custom_services.hallucination_detector import HallucinationDetector
 from custom_services.loopback_dumper import LoopbackState, LoopbackTextCatcher, LoopbackAudioDumper
+from custom_services.volume_attenuator import VolumeAttenuator
 # =============================================================================
 # CONSTANTS
 # =============================================================================
@@ -1062,8 +1063,10 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     # 🛠️ DEBUG: Initialize shared state loopback evaluation
     loopback_state = LoopbackState()
     loopback_text_catcher = LoopbackTextCatcher(state=loopback_state)
-    # ⚡ FIX: Pass transport directly into the dumper
     loopback_audio_dumper = LoopbackAudioDumper(state=loopback_state, transport=transport, sample_rate=48000)
+
+    # ⚡ FIX: Initialize the Volume Attenuator (80% volume)
+    volume_attenuator = VolumeAttenuator(multiplier=0.8)
 
     pipeline_processors: list[FrameProcessor] = [
         transport.input(),      
@@ -1079,10 +1082,10 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         sentence_aggregator,
         loopback_text_catcher,  
         tts,                    
+        volume_attenuator,      # ⚡ INTERCEPT: Attenuate the audio BEFORE diagnostics
         audio_diagnostics,      
         audio_resampler,        
         vad_truncator,          
-        # ⚡ FIX: Deleted hallucination_detector (logic is now inside the loopback)
         loopback_audio_dumper,  
         transport.output(),
         assistant_aggregator,
