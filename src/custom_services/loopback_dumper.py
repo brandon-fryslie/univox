@@ -62,7 +62,10 @@ class LoopbackAudioDumper(FrameProcessor):
             
         elif isinstance(frame, LLMFullResponseEndFrame):
             self.state.request_count += 1
-            expected_text = "".join(self.state.text_buffer).strip()
+            # ⚡ FIX: Add a space between joined frames so words don't glue together
+            expected_text = " ".join(self.state.text_buffer).strip()
+            # Clean up any accidental double spaces
+            expected_text = " ".join(expected_text.split())
             audio_data = bytes(self.state.audio_buffer)
             
             if expected_text and len(audio_data) > 0:

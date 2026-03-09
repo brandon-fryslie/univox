@@ -31,11 +31,14 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 RUN uv pip install --system --no-cache-dir .
 RUN uv pip install  --system --no-cache-dir fastapi uvicorn[standard] python-multipart
 
-# 7. Copy Server
+# 7. ⚡ OPTIMIZATION: Prevent CPU context-switching overhead during GPU inference
+ENV OMP_NUM_THREADS=1
+
+# 8. Copy Server
 COPY server.py .
 
 # --- FIX: Find ANY valid wav in the repo, or download fallback ---
 RUN (find /app/F5-TTS -name "*.wav" | head -n 1 | xargs -I {} cp {} /app/ref_fallback.wav) || \
     wget -O /app/ref_fallback.wav https://www2.cs.uic.edu/~i101/SoundFiles/preamble10.wav
 
-CMD ["python", "server.py"]
+# CMD ["python", "server.py"]

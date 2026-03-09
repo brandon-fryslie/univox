@@ -1,9 +1,17 @@
-torch
-torchaudio
-numpy
+# ==========================================
+# Core Machine Learning & Audio
+# ==========================================
+torch>=2.3.0
+torchaudio>=2.3.0
+numpy<2.0.0
 scipy
 librosa
 soundfile
+matplotlib
+
+# ==========================================
+# F5-TTS / Transformer Dependencies
+# ==========================================
 transformers
 accelerate
 einops
@@ -11,15 +19,23 @@ einx
 ema_pytorch
 vocos
 wandb
+cached_path
+tomli
+
+# ==========================================
+# Text Processing (Mandarin & Pronunciation)
+# ==========================================
 jieba
 pypinyin
+
+# ==========================================
+# Web & API Server
+# ==========================================
 fastapi
 uvicorn[standard]
 python-multipart
-cached_path
-tomli
-matplotlib
 
+# ==========================================
 # Codecs
+# ==========================================
 opuslib
-

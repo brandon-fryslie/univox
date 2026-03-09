@@ -21,6 +21,7 @@ import time
 import re
 import gc
 import webrtcvad
+from datetime import datetime, timezone
 from urllib.parse import urlparse
 from typing import Optional, Tuple
 
@@ -47,14 +48,10 @@ from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_context import LLMContext, LLMContextMessage
+from pipecat.processors.aggregators.sentence import SentenceAggregator
 
-# Pipecat TTS (ElevenLabs Integration)
-try:
-    # 🟢 UPDATED: Fix Deprecation Warning (use .tts submodule)
-    from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
-except ImportError:
-    logger.warning("⚠️ Could not import ElevenLabsTTSService. Ensure 'pipecat-ai[elevenlabs]' is installed.")
-    ElevenLabsTTSService = None # Prevent NameError if not installed
+# Custom TTS Services
+from src.custom_services.tts_elevenlabs import create_elevenlabs_tts
 
 # Handle Pipecat version compatibility (0.0.100 vs 0.0.101+)
 try:
@@ -93,20 +90,19 @@ from pipecat.frames.frames import (
 )
 
 # Custom Services
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from custom_services.stt_sensevoice import SenseVoiceSTTService
-from custom_services.tts_cosyvoice import CosyVoiceTTSService
-from custom_services.keyword_interrupter import KeywordInterrupter
-from custom_services.text_output_service import TextOutputService
-from custom_services.input_manager import InputManager
-from custom_services.audio_resampler import AudioResamplerProcessor
+from src.custom_services.stt_sensevoice import SenseVoiceSTTService
+from src.custom_services.tts_cosyvoice import CosyVoiceTTSService
+from src.custom_services.keyword_interrupter import KeywordInterrupter
+from src.custom_services.text_output_service import TextOutputService
+from src.custom_services.input_manager import InputManager
+from src.custom_services.audio_resampler import AudioResamplerProcessor
 
-from custom_services.adaptive_aggregator import AdaptiveSentenceAggregator
-from custom_services.audio_diagnostics import AudioDiagnosticsProcessor
-from custom_services.vad_truncator import OutputVADTruncator
-from custom_services.hallucination_detector import HallucinationDetector
-from custom_services.loopback_dumper import LoopbackState, LoopbackTextCatcher, LoopbackAudioDumper
-from custom_services.volume_attenuator import VolumeAttenuator
+from src.custom_services.audio_diagnostics import AudioDiagnosticsProcessor
+from src.custom_services.vad_truncator import OutputVADTruncator
+from src.custom_services.hallucination_detector import HallucinationDetector
+from src.custom_services.loopback_dumper import LoopbackState, LoopbackTextCatcher, LoopbackAudioDumper
+from src.custom_services.volume_attenuator import VolumeAttenuator
+from src.custom_services.tts_elevenlabs import create_elevenlabs_tts
 # =============================================================================
 # CONSTANTS
 # =============================================================================
@@ -217,38 +213,6 @@ def get_participant_name(participant, transport) -> str:
     if p_id in remote_participants:
         return getattr(remote_participants[p_id], "name", "N/A")
     return "N/A"
-
-# 🟢 NEW: Diagnostic TTS Service
-# Wraps ElevenLabs to provide deep insights into API failures and stream health
-if ElevenLabsTTSService:
-    class DiagnosticElevenLabsTTS(ElevenLabsTTSService):
-        # 🟢 FIX: Added *args, **kwargs to handle extra arguments from Pipecat framework
-        async def run_tts(self, text: str, *args, **kwargs):
-            logger.debug(f"🔍 [ElevenLabs] Requesting audio for: '{text}'")
-            try:
-                start_time = time.time()
-                chunk_count = 0
-                total_bytes = 0
-                
-                # 🟢 FIX: Pass *args, **kwargs to super() to ensure proper framework behavior
-                async for frame in super().run_tts(text, *args, **kwargs):
-                    if isinstance(frame, TTSAudioRawFrame):
-                        chunk_count += 1
-                        total_bytes += len(frame.audio)
-                        if chunk_count == 1:
-                            latency = (time.time() - start_time) * 1000
-                            logger.info(f"🔊 [ElevenLabs] First Byte: {latency:.2f}ms | Size: {len(frame.audio)} bytes")
-                    yield frame
-                
-                logger.info(f"✅ [ElevenLabs] Finished: {chunk_count} frames, {total_bytes} bytes")
-                
-                # Warning for empty/failed streams
-                if total_bytes == 0:
-                    logger.error(f"⚠️ [ElevenLabs] API returned 0 bytes for text: '{text}' (Check API Key / Quota)")
-                    
-            except Exception as e:
-                logger.error(f"💥 [ElevenLabs] API Crash: {e}")
-                raise
 
 # 🟢 NEW: Tunable Buffering Chat Service
 # Replaces TextOutputService to provide "tuned masochism" (buffered output)
@@ -491,7 +455,10 @@ def register_event_handlers(
         # 🟢 NATIVE TRIGGER: Simulate the user saying "hello"
         # The LLM will natively process this and respond with the greeting organically.
         logger.info("👋 [Greeting] Triggering LLM native greeting")
-        await task.queue_frame(TranscriptionFrame(text="hello", user_id=p_id, timestamp=time.time()))
+        
+        # ⚡ FIX: RTVI strict validation requires ISO string timestamps
+        iso_timestamp = datetime.now(timezone.utc).isoformat()
+        await task.queue_frame(TranscriptionFrame(text="hello", user_id=p_id, timestamp=iso_timestamp))
         await task.queue_frame(UserStoppedSpeakingFrame())
 
     @transport.event_handler("on_audio_track_subscribed")
@@ -902,43 +869,24 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         temperature=0.7
     )
     
-    # -------------------------------------------------------------------------
-    # TTS Service Selection (CosyVoice vs ElevenLabs)
-    # -------------------------------------------------------------------------
-    tts_provider = os.getenv("TTS_PROVIDER", "cosyvoice").lower()
-    tts = None
+    from src.custom_services.tts_f5 import F5TTSService  # ⚡ NEW: Import F5 Service
 
+    # -------------------------------------------------------------------------
+    # TTS Service Selection (Routed via Custom Services)
+    # -------------------------------------------------------------------------
+    tts_provider = os.getenv("TTS_PROVIDER", "elevenlabs").lower()
+    
     if tts_provider == "elevenlabs":
-        logger.info("🔊 [TTS] Using ElevenLabs Provider")
+        logger.info("🔊 [TTS] Routing to ElevenLabs Provider")
+        tts = create_elevenlabs_tts()
         
-        # ElevenLabs Configuration
-        el_api_key = os.getenv("ELEVENLABS_API_KEY")
-        el_voice_id = os.getenv("ELEVENLABS_VOICE_ID", "JBFqnCBsd6RMkjVDRZzb")
-        el_model_id = os.getenv("ELEVENLABS_MODEL_ID", "eleven_multilingual_v2")
-
-        if not el_api_key:
-            logger.error("❌ [TTS] ELEVENLABS_API_KEY is missing!")
-            raise ValueError("ELEVENLABS_API_KEY required for ElevenLabs TTS")
-
-        try:
-            # 🟢 UPDATED: Use Diagnostic ElevenLabs Wrapper if available
-            if ElevenLabsTTSService:
-                tts = DiagnosticElevenLabsTTS(
-                    api_key=el_api_key,
-                    voice_id=el_voice_id,
-                    model=el_model_id,
-                    # Optional: ElevenLabs optimization settings
-                    stability=0.5,
-                    similarity_boost=0.75
-                )
-                logger.info(f"✅ [TTS] Diagnostic ElevenLabs Initialized (Voice: {el_voice_id})")
-            else:
-                logger.error("❌ [TTS] ElevenLabs library not loaded")
-        except NameError:
-             logger.error("❌ [TTS] ElevenLabs module not imported. Check dependencies.")
-             raise
+    elif tts_provider == "f5":
+        logger.info(f"🔊 [TTS] Routing to F5-TTS Provider ({tts_url})")
+        from src.custom_services.tts_f5 import F5TTSService
+        tts = F5TTSService(api_url=tts_url, speaking_state=speaking_state)
+        
     else:
-        logger.info(f"🔊 [TTS] Using CosyVoice Provider ({tts_url})")
+        logger.info(f"🔊 [TTS] Routing to CosyVoice Provider ({tts_url})")
         enable_local_playback = os.getenv("TTS_ENABLE_LOCAL_PLAYBACK", "true").lower() == "true"
         tts = CosyVoiceTTSService(
             api_url=tts_url,
@@ -1049,8 +997,8 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     chat_buffer_size = int(os.getenv("CHAT_BUFFER_SIZE", "30"))
     chat_publisher = TunableTextOutputService(transport, room_name=room_name, buffer_size=chat_buffer_size)
     
-    # 🟢 NEW: Adaptive Sentence Aggregator
-    sentence_aggregator = AdaptiveSentenceAggregator()
+    # 🟢 NATIVE: Pipecat Sentence Aggregator (Industry Standard)
+    sentence_aggregator = SentenceAggregator()
 
     # 🟢 NEW: Initialize the Latency Mask Plugin
     filler_word_processor = FillerWordProcessor()

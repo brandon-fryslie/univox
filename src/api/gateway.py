@@ -137,7 +137,8 @@ async def start_session(request: Request):
     try:
         BOT_PROCESS = subprocess.Popen(
             [
-                sys.executable, "-m", "src.bot",
+                # ⚡ FIX: Updated to point to the correct runner location
+                sys.executable, "-m", "src.agent.worker",
                 "-u", room_url,
                 "-t", bot_token
             ],
@@ -156,8 +157,7 @@ async def start_session(request: Request):
 
 def run():
     import uvicorn
-    # log_config=None prevents uvicorn from overriding our signal handlers
-    uvicorn.run("src.gateway:app", host="0.0.0.0", port=GNI_GATEWAY_PORT, reload=True, log_config=None)
+    uvicorn.run("api.gateway:app", host="0.0.0.0", port=GNI_GATEWAY_PORT, reload=True, log_config=None)
 
 if __name__ == "__main__":
     run()

@@ -421,14 +421,7 @@ class CosyVoiceTTSService(TTSService):
         _speaking: Shared speaking state dictionary for coordination
     """
     
-    def __init__(
-        self,
-        *,
-        api_url: str,
-        speaking_state: Optional[dict] = None,
-        enable_local_playback: bool = False,
-        **kwargs
-    ):
+    def __init__(self, api_url: str, speaking_state: dict, enable_local_playback: bool = False, **kwargs):
         """
         Initialize the CosyVoice TTS service.
         
@@ -442,16 +435,19 @@ class CosyVoiceTTSService(TTSService):
             **kwargs: Additional arguments passed to parent TTSService
         """
         # Initialize parent TTSService with optimal settings
-        # 🟢 FIX: Disable aggregation to implement greedy (comma-aware) logic
         super().__init__(
-            settings=TTSSettings(model=None, voice=None, language=None),
-            aggregate_sentences=False,
+            # ⚡ FIX: Removed deprecated aggregate_sentences flag
             push_text_frames=True,      # TTSService will push text frames
             push_stop_frames=True,      # TTSService will push TTSStoppedFrame
             stop_frame_timeout_s=1.0,   # Wait 1s before pushing stop frame
             sample_rate=WEBRTC_SAMPLE_RATE,  # Output at 48kHz for WebRTC
             **kwargs
         )
+        
+        # ⚡ FIX: Initialize required fields for Pipecat 0.0.104 safely
+        self._settings.model = "CosyVoice"
+        self._settings.voice = "default"
+        self._settings.language = "zh-en"
         
         # Store configuration
         self.api_url = api_url        
@@ -919,7 +915,7 @@ class CosyVoiceTTSService(TTSService):
     # -------------------------------------------------------------------------
     # Core TTS Generation (Producer)
     # -------------------------------------------------------------------------
-    async def run_tts(self, text: str, *args, **kwargs) -> AsyncGenerator[Frame, None]:  # type: ignore[override]
+    async def run_tts(self, text: str, *args, **kwargs) -> None:
         """
         Run text-to-speech synthesis on the provided text.
         
