@@ -2,10 +2,10 @@
 
 # ==============================================================================
 # STAGE 1: BUILDER 
-# Purpose: Compiles heavy dependencies. This stage is discarded after building
-# to keep the final image size as small as possible.
+# Purpose: Compiles heavy dependencies. We use Python 3.12 for massive 
+# asyncio performance improvements and interpreter speedups.
 # ==============================================================================
-FROM python:3.10-slim AS builder
+FROM python:3.12-slim AS builder
 
 # 1. Install build-time dependencies (Git for cloning, build-essential for C++ extensions)
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
@@ -27,10 +27,14 @@ WORKDIR /build
 # 4. Clone F5-TTS
 RUN git clone https://github.com/SWivid/F5-TTS.git .
 
-# 5. Install PyTorch and F5-TTS into the virtual environment
-# We use uv caching to speed up local image rebuilds
+# 5. Install PyTorch with explicit CUDA 12.1 Wheels for Python 3.12
+# ⚡ FIX: This guarantees we don't accidentally pull the CPU-only version 
+# or trigger a 40-minute source compilation.
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install --no-cache-dir torch torchaudio && \
+    uv pip install --no-cache-dir torch torchaudio --index-url https://download.pytorch.org/whl/cu121
+
+# 6. Install F5-TTS and Server Dependencies into the virtual environment
+RUN --mount=type=cache,target=/root/.cache/uv \
     uv pip install --no-cache-dir . fastapi uvicorn[standard] python-multipart
 
 
@@ -39,7 +43,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # Purpose: The final, lightweight production image containing only compiled code,
 # runtime dependencies, and your requested diagnostic tools.
 # ==============================================================================
-FROM python:3.10-slim
+FROM python:3.12-slim
 
 # 1. Install Runtime & Diagnostic Tools
 # - ffmpeg, libopus-dev: Required for audio processing
@@ -80,4 +84,4 @@ COPY life_is_around_us.wav /app/assets/default_ref.wav
 # (Optional): Update the locate database one last time so it registers server.py and the WAV file
 RUN updatedb
 
-# CMD ["python", "server.py"]
+CMD ["python", "server.py"]

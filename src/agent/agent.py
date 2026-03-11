@@ -956,7 +956,8 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
                     "3. Do NOT start sentences with filler words like 'Umm', 'Ah', 'Well', or 'Let's see'. Give direct answers. "
                     "4. If the user says 'hello', reply simply: 'Hello! How can I help you today?' "
                     "5. Only speak English or Mandarin Chinese. "
-                    "6. Spell out all numbers and symbols as words (e.g., write 'twenty three' instead of '23', and 'percent' instead of '%')."
+                    "6. Spell out all numbers and symbols as words (e.g., write 'twenty three' instead of '23', and 'percent' instead of '%'). "
+                    "7. CRITICAL: If you are counting or listing items, you MUST separate each item with a period, not a comma. For example, say 'One. Two. Three.' instead of 'One, two, three'."
                 )
             }
         ]
