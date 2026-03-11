@@ -1,4 +1,5 @@
 import os
+import re
 import time
 import base64
 import aiohttp
@@ -30,6 +31,12 @@ class F5TTSService(TTSService):
 
     # ⚡ FIX: Type hint as AsyncGenerator and use 'yield'
     async def run_tts(self, text: str, *args, **kwargs) -> AsyncGenerator[Frame, None]:
+        # ⚡ FIX: Skip punctuation-only text (e.g. ".") that produces noise and
+        # triggers VAD truncation, killing all subsequent audio for the response.
+        if not text or not text.strip() or not re.search(r'[a-zA-Z0-9\u4e00-\u9fff]', text):
+            logger.debug(f"⏭️ [F5-TTS] Skipping trivial text: '{text}'")
+            return
+
         # ⚡ FIX: Flip the switch to True so the loop doesn't instantly cancel itself!
         self.speaking_state["is_speaking"] = True
         
@@ -39,7 +46,7 @@ class F5TTSService(TTSService):
         payload = {
             "text": text,
             "speaker_id": self.voice_id,
-            "ref_text": "Trump is a stupid ass." 
+            "ref_text": "Life is all around us and it carries on in unique and diverse ways."
         }
         
         try:
@@ -53,8 +60,11 @@ class F5TTSService(TTSService):
                         logger.error(f"❌ [F5-TTS] API Error {response.status}: {err}")
                         return
 
-                   # ⚡ FIX: Parse SSE lines, decode Base64, and accumulate the true binary WAV data
-                    audio_buffer = bytearray()
+                    # ⚡ FIX: Stream chunks in REAL-TIME inside the loop. 
+                    sr = 24000
+                    frame_size = int(sr * 0.02) * 2 # 20ms of 16-bit audio
+                    audio_buffer = bytearray() # ⚡ FIX: Initialize accumulator
+                    
                     async for line in response.content:
                         if not self.speaking_state.get("is_speaking", True):
                             break
@@ -69,30 +79,35 @@ class F5TTSService(TTSService):
                             logger.error(f"❌ [F5-TTS] Stream Error: {b64_data}")
                             break
 
-                        audio_bytes = base64.b64decode(b64_data)
-                        audio_buffer.extend(audio_bytes)
+                        chunk_bytes = base64.b64decode(b64_data)
                         
                         if not first_byte_received:
                             logger.info(f"⚡ [F5-TTS] TTFB: {(time.time() - start_time) * 1000:.2f}ms")
                             first_byte_received = True
 
-                    if len(audio_buffer) > 0:
-                        try:
-                            sr = 24000
-                            raw_audio = bytes(audio_buffer)
-                            
-                            # Stream in 20ms frames to prevent LiveKit buffer overflow
-                            frame_size = int(sr * 0.02) * 2 # 2 bytes per 16-bit sample
-                            for i in range(0, len(raw_audio), frame_size):
+                        # ⚡ FIX: Accumulate bytes to guarantee strict 20ms frames.
+                        if chunk_bytes:
+                            audio_buffer.extend(chunk_bytes)
+                            while len(audio_buffer) >= frame_size:
                                 if not self.speaking_state.get("is_speaking", True):
                                     break
+                                frame_bytes = bytes(audio_buffer[:frame_size])
+                                del audio_buffer[:frame_size]
                                 yield TTSAudioRawFrame(
-                                    audio=raw_audio[i:i+frame_size],
+                                    audio=frame_bytes,
                                     sample_rate=sr,
                                     num_channels=1
                                 )
-                        except Exception as e:
-                            logger.error(f"❌ [F5-TTS] Audio framing error: {e}")
+                                
+                    # ⚡ FIX: Pad and flush remainder to a strict 20ms boundary
+                    if len(audio_buffer) > 0 and self.speaking_state.get("is_speaking", True):
+                        padding = bytes(frame_size - len(audio_buffer))
+                        yield TTSAudioRawFrame(
+                            audio=bytes(audio_buffer) + padding,
+                            sample_rate=sr,
+                            num_channels=1
+                        )
+                        
         except Exception as e:
             logger.error(f"❌ [F5-TTS] Connection failure: {e}")
         finally:

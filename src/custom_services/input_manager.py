@@ -527,10 +527,8 @@ class InputManager(FrameProcessor):
                 await self._pipeline_started.wait()
 
                 # 2. WAIT FOR QUEUE ITEM
-                if self._input_queue.empty():
-                    await asyncio.sleep(0.1)
-                    continue
-
+                # ⚡ FIX: Removed 100ms polling anti-pattern. `get()` natively yields to the 
+                # Event Loop and wakes instantly, saving up to 100ms of TTFB latency.
                 _, _, item = await self._input_queue.get()
                 
                 async with self._lock:
@@ -597,12 +595,14 @@ class InputManager(FrameProcessor):
         # Build frames for pipeline
         frames = []
 
-        # Voice barge-in: Add InterruptionFrame if keyword detected
-        if item.mode == InputMode.VOICE and self._text_barge_in_enabled:
+        # Barge-in: Add InterruptionFrame if keyword detected
+        # ⚡ FIX: Apply keyword interruption to TEXT mode as well, since upstream 
+        # KeywordInterrupter only handles raw audio streams.
+        if self._text_barge_in_enabled:
             text_lower = item.text.lower()
             if any(k.lower() in text_lower for k in self._text_interruption_keywords):
                 frames.append(InterruptionFrame())
-                logger.info(f"🛑 [InputManager] Barge-in keyword detected in voice input")
+                logger.info(f"🛑 [InputManager] Barge-in keyword detected in {item.mode.name} input")
 
         # Standard input frames for LLM context
         frames.extend([

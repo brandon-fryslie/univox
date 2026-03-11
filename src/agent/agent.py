@@ -953,7 +953,7 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
                     "Your constraints: "
                     "1. Speak conversationally (no markdown, lists, emojis, or parentheses). Do not provide metric/imperial conversions. "
                     "2. Be concise (1-2 sentences) for simple queries, but you may provide longer detailed responses if the user explicitly asks for lists, stories, or counting. "
-                    "3. Avoid filler phrases like 'I can help with that'—give direct answers. "
+                    "3. Do NOT start sentences with filler words like 'Umm', 'Ah', 'Well', or 'Let's see'. Give direct answers. "
                     "4. If the user says 'hello', reply simply: 'Hello! How can I help you today?' "
                     "5. Only speak English or Mandarin Chinese. "
                     "6. Spell out all numbers and symbols as words (e.g., write 'twenty three' instead of '23', and 'percent' instead of '%')."
@@ -1006,7 +1006,9 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     # 🟢 NEW: Initialize the Audio Resampler Plugin
     audio_resampler = AudioResamplerProcessor(target_sample_rate=48000)
     
-    vad_truncator = OutputVADTruncator(sample_rate=48000)
+    # ⚡ FIX: Explicitly set max_trailing_silence_ms to 1500 (1.5 seconds).
+    # This prevents the truncator from dropping the pipeline during natural comma/period pauses.
+    vad_truncator = OutputVADTruncator(sample_rate=48000, max_trailing_silence_ms=1500)
     
     # 🛠️ DEBUG: Initialize shared state loopback evaluation
     loopback_state = LoopbackState()

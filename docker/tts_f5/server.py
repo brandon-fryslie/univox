@@ -243,9 +243,9 @@ async def generate_speech_stream(
         ref_file = ref_audio_path or get_default_reference_audio()
         ref_txt = ref_text or ""
         
-        # --- FIX: Apply mixed precision autocast dynamically
-        device_type = "cuda" if torch.cuda.is_available() else "cpu"
-        with torch.no_grad(), torch.autocast(device_type=device_type, dtype=torch.float16):
+        # ⚡ FIX 1: Remove autocast (FP16). Vocos mathematically collapses in FP16!
+        # It must run in FP32 to prevent Phase Reconstruction failure (Garbling/Static).
+        with torch.no_grad():
             wav, sr, _ = tts_engine.infer(
                 ref_file=ref_file,
                 ref_text=ref_txt,
@@ -257,11 +257,21 @@ async def generate_speech_stream(
         # ⚡ FIX 1: Offload to Thread Pool. Prevents FastAPI from freezing!
         wav, sr = await asyncio.to_thread(_run_inference)
         
+        # ⚡ FIX 2: Flatten tensor. F5 outputs shape (1, N). If not flattened,
+        # the entire audio is packaged into a single monolithic chunk!
+        if hasattr(wav, 'cpu'):
+            wav = wav.cpu().numpy()
+        wav = wav.flatten()
+        
+        # ⚡ FIX 1: Strictly clip amplitudes to prevent integer wraparound pops
+        wav = np.clip(wav, -1.0, 1.0)
+        
         # Convert to int16
         audio_int16 = (wav * 32767).astype(np.int16)
         
-        # Stream in chunks (Pseudo-streaming)
-        CHUNK_SIZE = 8192
+        # ⚡ FIX 2: Clean Math Boundary. 9600 bytes = exactly 200ms at 24kHz.
+        # 8192 left a 10.66ms remainder, which corrupted the WebRTC Opus encoder!
+        CHUNK_SIZE = 9600
         for i in range(0, len(audio_int16), CHUNK_SIZE):
             chunk = audio_int16[i:i+CHUNK_SIZE]
             
@@ -314,7 +324,9 @@ async def warmup_model():
         with torch.no_grad():
             _, _, _ = tts_engine.infer(
                 ref_file=ref_file,
-                ref_text="Warm up",
+                # ⚡ FIX: Passing an empty string forces the ASR model to initialize 
+                # safely on the main thread during boot, preventing the meta tensor crash!
+                ref_text="",
                 gen_text="Hello world"
             )
         print("✅ Model warmup complete")
@@ -420,14 +432,21 @@ async def generate_speech(request: TTSRequest):
         ref_text = request.ref_text or ""
         
         # Generate speech
-        # --- FIX: Apply mixed precision autocast dynamically
-        device_type = "cuda" if torch.cuda.is_available() else "cpu"
-        with torch.no_grad(), torch.autocast(device_type=device_type, dtype=torch.float16):
+        # ⚡ FIX 1: Remove autocast (FP16). Vocos mathematically collapses in FP16!
+        with torch.no_grad():
             wav, sr, _ = tts_engine.infer(
                 ref_file=ref_file,
                 ref_text=ref_text,
                 gen_text=request.text
             )
+        
+        # ⚡ FIX 2: Flatten array to prevent downstream format corruption
+        if hasattr(wav, 'cpu'):
+            wav = wav.cpu().numpy()
+        wav = wav.flatten()
+        
+        # ⚡ OPTIONAL FIX: Mathematically prevent integer wraparound pops
+        wav = np.clip(wav, -1.0, 1.0)
         
         # Convert to int16
         audio_int16 = (wav * 32767).astype(np.int16)

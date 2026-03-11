@@ -29,6 +29,7 @@ class AudioResamplerProcessor(FrameProcessor):
                 return
                 
             # Otherwise, efficiently resample the chunk
+            # ⚡ FIX: Reverted to native await. Pipecat's resampler is already an async coroutine.
             resampled_bytes = await self._resampler.resample(
                 frame.audio, 
                 frame.sample_rate, 
