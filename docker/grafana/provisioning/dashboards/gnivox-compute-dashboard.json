@@ -1,0 +1,65 @@
+{
+  "title": "3. Univox Compute & Hardware",
+  "uid": "univox-compute-01",
+  "timezone": "browser",
+  "refresh": "5s",
+  "schemaVersion": 38,
+  "panels": [
+    {
+      "id": 1,
+      "title": "Median VRAM Fragmentation Ratio",
+      "description": "System: GPU Health | Generator: NVIDIA DCGM / PyTorch Profiler. \nRatio of Allocated VRAM vs Reserved VRAM. \nIndustry Standard: 1.0 (Perfect allocation). < 0.7 (Severe fragmentation). C++ audio bindings frequently leak reserved memory; if this drops, an Out-Of-Memory (OOM) crash is imminent.",
+      "type": "gauge",
+      "targets": [{ "expr": "histogram_quantile(0.50, sum by (le) (rate(univox_gpu_vram_fragmentation_ratio_bucket[1m])))", "refId": "A" }]
+    },
+    {
+      "id": 2,
+      "title": "VRAM Fragmentation Distribution",
+      "description": "System: GPU Health | Generator: NVIDIA DCGM. \nHeatmap tracking memory degradation over the container's lifecycle.",
+      "type": "heatmap",
+      "targets": [{ "expr": "sum by (le) (rate(univox_gpu_vram_fragmentation_ratio_bucket[5m]))", "format": "heatmap", "refId": "A" }]
+    },
+    {
+      "id": 3,
+      "title": "Median SM Clock Rates",
+      "description": "System: GPU Performance | Generator: NVIDIA DCGM. \nMeasures the active frequency of Streaming Multiprocessors. \nIndustry Standard: Must spike to max P-State (e.g., 1500+ MHz) during inference. If it stays low during load, the host OS is throttling the GPU.",
+      "type": "gauge",
+      "targets": [{ "expr": "histogram_quantile(0.50, sum by (le) (rate(univox_gpu_sm_clock_mhz_bucket[1m])))", "refId": "A" }]
+    },
+    {
+      "id": 4,
+      "title": "SM Clock Rate Distribution",
+      "description": "System: GPU Performance | Generator: NVIDIA DCGM. \nHeatmap to verify the GPU is consistently exiting idle states fast enough to handle real-time voice requests.",
+      "type": "heatmap",
+      "targets": [{ "expr": "sum by (le) (rate(univox_gpu_sm_clock_mhz_bucket[5m]))", "format": "heatmap", "refId": "A" }]
+    },
+    {
+      "id": 5,
+      "title": "Median Asyncio Block Time",
+      "description": "System: Python Event Loop | Generator: Custom Asyncio Runtime Probe. \nMeasures how long the main event loop was blocked by synchronous code (like heavy Math/Resamplers). \nIndustry Standard: < 10ms. > 50ms means the Python thread is locked, which will drop incoming WebRTC packets.",
+      "type": "gauge",
+      "targets": [{ "expr": "histogram_quantile(0.50, sum by (le) (rate(univox_asyncio_block_time_ms_bucket[1m])))", "refId": "A" }]
+    },
+    {
+      "id": 6,
+      "title": "Asyncio Block Time Distribution",
+      "description": "System: Python Event Loop | Generator: Custom Asyncio Probe. \nHeatmap identifying specific spikes in thread locking to correlate with audio processing operations.",
+      "type": "heatmap",
+      "targets": [{ "expr": "sum by (le) (rate(univox_asyncio_block_time_ms_bucket[5m]))", "format": "heatmap", "refId": "A" }]
+    },
+    {
+      "id": 7,
+      "title": "Median GC Pause Duration",
+      "description": "System: Memory Management | Generator: Python gc module probe. \nMeasures the time the application is completely frozen while the Garbage Collector cleans up destroyed Audio Frames. \nIndustry Standard: Should be near 0ms. Frequent large pauses cause audio stuttering.",
+      "type": "gauge",
+      "targets": [{ "expr": "histogram_quantile(0.50, sum by (le) (rate(univox_gc_pause_duration_ms_bucket[1m])))", "refId": "A" }]
+    },
+    {
+      "id": 8,
+      "title": "GC Pause Distribution",
+      "description": "System: Memory Management | Generator: Python gc module probe. \nHeatmap of garbage collection latency. If hot, requires explicit `gc.collect()` scheduling during silences, rather than interrupting active generation.",
+      "type": "heatmap",
+      "targets": [{ "expr": "sum by (le) (rate(univox_gc_pause_duration_ms_bucket[5m]))", "format": "heatmap", "refId": "A" }]
+    }
+  ]
+}

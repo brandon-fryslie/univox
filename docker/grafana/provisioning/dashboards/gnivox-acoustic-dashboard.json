@@ -1,0 +1,93 @@
+{
+  "title": "2. Univox Acoustic & Transport",
+  "uid": "univox-acoustic-01",
+  "timezone": "browser",
+  "refresh": "5s",
+  "schemaVersion": 38,
+  "panels": [
+    {
+      "id": 1,
+      "title": "Median WebRTC Jitter",
+      "description": "System: Network Stability | Generator: LiveKit Transport Stats. \nMeasures the variance in packet arrival time. \nIndustry Standard: < 30ms (Good). > 50ms causes robotic audio artifacts and destroys STT accuracy.",
+      "type": "gauge",
+      "targets": [{ "expr": "histogram_quantile(0.50, sum by (le) (rate(univox_webrtc_jitter_ms_bucket[1m])))", "refId": "A" }]
+    },
+    {
+      "id": 2,
+      "title": "WebRTC Jitter Distribution",
+      "description": "System: Network Stability | Generator: LiveKit Transport. \nHeatmap exposing network spikes. Occasional red spikes indicate localized ISP issues on the client side.",
+      "type": "heatmap",
+      "targets": [{ "expr": "sum by (le) (rate(univox_webrtc_jitter_ms_bucket[5m]))", "format": "heatmap", "refId": "A" }]
+    },
+    {
+      "id": 3,
+      "title": "Median Packet Loss",
+      "description": "System: Network Stability | Generator: LiveKit Transport. \nPercentage of UDP audio packets dropped in transit. \nIndustry Standard: < 1% (Unnoticeable). > 5% requires the agent to request the user to repeat themselves.",
+      "type": "gauge",
+      "targets": [{ "expr": "histogram_quantile(0.50, sum by (le) (rate(univox_webrtc_packet_loss_percent_bucket[1m])))", "refId": "A" }]
+    },
+    {
+      "id": 4,
+      "title": "Packet Loss Distribution",
+      "description": "System: Network Stability | Generator: LiveKit Transport. \nHeatmap of packet loss events across active sessions.",
+      "type": "heatmap",
+      "targets": [{ "expr": "sum by (le) (rate(univox_webrtc_packet_loss_percent_bucket[5m]))", "format": "heatmap", "refId": "A" }]
+    },
+    {
+      "id": 5,
+      "title": "Median Round Trip Time (RTT)",
+      "description": "System: Network Speed | Generator: LiveKit Transport. \nTime for a packet to travel to the user and back, isolated from compute latency. \nIndustry Standard: < 100ms. If RTT is 500ms, the system physically cannot achieve a < 1s TTFB.",
+      "type": "gauge",
+      "targets": [{ "expr": "histogram_quantile(0.50, sum by (le) (rate(univox_webrtc_rtt_ms_bucket[1m])))", "refId": "A" }]
+    },
+    {
+      "id": 6,
+      "title": "RTT Distribution",
+      "description": "System: Network Speed | Generator: LiveKit Transport. \nHeatmap of RTT to identify geographical latency issues (e.g., users routing from outside of your primary region).",
+      "type": "heatmap",
+      "targets": [{ "expr": "sum by (le) (rate(univox_webrtc_rtt_ms_bucket[5m]))", "format": "heatmap", "refId": "A" }]
+    },
+    {
+      "id": 7,
+      "title": "Peak Output dBFS",
+      "description": "System: Acoustic Quality | Generator: VolumeAttenuator. \nDecibels relative to Full Scale. Measures how loud the TTS output is. \nIndustry Standard: Peak should hit between -6 and -3 dBFS. >= 0 dBFS means the audio is physically clipping and distorting on the user's speaker.",
+      "type": "gauge",
+      "targets": [{ "expr": "max(univox_audio_output_dbfs)", "refId": "A" }]
+    },
+    {
+      "id": 8,
+      "title": "Output dBFS Distribution",
+      "description": "System: Acoustic Quality | Generator: VolumeAttenuator. \nHeatmap of audio volume levels. Helps tune the VolumeAttenuator multiplier.",
+      "type": "heatmap",
+      "targets": [{ "expr": "sum by (le) (rate(univox_audio_output_dbfs_bucket[5m]))", "format": "heatmap", "refId": "A" }]
+    },
+    {
+      "id": 9,
+      "title": "VAD False-Positive Cutoffs",
+      "description": "System: Acoustic Processing | Generator: Silero VAD. \nCounts instances where the VAD triggered a 'StopSpeaking' frame, but the STT generated 0 text. Indicates the VAD is starving the pipeline by triggering on heavy breathing or background noise.",
+      "type": "timeseries",
+      "targets": [{ "expr": "rate(univox_vad_false_cutoffs_total[1m])", "refId": "A" }]
+    },
+    {
+      "id": 10,
+      "title": "VAD Cutoff Distribution",
+      "description": "System: Acoustic Processing | Generator: Silero VAD. \nHeatmap of trailing silence durations before VAD triggers. Helps tune `stop_secs` parameter.",
+      "type": "heatmap",
+      "targets": [{ "expr": "sum by (le) (rate(univox_vad_trailing_silence_ms_bucket[5m]))", "format": "heatmap", "refId": "A" }]
+    },
+    {
+      "id": 11,
+      "title": "Median Signal-to-Noise Ratio (SNR)",
+      "description": "System: Acoustic Processing | Generator: AudioDiagnosticsProcessor. \nMeasures the ratio of the user's voice volume to background static/noise. \nIndustry Standard: > 20dB (Clear speech). < 10dB (Noisy environment, VAD confidence thresholds must be dynamically increased).",
+      "type": "gauge",
+      "targets": [{ "expr": "histogram_quantile(0.50, sum by (le) (rate(univox_audio_snr_db_bucket[1m])))", "refId": "A" }]
+    },
+    {
+      "id": 12,
+      "title": "SNR Distribution",
+      "description": "System: Acoustic Processing | Generator: AudioDiagnosticsProcessor. \nHeatmap of user environments. Determines if the application needs aggressive noise-suppression middleware.",
+      "type": "heatmap",
+      "targets": [{ "expr": "sum by (le) (rate(univox_audio_snr_db_bucket[5m]))", "format": "heatmap", "refId": "A" }]
+    }
+  ]
+}

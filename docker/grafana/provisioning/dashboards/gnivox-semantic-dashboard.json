@@ -1,0 +1,86 @@
+{
+  "title": "1. Univox Semantic & AI Pipeline",
+  "uid": "univox-semantic-01",
+  "timezone": "browser",
+  "refresh": "5s",
+  "schemaVersion": 38,
+  "panels": [
+    {
+      "id": 1,
+      "title": "Median TTFB (P50)",
+      "description": "System: User Experience | Generator: OTel End Probe. \nMeasures the exact latency between the user stopping speech and the first byte of audio playback. Resilient to outliers. \nIndustry Standard: < 800ms (Excellent), 800ms-1.5s (Acceptable), > 2.0s (Bad, causes user to repeat themselves).",
+      "type": "gauge",
+      "targets": [{ "expr": "histogram_quantile(0.50, sum by (le) (rate(univox_ttfb_seconds_bucket[1m])))", "refId": "A" }]
+    },
+    {
+      "id": 2,
+      "title": "STT Real-Time Factor (RTF)",
+      "description": "System: AI Inference | Generator: SenseVoice STT Service. \nMeasures processing speed relative to audio length (Processing Time / Audio Duration). An RTF of 0.5 means 10s of audio took 5s to transcribe. \nIndustry Standard: < 0.2 (Excellent), > 1.0 (Critical failure, system is slower than real-time).",
+      "type": "timeseries",
+      "targets": [{ "expr": "rate(univox_stt_processing_time_seconds_sum[1m]) / rate(univox_stt_audio_duration_seconds_sum[1m])", "refId": "A" }]
+    },
+    {
+      "id": 3,
+      "title": "Approximated Word Error Rate (WER)",
+      "description": "System: AI Accuracy | Generator: STT Confidence Scorer. \nBecause true WER requires human transcription, this uses the model's aggregate confidence score inversely as a proxy for error rate. \nIndustry Standard: < 5% (Human parity), 5-10% (Good), > 15% (Bad, LLM will begin hallucinating context).",
+      "type": "gauge",
+      "targets": [{ "expr": "1 - avg(univox_stt_confidence_score{job=\"univox-agent\"})", "refId": "A" }]
+    },
+    {
+      "id": 4,
+      "title": "LLM Time-To-First-Token (TTFT)",
+      "description": "System: LLM Inference | Generator: OpenAILLMService. \nMeasures the time it takes the LLM API to return the very first chunk of text after receiving the prompt. \nIndustry Standard: < 300ms (Excellent for Voice), > 800ms (Bad, causes downstream TTS starvation).",
+      "type": "gauge",
+      "targets": [{ "expr": "histogram_quantile(0.50, sum by (le) (rate(univox_llm_ttft_seconds_bucket[1m])))", "refId": "A" }]
+    },
+    {
+      "id": 5,
+      "title": "LLM Tokens-Per-Second (TPS)",
+      "description": "System: LLM Inference | Generator: OpenAILLMService. \nMeasures the generation speed of the LLM. \nIndustry Standard: > 40 TPS (Good). CRITICAL RULE: If TPS drops below the spoken word rate (approx 4 chars/sec), the TTS engine will starve and the audio will physically stutter.",
+      "type": "timeseries",
+      "targets": [{ "expr": "rate(univox_llm_tokens_total[1m])", "refId": "A" }]
+    },
+    {
+      "id": 6,
+      "title": "TTS Real-Time Factor (RTF)",
+      "description": "System: AI Inference | Generator: F5/CosyVoice TTS Service. \nRatio of synthesis time to audio duration. \nIndustry Standard: < 0.3 (Excellent). Must remain under 1.0 to prevent buffering mid-sentence.",
+      "type": "timeseries",
+      "targets": [{ "expr": "rate(univox_tts_processing_time_seconds_sum[1m]) / rate(univox_tts_audio_duration_seconds_sum[1m])", "refId": "A" }]
+    },
+    {
+      "id": 7,
+      "title": "TTS Generation Chunk Size",
+      "description": "System: Memory & Latency Tuning | Generator: TTS Service. \nMeasures the byte-size of PCM audio chunks emitted by the TTS. Smaller chunks reduce TTFB but increase CPU overhead. \nIndustry Standard: 2048 - 4096 bytes per frame for low-latency WebRTC.",
+      "type": "timeseries",
+      "targets": [{ "expr": "avg(univox_tts_chunk_bytes)", "refId": "A" }]
+    },
+    {
+      "id": 8,
+      "title": "Pipeline Drop Rates (Funnel)",
+      "description": "System: Pipecat Architecture | Generator: InputManager & VAD. \nShows the ratio of raw frames entering the system vs frames reaching the LLM. High drops indicate aggressive VAD truncating or InputManager swallowing user speech prematurely.",
+      "type": "bargauge",
+      "targets": [{ "expr": "sum(rate(univox_frames_processed_total[5m])) by (processor_name)", "refId": "A" }]
+    },
+    {
+      "id": 9,
+      "title": "Barge-In Interruption Latency",
+      "description": "System: User Experience | Generator: KeywordInterrupter. \nMeasures the exact millisecond delta between the user speaking over the bot, and the bot successfully halting its TTS audio output. \nIndustry Standard: < 400ms (Feels natural), > 800ms (Bot talks over the user, causing frustration).",
+      "type": "gauge",
+      "targets": [{ "expr": "histogram_quantile(0.50, sum by (le) (rate(univox_barge_in_latency_seconds_bucket[1m])))", "refId": "A" }]
+    },
+    {
+      "id": 10,
+      "title": "Median MOS (Mean Opinion Score)",
+      "description": "System: Acoustic Quality | Generator: AudioDiagnosticsProcessor (NISQA/PESQ approximation). \nObjective evaluation of synthesized voice quality and naturalness. \nIndustry Standard: 1 (Bad/Distorted) to 5 (Excellent/Human). > 4.2 is considered production-grade.",
+      "type": "gauge",
+      "targets": [{ "expr": "histogram_quantile(0.50, sum by (le) (rate(univox_mos_score_bucket[1m])))", "refId": "A" }]
+    },
+    {
+      "id": 11,
+      "title": "MOS Distribution (Heatmap)",
+      "description": "System: Acoustic Quality | Generator: AudioDiagnosticsProcessor. \nHeatmap of MOS scores. Exposes bimodal degradation (e.g., if F5-TTS occasionally generates a severely robotic artifact resulting in a MOS of 2.0 while the average remains 4.0).",
+      "type": "heatmap",
+      "targets": [{ "expr": "sum by (le) (rate(univox_mos_score_bucket[5m]))", "format": "heatmap", "refId": "A" }]
+    }
+  ]
+}
