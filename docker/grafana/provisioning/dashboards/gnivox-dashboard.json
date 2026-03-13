@@ -38,14 +38,14 @@
     },
     {
       "id": 2,
-      "title": "Current TTFB (Seconds)",
-      "description": "Real-time gauge of the Time-To-First-Byte (TTFB) latency, averaged over the last minute. Measures the precise delay between the user finishing speaking and the first byte of synthesized audio streaming back. Target SLA is < 1.5 seconds.",
+      "title": "Median TTFB (P50)",
+      "description": "Real-time gauge of the Median (50th percentile) Time-To-First-Byte latency, calculated over the last minute. The median is resilient to outliers, showing the exact latency experienced by the typical user. Target SLA is < 1.5 seconds.",
       "type": "gauge",
       "gridPos": { "h": 5, "w": 6, "x": 6, "y": 0 },
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus-ds" },
-          "expr": "rate(univox_eval_processing_latency_seconds_sum[1m]) / rate(univox_eval_processing_latency_seconds_count[1m])",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(univox_eval_processing_latency_seconds_bucket[1m])))",
           "refId": "A"
         }
       ],
@@ -103,7 +103,7 @@
       "title": "Time-To-First-Byte (TTFB) Latency Trend",
       "description": "Time-series visualization of the 1-minute rolling average Time-To-First-Byte (TTFB). Critical for identifying performance regressions, third-party API throttling (OpenAI/ElevenLabs), or network congestion over an extended timeframe.",
       "type": "timeseries",
-      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 5 },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 5 },
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus-ds" },
@@ -140,6 +140,33 @@
           "refId": "A"
         }
       ]
+    },
+    {
+      "id": 6,
+      "title": "TTFB Latency Distribution (Heatmap)",
+      "description": "Heatmap visualization of the Time-To-First-Byte distribution across Prometheus buckets. Hotter colors indicate a higher concentration of requests landing in that specific latency bucket. Exposes bimodal delays and tail-latency outliers.",
+      "type": "heatmap",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 5 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus-ds" },
+          "expr": "sum by (le) (rate(univox_eval_processing_latency_seconds_bucket[1m]))",
+          "format": "heatmap",
+          "legendFormat": "{{le}}",
+          "refId": "A"
+        }
+      ],
+      "options": {
+        "calculate": false,
+        "color": {
+          "mode": "scheme",
+          "scheme": "Oranges"
+        },
+        "yAxis": {
+          "axisPlacement": "left",
+          "unit": "s"
+        }
+      }
     }
   ]
 }
