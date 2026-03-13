@@ -1,0 +1,114 @@
+{
+  "title": "1. Univox Semantic & AI Pipeline",
+  "uid": "univox-semantic-01",
+  "timezone": "browser",
+  "refresh": "5s",
+  "schemaVersion": 38,
+  "panels": [
+    {
+      "id": 32,
+      "title": "32. Total Voice Turns",
+      "type": "stat",
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 0 },
+      "targets": [{ "expr": "sum(univox_eval_processing_latency_seconds_count) or vector(0)", "refId": "A" }]
+    },
+    {
+      "id": 33,
+      "title": "33. Average Eval Processing Latency",
+      "type": "gauge",
+      "gridPos": { "h": 4, "w": 5, "x": 4, "y": 0 },
+      "targets": [{ "expr": "(rate(univox_eval_processing_latency_seconds_sum[1m]) / rate(univox_eval_processing_latency_seconds_count[1m])) or vector(0)", "refId": "A" }]
+    },
+    {
+      "id": 1,
+      "title": "1. Median TTFB (P50)",
+      "type": "gauge",
+      "gridPos": { "h": 4, "w": 5, "x": 9, "y": 0 },
+      "targets": [{ "expr": "histogram_quantile(0.50, sum by (le) (rate(univox_agent_ttfb_seconds_bucket[1m]))) or vector(0)", "refId": "A" }]
+    },
+    {
+      "id": 34,
+      "title": "34. TTFB Histogram",
+      "type": "heatmap",
+      "gridPos": { "h": 6, "w": 10, "x": 14, "y": 0 },
+      "targets": [{ "expr": "sum by (le) (rate(univox_agent_ttfb_seconds_bucket[5m]))", "format": "heatmap", "refId": "A" }]
+    },
+    {
+      "id": 4,
+      "title": "4. Time-To-First-Token (TTFT)",
+      "type": "gauge",
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 4 },
+      "targets": [{ "expr": "histogram_quantile(0.50, sum by (le) (rate(univox_agent_llm_ttft_seconds_bucket[1m]))) or vector(0)", "refId": "A" }]
+    },
+    {
+      "id": 5,
+      "title": "5. Tokens-Per-Second (TPS)",
+      "type": "timeseries",
+      "gridPos": { "h": 4, "w": 10, "x": 4, "y": 4 },
+      "targets": [{ "expr": "rate(univox_agent_llm_tokens_total[1m]) or vector(0)", "refId": "A" }]
+    },
+    {
+      "id": 2,
+      "title": "2. STT Real-Time Factor (RTF)",
+      "type": "timeseries",
+      "gridPos": { "h": 4, "w": 7, "x": 0, "y": 8 },
+      "targets": [{ "expr": "(rate(univox_stt_processing_time_seconds_sum[1m]) / rate(univox_stt_audio_duration_seconds_sum[1m])) or vector(0)", "refId": "A" }]
+    },
+    {
+      "id": 6,
+      "title": "6. TTS Real-Time Factor (RTF)",
+      "type": "timeseries",
+      "gridPos": { "h": 4, "w": 7, "x": 7, "y": 8 },
+      "targets": [{ "expr": "(rate(univox_tts_processing_time_seconds_sum[1m]) / rate(univox_tts_audio_duration_seconds_sum[1m])) or vector(0)", "refId": "A" }]
+    },
+    {
+      "id": 3,
+      "title": "3. Word Error Rate (WER)",
+      "type": "gauge",
+      "gridPos": { "h": 4, "w": 5, "x": 14, "y": 8 },
+      "targets": [{ "expr": "(1 - (rate(univox_stt_confidence_score_sum[1m]) / rate(univox_stt_confidence_score_count[1m]))) or vector(0)", "refId": "A" }]
+    },
+    {
+      "id": 7,
+      "title": "7. Generation Chunk Size (Bytes)",
+      "type": "timeseries",
+      "gridPos": { "h": 4, "w": 5, "x": 19, "y": 8 },
+      "targets": [{ "expr": "(rate(univox_tts_chunk_bytes_sum[1m]) / rate(univox_tts_chunk_bytes_count[1m])) or vector(0)", "refId": "A" }]
+    },
+    {
+      "id": 8,
+      "title": "8. Pipeline Drop Rates (Funnel)",
+      "type": "bargauge",
+      "gridPos": { "h": 6, "w": 8, "x": 0, "y": 12 },
+      "targets": [{ "expr": "sum(rate(univox_frames_processed_total[5m])) by (processor_name) or vector(0)", "refId": "A" }]
+    },
+    {
+      "id": 9,
+      "title": "9. Barge-In Latency",
+      "type": "gauge",
+      "gridPos": { "h": 6, "w": 4, "x": 8, "y": 12 },
+      "targets": [{ "expr": "histogram_quantile(0.50, sum by (le) (rate(univox_barge_in_latency_seconds_bucket[1m]))) or vector(0)", "refId": "A" }]
+    },
+    {
+      "id": 30,
+      "title": "30. Median MOS",
+      "type": "gauge",
+      "gridPos": { "h": 6, "w": 4, "x": 12, "y": 12 },
+      "targets": [{ "expr": "histogram_quantile(0.50, sum by (le) (rate(univox_mos_score_bucket[1m]))) or vector(0)", "refId": "A" }]
+    },
+    {
+      "id": 31,
+      "title": "31. MOS Histogram",
+      "type": "heatmap",
+      "gridPos": { "h": 6, "w": 8, "x": 16, "y": 12 },
+      "targets": [{ "expr": "sum by (le) (rate(univox_mos_score_bucket[5m]))", "format": "heatmap", "refId": "A" }]
+    },
+    {
+      "id": 35,
+      "title": "35. End-to-End Latency Waterfall (Traces)",
+      "type": "table",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 18 },
+      "targets": [{ "datasource": { "type": "jaeger", "uid": "jaeger-ds" }, "queryType": "search", "service": "univox-agent", "operation": "user_turn", "refId": "A" }]
+    }
+  ]
+}

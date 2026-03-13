@@ -107,6 +107,23 @@ otel_provider.add_span_processor(SimpleSpanProcessor(OTLPSpanExporter(endpoint=j
 otel_provider.add_span_processor(SimpleSpanProcessor(ConsoleSpanExporter()))
 trace.set_tracer_provider(otel_provider)
 
+# 🔭 NEW: OpenTelemetry Metrics (Strict Push Architecture via gRPC)
+from opentelemetry import metrics
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
+
+# ⚡ FIX: Route metrics to the OTel Collector (Message Bus), NOT Jaeger
+collector_endpoint = os.getenv("OTEL_COLLECTOR_ENDPOINT", "http://univox-otel-collector:4317")
+
+# Pushes metrics asynchronously to the Collector every 2 seconds
+metric_reader = PeriodicExportingMetricReader(
+    OTLPMetricExporter(endpoint=collector_endpoint, insecure=True),
+    export_interval_millis=2000
+)
+otel_metric_provider = MeterProvider(resource=otel_resource, metric_readers=[metric_reader])
+metrics.set_meter_provider(otel_metric_provider)
+
 # Custom Services
 from src.custom_services.otel_processor import OTelStartProcessor, OTelEndProcessor
 from src.custom_services.stt_sensevoice import SenseVoiceSTTService
@@ -1039,25 +1056,35 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     # ⚡ FIX: Initialize the Volume Attenuator (80% volume)
     volume_attenuator = VolumeAttenuator(multiplier=0.8)
     
-    # 🔭 NEW: Initialize Split Telemetry Processors
+    # 🔭 NEW: # 🔭 NEW: Initialize Split Telemetry Processors
     otel_start = OTelStartProcessor()
     otel_end = OTelEndProcessor()
+    
+    from src.custom_services.telemetry import TelemetrySTTPreObserver, TelemetryInputObserver, TelemetryLLMObserver, TelemetryTTSObserver
+    tel_stt_pre = TelemetrySTTPreObserver()
+    tel_in = TelemetryInputObserver()
+    tel_llm = TelemetryLLMObserver()
+    tel_tts = TelemetryTTSObserver()
 
     pipeline_processors: list[FrameProcessor] = [
-        transport.input(),      
+        transport.input(),
+        tel_stt_pre,            # 🔭 0. Measures incoming User Audio Duration
     ]
 
     pipeline_processors.extend([
         stt,
         otel_start,             # 🔭 PROBE MOVED: Intercepts TranscriptionFrame BEFORE InputManager swallows it
         input_manager,        
+        tel_in,                 # 🔭 1. Starts stopwatch (After input_manager emits UserStoppedSpeaking)
         user_aggregator,
         llm,
+        tel_llm,                # 🔭 2. Stops TTFT stopwatch & counts Tokens (After LLM)
         filler_word_processor,  
         chat_publisher,         
         sentence_aggregator,
         loopback_text_catcher,  
         tts,
+        tel_tts,                # 🔭 3. Stops TTFB stopwatch (After TTS)
         RedisTelemetryPublisher(),               
         volume_attenuator,      
         audio_diagnostics,      

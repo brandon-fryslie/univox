@@ -1,0 +1,53 @@
+{
+  "title": "4. Univox Acoustic & Network Architecture",
+  "uid": "univox-acoustic-canvas-01",
+  "schemaVersion": 38,
+  "panels": [
+    {
+      "id": 101,
+      "type": "canvas",
+      "title": "101. WebRTC Boundary Diagram",
+      "description": "Spatial overlay of network and acoustic metrics. Left side represents the Client (SNR, dBFS, VAD triggers). The center edge represents the Network (RTT, Jitter, Packet Loss). Right side represents the Agent (MOS).",
+      "gridPos": { "h": 20, "w": 24, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus-ds" },
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(univox_webrtc_jitter_ms_bucket[1m])))",
+          "refId": "Jitter"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus-ds" },
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(univox_webrtc_rtt_ms_bucket[1m])))",
+          "refId": "RTT"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus-ds" },
+          "expr": "max(univox_audio_output_dbfs)",
+          "refId": "dBFS"
+        }
+      ],
+      "options": {
+        "inlineEditing": true,
+        "elements": [
+          {
+            "type": "server",
+            "name": "LiveKit SFU",
+            "placement": { "top": 40, "left": 50, "width": 100, "height": 100 }
+          },
+          {
+            "type": "metric",
+            "name": "Network Jitter",
+            "placement": { "top": 50, "left": 30, "width": 80, "height": 40 },
+            "field": "Jitter"
+          },
+          {
+            "type": "metric",
+            "name": "Output Volume (dBFS)",
+            "placement": { "top": 60, "left": 70, "width": 80, "height": 40 },
+            "field": "dBFS"
+          }
+        ]
+      }
+    }
+  ]
+}

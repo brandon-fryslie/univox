@@ -1,0 +1,93 @@
+{
+  "title": "2. Univox Acoustic & Transport",
+  "uid": "univox-acoustic-01",
+  "timezone": "browser",
+  "refresh": "5s",
+  "schemaVersion": 38,
+  "panels": [
+    {
+      "id": 10,
+      "title": "10. Median Jitter",
+      "type": "gauge",
+      "gridPos": { "h": 6, "w": 4, "x": 0, "y": 0 },
+      "targets": [{ "expr": "histogram_quantile(0.50, sum by (le) (rate(univox_webrtc_jitter_ms_bucket[1m]))) or vector(0)", "refId": "A" }]
+    },
+    {
+      "id": 11,
+      "title": "11. Jitter Histogram",
+      "type": "heatmap",
+      "gridPos": { "h": 6, "w": 8, "x": 4, "y": 0 },
+      "targets": [{ "expr": "sum by (le) (rate(univox_webrtc_jitter_ms_bucket[5m]))", "format": "heatmap", "refId": "A" }]
+    },
+    {
+      "id": 12,
+      "title": "12. Median Packet Loss",
+      "type": "gauge",
+      "gridPos": { "h": 6, "w": 4, "x": 12, "y": 0 },
+      "targets": [{ "expr": "histogram_quantile(0.50, sum by (le) (rate(univox_webrtc_packet_loss_percent_bucket[1m]))) or vector(0)", "refId": "A" }]
+    },
+    {
+      "id": 13,
+      "title": "13. Packet Loss Histogram",
+      "type": "heatmap",
+      "gridPos": { "h": 6, "w": 8, "x": 16, "y": 0 },
+      "targets": [{ "expr": "sum by (le) (rate(univox_webrtc_packet_loss_percent_bucket[5m]))", "format": "heatmap", "refId": "A" }]
+    },
+    {
+      "id": 14,
+      "title": "14. Median RTT",
+      "type": "gauge",
+      "gridPos": { "h": 6, "w": 4, "x": 0, "y": 6 },
+      "targets": [{ "expr": "histogram_quantile(0.50, sum by (le) (rate(univox_webrtc_rtt_ms_bucket[1m]))) or vector(0)", "refId": "A" }]
+    },
+    {
+      "id": 15,
+      "title": "15. RTT Histogram",
+      "type": "heatmap",
+      "gridPos": { "h": 6, "w": 8, "x": 4, "y": 6 },
+      "targets": [{ "expr": "sum by (le) (rate(univox_webrtc_rtt_ms_bucket[5m]))", "format": "heatmap", "refId": "A" }]
+    },
+    {
+      "id": 16,
+      "title": "16. Peak Output dBFS",
+      "type": "gauge",
+      "gridPos": { "h": 6, "w": 4, "x": 12, "y": 6 },
+      "targets": [{ "expr": "max(univox_audio_output_dbfs) or vector(-60)", "refId": "A" }]
+    },
+    {
+      "id": 17,
+      "title": "17. dBFS Histogram",
+      "type": "heatmap",
+      "gridPos": { "h": 6, "w": 8, "x": 16, "y": 6 },
+      "targets": [{ "expr": "sum by (le) (rate(univox_audio_output_dbfs_bucket[5m]))", "format": "heatmap", "refId": "A" }]
+    },
+    {
+      "id": 18,
+      "title": "18. VAD Starvation & Cutoffs",
+      "type": "timeseries",
+      "gridPos": { "h": 6, "w": 12, "x": 0, "y": 12 },
+      "targets": [{ "expr": "rate(univox_vad_cutoffs_total[1m]) or vector(0)", "refId": "A" }]
+    },
+    {
+      "id": 19,
+      "title": "19. VAD Cutoffs Histogram",
+      "type": "heatmap",
+      "gridPos": { "h": 6, "w": 12, "x": 12, "y": 12 },
+      "targets": [{ "expr": "sum by (le) (rate(univox_vad_trailing_silence_ms_bucket[5m]))", "format": "heatmap", "refId": "A" }]
+    },
+    {
+      "id": 20,
+      "title": "20. Median SNR",
+      "type": "gauge",
+      "gridPos": { "h": 6, "w": 4, "x": 0, "y": 18 },
+      "targets": [{ "expr": "histogram_quantile(0.50, sum by (le) (rate(univox_audio_snr_db_bucket[1m]))) or vector(0)", "refId": "A" }]
+    },
+    {
+      "id": 21,
+      "title": "21. SNR Histogram",
+      "type": "heatmap",
+      "gridPos": { "h": 6, "w": 20, "x": 4, "y": 18 },
+      "targets": [{ "expr": "sum by (le) (rate(univox_audio_snr_db_bucket[5m]))", "format": "heatmap", "refId": "A" }]
+    }
+  ]
+}

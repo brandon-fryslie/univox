@@ -1,0 +1,48 @@
+{
+  "title": "5. Univox Hardware State",
+  "uid": "univox-hardware-timeline-01",
+  "schemaVersion": 38,
+  "panels": [
+    {
+      "id": 102,
+      "type": "state-timeline",
+      "title": "102. GPU SM Clock States & Memory Allocation",
+      "description": "Visualizes the discrete active time blocks of GPU Streaming Multiprocessors relative to VRAM fragmentation ratios.",
+      "gridPos": { "h": 12, "w": 24, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus-ds" },
+          "expr": "univox_gpu_sm_clock_mhz",
+          "refId": "SM_Clock"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus-ds" },
+          "expr": "univox_gpu_vram_fragmentation_ratio",
+          "refId": "VRAM_Frag"
+        }
+      ],
+      "options": {
+        "mergeValues": true,
+        "alignValue": "left",
+        "rowHeight": 0.9,
+        "legend": { "displayMode": "list", "placement": "bottom" },
+        "tooltip": { "mode": "single", "sort": "none" }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "orange", "value": 800 },
+              { "color": "green", "value": 1500 }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

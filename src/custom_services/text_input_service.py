@@ -50,7 +50,7 @@ from pipecat.frames.frames import (
     UserStoppedSpeakingFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
-from pipecat.services.ai_services import AIService
+from pipecat.services.ai_service import AIService
 
 # =============================================================================
 # Text Input Service Class

@@ -1,0 +1,32 @@
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: "0.0.0.0:4317" # Listens for the Python Agent's push
+
+processors:
+  batch:
+    timeout: 1s
+    send_batch_size: 1024 # Buffers data in RAM to optimize network I/O
+
+exporters:
+  # 1. Route Traces to Jaeger
+  otlp/jaeger:
+    endpoint: "${JAEGER_HOST}:4317"
+    tls:
+      insecure: true
+      
+  # 2. Host Metrics for Prometheus to Pull
+  prometheus:
+    endpoint: "0.0.0.0:8889"
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlp/jaeger]
+    metrics:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [prometheus]
