@@ -24,6 +24,11 @@ dependencies = [
     # --- Utilities ---
     "python-dotenv>=1.0.0",
     "loguru>=0.7.0",
+    "redis>=5.0.0",
+    # --- Observability ---
+    "opentelemetry-api>=1.22.0",
+    "opentelemetry-sdk>=1.22.0",
+    "opentelemetry-exporter-otlp>=1.22.0",
 ]
 
 [build-system]

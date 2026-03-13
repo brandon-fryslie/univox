@@ -1,0 +1,145 @@
+{
+  "title": "Univox Real-Time Observability Command Center",
+  "description": "Centralized observability command center for the Univox real-time voice AI agent. Monitors end-to-end processing latency, throughput, error rates, and distributed tracing via OpenTelemetry to ensure low-latency, full-duplex conversational performance.",
+  "uid": "univox-god-mode-01",
+  "timezone": "browser",
+  "refresh": "5s",
+  "schemaVersion": 38,
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Total Voice Turns",
+      "description": "Cumulative count of successfully processed user voice interactions since the current container deployment. Used for tracking total system throughput and load generation.",
+      "type": "stat",
+      "gridPos": { "h": 5, "w": 6, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus-ds" },
+          "expr": "sum(univox_eval_processing_latency_seconds_count)",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "value" },
+          "mappings": []
+        }
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "values": false }
+      }
+    },
+    {
+      "id": 2,
+      "title": "Current TTFB (Seconds)",
+      "description": "Real-time gauge of the Time-To-First-Byte (TTFB) latency, averaged over the last minute. Measures the precise delay between the user finishing speaking and the first byte of synthesized audio streaming back. Target SLA is < 1.5 seconds.",
+      "type": "gauge",
+      "gridPos": { "h": 5, "w": 6, "x": 6, "y": 0 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus-ds" },
+          "expr": "rate(univox_eval_processing_latency_seconds_sum[1m]) / rate(univox_eval_processing_latency_seconds_count[1m])",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "max": 5,
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 1.5 },
+              { "color": "red", "value": 3 }
+            ]
+          },
+          "unit": "s"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "title": "Pipeline Error Rate",
+      "description": "Aggregated rate of unhandled exceptions and dropped frames across all Pipecat pipeline processors. A value above 0 indicates pipeline instability, unhandled API timeouts, or service degradation. Defaults to 0 via vector fallback.",
+      "type": "stat",
+      "gridPos": { "h": 5, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus-ds" },
+          "expr": "sum(rate(univox_errors_total[5m])) or vector(0)",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 1 }
+            ]
+          }
+        }
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "values": false }
+      }
+    },
+    {
+      "id": 4,
+      "title": "Time-To-First-Byte (TTFB) Latency Trend",
+      "description": "Time-series visualization of the 1-minute rolling average Time-To-First-Byte (TTFB). Critical for identifying performance regressions, third-party API throttling (OpenAI/ElevenLabs), or network congestion over an extended timeframe.",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 5 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus-ds" },
+          "expr": "rate(univox_eval_processing_latency_seconds_sum[1m]) / rate(univox_eval_processing_latency_seconds_count[1m])",
+          "legendFormat": "TTFB (Seconds)",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 15,
+            "lineWidth": 2,
+            "showPoints": "always"
+          },
+          "unit": "s"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "title": "End-to-End Latency Waterfall (Jaeger Traces)",
+      "description": "Direct integration with Jaeger tracing. Displays a chronological log of all voice turns. Click the hyperlinked Trace ID to inspect the exact millisecond-by-millisecond waterfall breakdown of STT, InputManager, LLM, and TTS processing times.",
+      "type": "table",
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 13 },
+      "targets": [
+        {
+          "datasource": { "type": "jaeger", "uid": "jaeger-ds" },
+          "queryType": "search",
+          "service": "univox-agent",
+          "operation": "user_turn",
+          "refId": "A"
+        }
+      ]
+    }
+  ]
+}

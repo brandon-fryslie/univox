@@ -89,8 +89,28 @@ from pipecat.frames.frames import (
     LLMFullResponseEndFrame,
 )
 
+# OpenTelemetry Tracing
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor, ConsoleSpanExporter
+from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.resources import Resource
+
+# Initialize Jaeger Exporter
+otel_resource = Resource(attributes={"service.name": "univox-agent"})
+otel_provider = TracerProvider(resource=otel_resource)
+jaeger_endpoint = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://univox-jaeger:4317")
+
+# ⚡ FIX: Use SimpleSpanProcessor to instantly fire traces over the network, bypassing RAM buffers
+otel_provider.add_span_processor(SimpleSpanProcessor(OTLPSpanExporter(endpoint=jaeger_endpoint, insecure=True)))
+# 🔭 NEW: Standard Out Exporter (Console)
+otel_provider.add_span_processor(SimpleSpanProcessor(ConsoleSpanExporter()))
+trace.set_tracer_provider(otel_provider)
+
 # Custom Services
+from src.custom_services.otel_processor import OTelStartProcessor, OTelEndProcessor
 from src.custom_services.stt_sensevoice import SenseVoiceSTTService
+from src.custom_services.redis_publisher import RedisTelemetryPublisher
 from src.custom_services.tts_cosyvoice import CosyVoiceTTSService
 from src.custom_services.keyword_interrupter import KeywordInterrupter
 from src.custom_services.text_output_service import TextOutputService
@@ -1018,6 +1038,10 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
 
     # ⚡ FIX: Initialize the Volume Attenuator (80% volume)
     volume_attenuator = VolumeAttenuator(multiplier=0.8)
+    
+    # 🔭 NEW: Initialize Split Telemetry Processors
+    otel_start = OTelStartProcessor()
+    otel_end = OTelEndProcessor()
 
     pipeline_processors: list[FrameProcessor] = [
         transport.input(),      
@@ -1025,19 +1049,22 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
 
     pipeline_processors.extend([
         stt,
-        input_manager,          
+        otel_start,             # 🔭 PROBE MOVED: Intercepts TranscriptionFrame BEFORE InputManager swallows it
+        input_manager,        
         user_aggregator,
         llm,
         filler_word_processor,  
         chat_publisher,         
         sentence_aggregator,
         loopback_text_catcher,  
-        tts,                    
-        volume_attenuator,      # ⚡ INTERCEPT: Attenuate the audio BEFORE diagnostics
+        tts,
+        RedisTelemetryPublisher(),               
+        volume_attenuator,      
         audio_diagnostics,      
         audio_resampler,        
         vad_truncator,          
         loopback_audio_dumper,  
+        otel_end,               # 🔭 BOTTOM: Catches TTSAudioRawFrame after generation
         transport.output(),
         assistant_aggregator,
     ])
