@@ -34,12 +34,32 @@ class PipecatTelemetryState:
 
         # ⚡ FIX: Funnel Counter and MOS Histogram
         self.frames_counter = self.meter.create_counter("univox_frames_processed_total")
-        self.mos_hist = self.meter.create_histogram("univox_mos_score") # Removed _bucket
+        self.mos_hist = self.meter.create_histogram("univox_mos_score")
         self.barge_in_hist = self.meter.create_histogram("univox_barge_in_latency_seconds")
+
+        # ⚡ FIX: Emit the DAG Topology for Grafana NodeGraph
+        self.node_metric = self.meter.create_up_down_counter("univox_pipeline_topology_nodes")
+        self.edge_metric = self.meter.create_up_down_counter("univox_pipeline_topology_edges")
+        self._broadcast_dag_topology()
 
         # Application State
         self.interruption_start = 0.0
         self.user_stop_time = 0.0
+        
+    def _broadcast_dag_topology(self):
+        """Pushes the structural shape of the pipeline to Prometheus so Grafana can draw Panel 103"""
+        # Define Nodes
+        self.node_metric.add(1, {"id": "input", "title": "🎤 WebRTC Input", "mainStat": "LiveKit"})
+        self.node_metric.add(1, {"id": "stt", "title": "👂 SenseVoice STT", "mainStat": "Transcribing"})
+        self.node_metric.add(1, {"id": "llm", "title": "🧠 Qwen 2.5 LLM", "mainStat": "Reasoning"})
+        self.node_metric.add(1, {"id": "tts", "title": "🗣️ F5-TTS", "mainStat": "Synthesizing"})
+        self.node_metric.add(1, {"id": "output", "title": "🔊 WebRTC Output", "mainStat": "LiveKit"})
+        
+        # Define Edges (Connections)
+        self.edge_metric.add(1, {"id": "e1", "source": "input", "target": "stt"})
+        self.edge_metric.add(1, {"id": "e2", "source": "stt", "target": "llm"})
+        self.edge_metric.add(1, {"id": "e3", "source": "llm", "target": "tts"})
+        self.edge_metric.add(1, {"id": "e4", "source": "tts", "target": "output"})
         self.is_generating = False
         self.has_seen_first_token = False
         self.has_seen_first_audio = False

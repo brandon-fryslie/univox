@@ -7,7 +7,7 @@
       "id": 103,
       "type": "nodeGraph",
       "title": "103. Pipeline Frame Flow & Latency Diagram",
-      "description": "Visualizes the STT -> LLM -> TTS Pipecat flow. Node sizes represent Processing Time (RTF). Edge thickness represents Data Volume (Tokens/Chunk size). Node colors represent Error Rates (WER/Drop Rates).",
+      "description": "Visualizes the STT -> LLM -> TTS Pipecat flow.",
       "gridPos": { "h": 16, "w": 24, "x": 0, "y": 0 },
       "targets": [
         {
@@ -22,28 +22,13 @@
           "format": "table",
           "refId": "Nodes"
         }
-      ],
-      "options": {
-        "edges": {
-          "mainStatUnit": "ms",
-          "display": "hover"
-        },
-        "nodes": {
-          "mainStatUnit": "ms",
-          "colorBy": "mainStat",
-          "arc": [
-            { "color": "red", "value": "errors" },
-            { "color": "blue", "value": "asyncio_blocks" },
-            { "color": "orange", "value": "gc_pauses" }
-          ]
-        }
-      }
+      ]
     },
     {
       "id": 104,
-      "type": "traces",
-      "title": "104. End-to-End Latency Waterfall",
-      "description": "Clicking a node in the diagram above filters this waterfall to show the exact SpanContext execution times.",
+      "type": "table",
+      "title": "104. End-to-End Latency Waterfall (Recent Traces)",
+      "description": "Click a Trace ID below to open the exact execution waterfall.",
       "gridPos": { "h": 10, "w": 24, "x": 0, "y": 16 },
       "targets": [
         {
