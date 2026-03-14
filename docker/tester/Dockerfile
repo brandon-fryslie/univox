@@ -1,36 +1,52 @@
-FROM python:3.12-slim-bookworm
+# ==============================================================================
+# STAGE 1: Builder (O(1) Cache Resolution via uv sync)
+# ==============================================================================
+FROM python:3.12-slim-bookworm AS builder
 
-# 1. Install system tools + Audio/Build Dependencies
+# Install compilation headers (only needed for building wheels)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    vim \
-    net-tools \
-    iproute2 \
-    curl \
     build-essential \
-    # ✅ FIX: Missing headers for PyAudio and PyWorld
     portaudio19-dev \
     libasound2-dev \
     libsndfile1-dev \
-    iputils-ping \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
-# 2. Install uv
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
 WORKDIR /app
 
-# 3. Copy requirements
-COPY pyproject.toml ./
+# Enable bytecode compilation for faster runtime execution
+ENV UV_COMPILE_BYTECODE=1
+ENV UV_PROJECT_ENVIRONMENT=/app/.venv
 
-# We explicitly create the venv and use uv pip to fill it
-# The --index-strategy ensures we get the right versions for vLLM/Torch
-RUN uv venv $VIRTUAL_ENV && \
-    uv pip install \
-    --index-strategy unsafe-best-match \
-    -r pyproject.toml
-    
-RUN ln -sf /app/.venv/bin/python /usr/bin/python && \
-    ln -sf /app/.venv/bin/python3 /usr/bin/python3
+# ⚡ FIX: Explicitly target the tester's manifests to prevent root context bleed
+# The brackets [k] act as a wildcard so Docker won't crash if uv.lock doesn't exist yet
+COPY docker/tester/pyproject.toml docker/tester/uv.loc[k] ./
 
-# 5. Keep the container alive forever
+# ⚡ FIX: Increase timeout to 5 minutes and sync dynamically
+RUN UV_HTTP_TIMEOUT=300 uv sync --no-install-project --no-dev
+
+# ==============================================================================
+# STAGE 2: Runtime (Minimal Footprint)
+# ==============================================================================
+FROM python:3.12-slim-bookworm
+
+# Install ONLY the runtime shared libraries required by PortAudio/LiveKit
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libportaudio2 \
+    libasound2 \
+    libsndfile1 \
+    iputils-ping \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Copy the pre-compiled virtual environment from the builder
+COPY --from=builder /app/.venv /app/.venv
+COPY src /app/src
+
+# ⚡ FIX: Place the virtual environment directly on the system PATH
+ENV PATH="/app/.venv/bin:$PATH"
+
+# Default fallback (Overridden by docker-compose)
 CMD ["tail", "-f", "/dev/null"]

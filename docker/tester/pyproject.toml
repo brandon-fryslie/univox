@@ -8,8 +8,10 @@ dependencies = [
     "livekit>=0.18.0",
     "livekit-api>=0.7.0",
     "numpy>=1.26.0",
-    "loguru>=0.7.0",
+    "loguru>=0.7.2",
     "python-dotenv>=1.0.0",
+    "locust>=2.32.0",
+    "requests>=2.31.0"
 ]
 
 [tool.uv]
