@@ -50,7 +50,6 @@
           "datasource": { "type": "jaeger", "uid": "jaeger-ds" },
           "queryType": "search",
           "service": "univox-agent",
-          "operation": "user_turn",
           "refId": "A"
         }
       ]

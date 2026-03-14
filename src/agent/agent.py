@@ -859,9 +859,24 @@ def create_transport(url: str, token: str, room_name: str, vad_params: VADParams
 
 
 # =============================================================================
+# COMPUTE DIAGNOSTICS (Asyncio Lag Monitor)
+# =============================================================================
+async def compute_diagnostics_loop():
+    from opentelemetry import metrics
+    meter = metrics.get_meter("univox-agent")
+    asyncio_hist = meter.create_histogram("univox_asyncio_block_time_ms")
+    
+    while True:
+        start = time.perf_counter()
+        await asyncio.sleep(0.1)
+        # If the loop takes longer than 100ms to wake up, the main thread is blocked
+        lag_ms = (time.perf_counter() - start - 0.1) * 1000
+        if lag_ms > 1.0: 
+            asyncio_hist.record(lag_ms)
+
+# =============================================================================
 # MAIN AGENT FUNCTION
 # =============================================================================
-
 async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str):
     """
     Main entry point for the voice agent.
@@ -874,6 +889,7 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         token: JWT token for authentication
         room_name: Name of the LiveKit room to join
     """
+    asyncio.create_task(compute_diagnostics_loop()) # ⚡ Starts the Asyncio Monitor
     logger.info(f"🚀 [Agent] Starting | Room: {room_name}")
     
     running_task = asyncio.current_task()

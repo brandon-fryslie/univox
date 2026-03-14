@@ -34,9 +34,11 @@ class PipecatTelemetryState:
 
         # ⚡ FIX: Funnel Counter and MOS Histogram
         self.frames_counter = self.meter.create_counter("univox_frames_processed_total")
-        self.mos_hist = self.meter.create_histogram("univox_mos_score_bucket")
+        self.mos_hist = self.meter.create_histogram("univox_mos_score") # Removed _bucket
+        self.barge_in_hist = self.meter.create_histogram("univox_barge_in_latency_seconds")
 
         # Application State
+        self.interruption_start = 0.0
         self.user_stop_time = 0.0
         self.is_generating = False
         self.has_seen_first_token = False
@@ -49,10 +51,15 @@ class PipecatTelemetryState:
 
 shared_telemetry = PipecatTelemetryState()
 
+from pipecat.frames.frames import InterruptionFrame, CancelFrame
+
 # 🔭 0. Pre-STT Observer
 class TelemetrySTTPreObserver(FrameProcessor):
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
+        
+        if isinstance(frame, InterruptionFrame):
+            shared_telemetry.interruption_start = time.time()
         
         # ⚡ FIX: Increment Funnel Counter (Input)
         shared_telemetry.frames_counter.add(1, {"processor_name": "transport_input"})
@@ -126,6 +133,11 @@ class TelemetryTTSObserver(FrameProcessor):
         # ⚡ FIX: Increment Funnel Counter (Output)
         shared_telemetry.frames_counter.add(1, {"processor_name": "transport_output"})
         
+        if isinstance(frame, CancelFrame) and shared_telemetry.interruption_start > 0:
+            latency = time.time() - shared_telemetry.interruption_start
+            shared_telemetry.barge_in_hist.record(latency)
+            shared_telemetry.interruption_start = 0.0
+
         if isinstance(frame, (TTSAudioRawFrame, AudioRawFrame)):
             chunk_bytes = len(frame.audio)
             if chunk_bytes > 0:
