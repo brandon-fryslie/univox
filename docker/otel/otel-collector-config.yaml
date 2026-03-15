@@ -17,6 +17,8 @@ exporters:
       
   prometheus:
     endpoint: "0.0.0.0:8889"
+  file:
+    path: /var/log/otel-metrics-dump.json
 
 service:
   pipelines:
@@ -27,4 +29,4 @@ service:
     metrics:
       receivers: [otlp]
       processors: [batch]
-      exporters: [prometheus]
+      exporters: [prometheus, file]

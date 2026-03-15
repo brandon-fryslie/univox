@@ -1,5 +1,5 @@
 # Use the official stable OpenTelemetry core image
-FROM otel/opentelemetry-collector:0.100.0
+FROM otel/opentelemetry-collector-contrib:0.110.0
 
 # Copy our custom routing configuration into the image
 COPY otel-collector-config.yaml /etc/otelcol/config.yaml
