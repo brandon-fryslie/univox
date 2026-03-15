@@ -6,12 +6,16 @@ import json
 import time
 import numpy as np
 from livekit import rtc, api
+import redis.asyncio as redis 
 
 LIVEKIT_URL = os.getenv("LIVEKIT_URL", "ws://univox-livekit:7880")
 LIVEKIT_API_KEY = os.getenv("LIVEKIT_API_KEY", "devkey")
 LIVEKIT_API_SECRET = os.getenv("LIVEKIT_API_SECRET", "secret")
 ROOM_NAME = "univox-room"
 TRIGGER_WAV = "src/tell_me_a_story.wav"
+
+REDIS_URL = os.getenv("REDIS_URL", "redis://univox-redis:6379")
+REDIS_EVENT_CHANNEL = "univox:events"
 
 print(f"🚀 [Locust Worker {os.getpid()}] Booting up...")
 
@@ -27,12 +31,9 @@ try:
             samples = np.clip(samples * 3.5, -32768, 32767).astype(np.int16)
             AUDIO_CHUNKS.append(samples.tobytes())
             
-        # 1.0s Trailing Silence (Digital Breath) to prevent VAD chopping
         silence_padding = np.zeros(960 * 50, dtype=np.int16)
         for i in range(50):
             AUDIO_CHUNKS.append(silence_padding[i*960:(i+1)*960].tobytes())
-            
-    print(f"🎵 [Locust Worker] Loaded {len(AUDIO_CHUNKS)} frames of audio.")
 except Exception as e:
     print(f"❌ [Locust Worker] FATAL: Failed to load {TRIGGER_WAV}: {e}")
     sys.exit(1)
@@ -48,16 +49,36 @@ async def main(output_file):
 
     room = rtc.Room()
     first_audio_event = asyncio.Event()
+    generation_complete_event = asyncio.Event()
     turn_finished_event = asyncio.Event()
+    redis_client = None
 
     @room.on("track_subscribed")
     def on_track_subscribed(track, pub, participant):
         if "locust" in participant.identity: return
         if track.kind == rtc.TrackKind.KIND_AUDIO:
-            print(f"👂 [Locust Worker] Subscribed to Agent Audio Track. Ears open.")
-            asyncio.create_task(listen_for_audio(track, first_audio_event, turn_finished_event))
+            asyncio.create_task(listen_for_audio(track, first_audio_event, generation_complete_event, turn_finished_event))
+
+    async def listen_to_redis():
+        nonlocal redis_client
+        redis_client = redis.from_url(REDIS_URL, decode_responses=True)
+        pubsub = redis_client.pubsub()
+        await pubsub.subscribe(REDIS_EVENT_CHANNEL)
+        
+        async for message in pubsub.listen():
+            if message["type"] == "message":
+                try:
+                    payload = json.loads(message["data"])
+                    if payload.get("event") == "agent_turn_complete":
+                        print(f"📡 [Locust Worker] Redis: Generation Complete! Waiting for audio playback to drain...")
+                        generation_complete_event.set()
+                        break
+                except Exception:
+                    pass
 
     try:
+        redis_task = asyncio.create_task(listen_to_redis())
+        
         await room.connect(LIVEKIT_URL, token)
         print(f"🔌 [Locust Worker] WebRTC Connected.")
         
@@ -65,45 +86,56 @@ async def main(output_file):
         track = rtc.LocalAudioTrack.create_audio_track("mimic-audio", audio_source)
         await room.local_participant.publish_track(track)
         
-        print(f"⏳ [Locust Worker] Waiting 3.0s for Agent VAD to initialize...")
         await asyncio.sleep(3.0)
-        print(f"🗣️ [Locust Worker] Injecting audio payload...")
-
-        # ⚡ FIX: Strict static pacing to prevent the audio bursting that caused "kill me"
-        for chunk_data in AUDIO_CHUNKS:
+        
+        # ⚡ FIX: Restored Mathematical Pacing to prevent VAD from chopping audio
+        start_time = time.perf_counter()
+        for i, chunk_data in enumerate(AUDIO_CHUNKS):
             frame = rtc.AudioFrame(data=chunk_data, sample_rate=48000, num_channels=1, samples_per_channel=len(chunk_data)//2)
             await audio_source.capture_frame(frame)
-            await asyncio.sleep(0.02) 
+            
+            target_time = start_time + ((i + 1) * 0.02)
+            sleep_duration = target_time - time.perf_counter()
+            if sleep_duration > 0.001:
+                await asyncio.sleep(sleep_duration)
+            else:
+                await asyncio.sleep(0)
 
         audio_finish_time = time.perf_counter()
-        print(f"⏱️ [Locust Worker] Finished speaking. Waiting for TTFB...")
+
+        async def keep_track_alive():
+            silence_chunk = np.zeros(960, dtype=np.int16).tobytes()
+            while True:
+                frame = rtc.AudioFrame(data=silence_chunk, sample_rate=48000, num_channels=1, samples_per_channel=960)
+                await audio_source.capture_frame(frame)
+                await asyncio.sleep(0.02)
+                
+        silence_task = asyncio.create_task(keep_track_alive())
 
         # Phase 1: Capture TTFB
         await asyncio.wait_for(first_audio_event.wait(), timeout=20.0)
         latency_ms = int((time.perf_counter() - audio_finish_time) * 1000)
-        print(f"✅ [Locust Worker] TTFB Captured: {latency_ms}ms!")
-        
         write_result(output_file, "success", latency_ms, None)
+        print(f"✅ [Locust Worker] TTFB Captured: {latency_ms}ms! Waiting for story to end...")
         
-        # Phase 2: Wait for full story completion
-        print(f"🎧 [Locust Worker] Listening to the story...")
+        # Phase 2: Deterministic wait for physical playback to finish
         try:
-            # Wait up to 60 seconds total for the entire multi-paragraph story to finish
-            await asyncio.wait_for(turn_finished_event.wait(), timeout=60.0)
-            print(f"🏁 [Locust Worker] Story complete. Disconnecting gracefully.")
+            await asyncio.wait_for(turn_finished_event.wait(), timeout=120.0)
+            print(f"🏁 [Locust Worker] Playback drained completely. Disconnecting gracefully.")
         except asyncio.TimeoutError:
-            print(f"⏳ [Locust Worker] Story exceeded 60s maximum. Cutting off.")
+            print(f"⏳ [Locust Worker] Timeout: Pipeline stalled.")
+            write_result(output_file, "error", 0, "Pipeline timeout")
         
-    except asyncio.TimeoutError:
-        print(f"⏳ [Locust Worker] TIMEOUT: Agent never responded.")
-        write_result(output_file, "timeout", 20000, "Agent failed to respond within 20 seconds.")
     except Exception as e:
         print(f"💥 [Locust Worker] CRASH: {e}")
         write_result(output_file, "error", 0, str(e))
     finally:
+        if 'silence_task' in locals(): silence_task.cancel()
+        if 'redis_task' in locals(): redis_task.cancel()
+        if redis_client: await redis_client.close()
         await room.disconnect()
 
-async def listen_for_audio(track: rtc.Track, first_audio: asyncio.Event, turn_finished: asyncio.Event):
+async def listen_for_audio(track: rtc.Track, first_audio: asyncio.Event, gen_complete: asyncio.Event, turn_finished: asyncio.Event):
     audio_stream = rtc.AudioStream(track)
     is_speaking = False
     silence_start = None
@@ -114,20 +146,19 @@ async def listen_for_audio(track: rtc.Track, first_audio: asyncio.Event, turn_fi
         
         if not is_speaking:
             if amp > 300:
-                print(f"🔊 [Locust Worker] Agent began speaking! (Amplitude: {amp})")
                 is_speaking = True
-                first_audio.set()
+                if not first_audio.is_set():
+                    first_audio.set()
         else:
             if amp < 150:
                 if silence_start is None:
                     silence_start = time.perf_counter()
-                # ⚡ FIX: Increased silence duration to 8.5s to bridge the gaps between F5-TTS chunks
-                elif time.perf_counter() - silence_start > 8.5:
-                    turn_finished.set()
-                    break
+                elif time.perf_counter() - silence_start > 1.5:
+                    # ⚡ FIX: Only hang up if BOTH generation is done AND we hit 1.5s of playback silence
+                    if gen_complete.is_set():
+                        turn_finished.set()
+                        break
             else:
-                if silence_start is not None:
-                    print(f"🔊 [Locust Worker] Agent resumed speaking. Resetting silence timer.")
                 silence_start = None
 
 if __name__ == "__main__":

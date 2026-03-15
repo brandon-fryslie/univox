@@ -39,6 +39,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     iputils-ping \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
+# ⚡ FIX: Inject the uv binary into the Runtime Stage so it is available via bash
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+
 WORKDIR /app
 
 # Copy the pre-compiled virtual environment from the builder
