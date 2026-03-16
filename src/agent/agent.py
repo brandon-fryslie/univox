@@ -459,7 +459,13 @@ def register_event_handlers(
         p_id = get_participant_id(participant)
         logger.info(f"👋 [Participant] Disconnected: {p_id}")
         
-        remaining_count = len(getattr(transport, "_remote_participants", {}))
+        # ⚡ FIX: Use transport._client.room to access the true LiveKit SDK state.
+        # This native object knows your browser is in the room, bypassing Pipecat's buggy cache.
+        if hasattr(transport, "_client") and transport._client and transport._client.room:
+            remaining_count = len(transport._client.room.remote_participants)
+        else:
+            remaining_count = len(getattr(transport, "_remote_participants", {}))
+            
         logger.debug(f"👥 [Participant] Remaining in room: {remaining_count}")
         
         if remaining_count == 0:
@@ -760,7 +766,13 @@ async def _shutdown(transport, task, running_task, input_manager=None, user_reco
     try:
         for i in range(user_reconnection_grace_period_secs):
             await asyncio.sleep(1)
-            remaining = len(getattr(transport, "_remote_participants", {}))
+            
+            # ⚡ FIX: Use the true LiveKit SDK state to check for participants
+            if hasattr(transport, "_client") and transport._client and transport._client.room:
+                remaining = len(transport._client.room.remote_participants)
+            else:
+                remaining = len(getattr(transport, "_remote_participants", {}))
+                
             if remaining > 0:
                 logger.info(f"✅ [Shutdown] Cancelled - {remaining} participant(s) reconnected")
                 return
