@@ -160,7 +160,7 @@ VAD_PRESETS = {
         confidence=0.6,      # Slightly lower to catch "soft" starts like 'h' or 'f'
         start_secs=0.05,      # ⚡ CUT from 0.2 -> 0.1 (Triggers 2x faster)
         stop_secs=0.8,       # Waits 0.8s of silence before sending
-        min_volume=0.3       # ⚡ CUT from 0.6 -> 0.3 (Catches quiet starts)
+        min_volume=0.05       # ⚡ CUT from 0.6 -> 0.3 (Catches quiet starts)
     ),
     
     # Use this if "balanced" still cuts off the start
@@ -168,7 +168,7 @@ VAD_PRESETS = {
         confidence=0.4,      # Aggressive speech detection
         start_secs=0.03,     # ⚡ Almost instant trigger (50ms)
         stop_secs=1.0,       # Slightly longer wait to prevent cutting mid-sentence
-        min_volume=0.2       # Detects whispers/background noise
+        min_volume=0.02       # Detects whispers/background noise
     ),
     
     # Use in noisy environments (cafes, loud fans)
@@ -176,7 +176,7 @@ VAD_PRESETS = {
         confidence=0.8, 
         start_secs=0.3, 
         stop_secs=1.0, 
-        min_volume=0.7
+        min_volume=0.1
     ),
     
     # Use for thoughtful conversations with long pauses
@@ -184,7 +184,7 @@ VAD_PRESETS = {
         confidence=0.6, 
         start_secs=0.1,      # Fast start
         stop_secs=1.5,       # ⏳ Long wait (1.5s) for pauses
-        min_volume=0.3
+        min_volume=0.05
     ),
 }
 
