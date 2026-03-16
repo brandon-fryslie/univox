@@ -253,8 +253,13 @@ class SenseVoiceSTTService(STTService):
         elif isinstance(frame, (UserStoppedSpeakingFrame, VADUserStoppedSpeakingFrame)):
             await self._handle_user_stopped_speaking(frame, direction)
 
-        # Pass frame to parent class for standard processing
-        await super().process_frame(frame, direction)
+        # ⚡ CRITICAL FIX: Bypass the parent class for audio and VAD frames.
+        # This prevents Pipecat's base class from running a parallel, broken STT buffer
+        # that causes the 270-second ghost metrics and the un-awaited coroutine leaks.
+        if isinstance(frame, (AudioRawFrame, UserStartedSpeakingFrame, VADUserStartedSpeakingFrame, UserStoppedSpeakingFrame, VADUserStoppedSpeakingFrame)):
+            await self.push_frame(frame, direction)
+        else:
+            await super().process_frame(frame, direction)
 
     async def _handle_start_frame(self, frame: StartFrame, direction: FrameDirection) -> None:
         """
@@ -342,11 +347,20 @@ class SenseVoiceSTTService(STTService):
         logger.info(f"🎤 [SenseVoice] Connecting to STT ({len(self.audio_buffer)} bytes)...")
         
         try:
+            # ⚡ METRICS FIX: Start the official TTFB clock right before network I/O
+            if hasattr(self, 'start_ttfb_metrics'):
+                await self.start_ttfb_metrics()
+
             # Added timeouts to prevent hangs
             async with websockets.connect(self.ws_url, open_timeout=2.0, close_timeout=2.0) as websocket:
                 logger.info(f"✅ [SenseVoice] Connected. Sending audio...")
                 await websocket.send(self.audio_buffer)
                 response = await asyncio.wait_for(websocket.recv(), timeout=5.0)
+                
+                # ⚡ METRICS FIX: Stop the TTFB clock the exact millisecond the payload arrives
+                if hasattr(self, 'stop_ttfb_metrics'):
+                    await self.stop_ttfb_metrics()
+                    
                 data = json.loads(response)
                 text = data.get("text", "").strip()
 
