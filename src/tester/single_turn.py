@@ -84,10 +84,16 @@ async def main(output_file):
         
         audio_source = rtc.AudioSource(48000, 1)
         track = rtc.LocalAudioTrack.create_audio_track("mimic-audio", audio_source)
-        await room.local_participant.publish_track(track)
+        # ⚡ CLIENT FIX 1: Capture the publication object
+        publication = await room.local_participant.publish_track(track)
         
         await asyncio.sleep(3.0)
         
+        # ⚡ CLIENT FIX 2: Ensure the mic is UNMUTED right before speaking
+        if track.muted:
+            print("🔊 [Locust Worker] Ensuring mic is UNMUTED before speaking...")
+            track.unmute()
+            
         # ⚡ FIX: Restored Mathematical Pacing to prevent VAD from chopping audio
         start_time = time.perf_counter()
         for i, chunk_data in enumerate(AUDIO_CHUNKS):
@@ -103,14 +109,21 @@ async def main(output_file):
 
         audio_finish_time = time.perf_counter()
 
-        async def keep_track_alive():
-            silence_chunk = np.zeros(960, dtype=np.int16).tobytes()
-            while True:
-                frame = rtc.AudioFrame(data=silence_chunk, sample_rate=48000, num_channels=1, samples_per_channel=960)
-                await audio_source.capture_frame(frame)
-                await asyncio.sleep(0.02)
-                
-        silence_task = asyncio.create_task(keep_track_alive())
+        # ⚡ CLIENT FIX 3: Drain the Network Buffer!
+        # capture_frame() only pushes to a local C++ queue. We MUST wait a 
+        # moment for the LiveKit SDK to encode and transmit the final words over UDP.
+        # If we mute instantly, we destroy the socket while the final words 
+        # are still in the local queue, causing the text to get truncated!
+        print(f"⏳ [Locust Worker] Draining network buffer...")
+        await asyncio.sleep(0.8) 
+
+        # Now that the final packets have safely crossed the network, Hardware Mute.
+        print(f"🔇 [Locust Worker] Simulating Hardware Mute...")
+        try:
+            track.mute()
+        except Exception as e:
+            print(f"⚠️ [Locust Worker] Mute failed, falling back to unpublish: {e}")
+            await room.local_participant.unpublish_track(track.sid)
 
         # Phase 1: Capture TTFB
         await asyncio.wait_for(first_audio_event.wait(), timeout=20.0)
@@ -130,7 +143,6 @@ async def main(output_file):
         print(f"💥 [Locust Worker] CRASH: {e}")
         write_result(output_file, "error", 0, str(e))
     finally:
-        if 'silence_task' in locals(): silence_task.cancel()
         if 'redis_task' in locals(): redis_task.cancel()
         if redis_client: await redis_client.close()
         await room.disconnect()
