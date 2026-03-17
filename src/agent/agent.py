@@ -795,17 +795,19 @@ async def _shutdown(transport, task, running_task, input_manager=None, user_reco
             except Exception:
                 pass
         
-        # Cancel the pipeline task
-        if running_task:
-            running_task.cancel()
-        
-        # Cancel the pipeline task
+        # Gracefully cancel the Pipecat pipeline (sends CancelFrame to cleanly close WebRTC tracks)
         try:
             await task.cancel()
         except Exception:
             pass
         
         logger.info("✅ [Shutdown] Complete")
+        
+        # ⚡ THE "HOT RELOAD" FIX: Replace the process memory without killing the container PID
+        import sys
+        import os
+        logger.warning("♻️ [Teardown] Replacing Python process memory space for pristine testing state...")
+        os.execl(sys.executable, sys.executable, *sys.argv)
         
     except asyncio.CancelledError:
         logger.info("✅ [Shutdown] Cancelled - participant reconnected")
