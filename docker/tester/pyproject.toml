@@ -12,7 +12,8 @@ dependencies = [
     "python-dotenv>=1.0.0",
     "locust>=2.32.0",
     "requests>=2.31.0",
-    "redis>=5.0.3"  # ⚡ FIX: Added Redis for Locust Pub/Sub listening
+    "redis>=5.0.3", # ⚡ FIX: Added Redis for Locust Pub/Sub listening
+    "playwright>=1.42.0" # ⚡ FIX: Added Playwright for E2E testing
 ]
 
 [tool.uv]

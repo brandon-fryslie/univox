@@ -51,5 +51,8 @@ COPY src /app/src
 # ⚡ FIX: Place the virtual environment directly on the system PATH
 ENV PATH="/app/.venv/bin:$PATH"
 
+# ⚡ FIX: Install Chromium and its required OS dependencies for Playwright
+RUN playwright install --with-deps chromium
+
 # Default fallback (Overridden by docker-compose)
 CMD ["tail", "-f", "/dev/null"]

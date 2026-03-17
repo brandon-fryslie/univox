@@ -450,6 +450,7 @@ const MessageList = ({
         className={`flex ${msg.sender === "user" ? "justify-end" : "justify-start"}`}
       >
         <div
+          data-testid={msg.id === "init" ? "init-message" : `message-${msg.sender}`}
           className={`max-w-[85%] px-4 py-2.5 text-[14px] leading-relaxed font-inter ${msg.sender === "user"
             ? "bg-blueberry-500 text-white rounded-[18px] rounded-br-[4px]"
             : "bg-white text-softgray-800 border border-softgray-200 rounded-[18px] rounded-bl-[4px] shadow-sm"
@@ -1174,7 +1175,7 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
               </div>
             </div>
             <div className="flex-none flex items-center gap-2 bg-white/90 backdrop-blur-xl rounded-full shadow-pop border border-white/40 p-2" onPointerDown={(e) => e.stopPropagation()}>
-              <motion.button whileTap={{ scale: 0.9 }} onClick={handleMicClick} className={`w-12 h-12 rounded-full flex items-center justify-center transition-all border-2 ${isMicOn ? "bg-lime-500 border-lime-400 text-white shadow-lg shadow-lime-500/30" : "bg-softgray-50 border-softgray-100 text-softgray-500 hover:bg-softgray-100"}`}>{isMicOn ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />}</motion.button>
+              <motion.button id="genie-mic-btn" whileTap={{ scale: 0.9 }} onClick={handleMicClick} className={`w-12 h-12 rounded-full flex items-center justify-center transition-all border-2 ${isMicOn ? "bg-lime-500 border-lime-400 text-white shadow-lg shadow-lime-500/30" : "bg-softgray-50 border-softgray-100 text-softgray-500 hover:bg-softgray-100"}`}>{isMicOn ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />}</motion.button>
               <motion.button whileTap={{ scale: 0.9 }} onClick={handleCameraClick} className={`w-12 h-12 rounded-full flex items-center justify-center transition-all border-2 ${isCameraOn ? "bg-tangerine-500 border-tangerine-400 text-white shadow-lg shadow-tangerine-500/30" : "bg-softgray-50 border-softgray-100 text-softgray-500 hover:bg-softgray-100"}`}>{isCameraOn ? <Camera className="w-5 h-5" /> : <CameraOff className="w-5 h-5" />}</motion.button>
             </div>
           </motion.div>
@@ -1236,6 +1237,7 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
         {!hasConnected ? (
           // --- IDLE STATE (BUTTON ONLY) ---
           <motion.div
+            id="genie-connect-btn"
             className={`flex-shrink-0 rounded-full bg-gradient-to-br from-blueberry-600 to-blueberry-500 shadow-pop border-4 border-white flex items-center justify-center hover:shadow-lg cursor-grab active:cursor-grabbing`}
             style={{ width: isMobile ? GENIE_BUTTON_SIZE_MOBILE : GENIE_BUTTON_SIZE_DESKTOP, height: isMobile ? GENIE_BUTTON_SIZE_MOBILE : GENIE_BUTTON_SIZE_DESKTOP }}
             onClick={() => { initializeConnection(); setIsOpen(true); }}

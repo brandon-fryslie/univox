@@ -16,7 +16,7 @@ class UnivoxTesterUser(User):
         # ⚡ FIX: stdout=None allows Rust threads to print directly to the Docker console
         # without deadlocking Locust's gevent IPC pipes.
         process = gevent.subprocess.Popen(
-            ["python", "src/tester/single_turn.py", result_file],
+            ["python", "src/tester/playwright_turn.py", result_file],
             stdout=None,
             stderr=None
         )
