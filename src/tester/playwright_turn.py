@@ -49,7 +49,12 @@ async def main(output_file):
                     "--autoplay-policy=no-user-gesture-required",
                     "--disable-web-security",
                     "--mute-audio",
+                    # ⚡ CRITICAL FIX: Docker Stability Flags
                     "--no-sandbox", 
+                    "--disable-setuid-sandbox",
+                    "--disable-dev-shm-usage", # Bypasses the 64MB Docker RAM limit
+                    "--disable-gpu",           # Prevents GPU process memory leaks
+                    "--js-flags=--expose-gc",  # Forces aggressive garbage collection
                     f"--unsafely-treat-insecure-origin-as-secure={TARGET_URL}"
                 ]
             )
@@ -169,6 +174,9 @@ async def main(output_file):
             with open(output_file, 'w') as f:
                 json.dump({"status": "success", "latency": latency_ms, "error": None}, f)
             
+            # ⚡ CRITICAL FIX: Explicit teardown to prevent Zombie memory
+            await page.close()
+            await context.close()
             await browser.close()
             
     except Exception as e:
