@@ -1,3 +1,7 @@
+# ==========================================
+# File: single_turn.py
+# ==========================================
+
 import asyncio
 import os
 import wave
@@ -13,6 +17,7 @@ LIVEKIT_API_KEY = os.getenv("LIVEKIT_API_KEY", "devkey")
 LIVEKIT_API_SECRET = os.getenv("LIVEKIT_API_SECRET", "secret")
 ROOM_NAME = "univox-room"
 TRIGGER_WAV = "src/tell_me_a_story.wav"
+# TRIGGER_WAV = "src/count_10.wav"
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://univox-redis:6379")
 REDIS_EVENT_CHANNEL = "univox:events"
@@ -20,20 +25,32 @@ REDIS_EVENT_CHANNEL = "univox:events"
 print(f"🚀 [Locust Worker {os.getpid()}] Booting up...")
 
 AUDIO_CHUNKS = []
+WAV_SAMPLE_RATE = 48000 # Fallback default
 try:
     with wave.open(TRIGGER_WAV, 'rb') as wf:
-        samples_per_chunk = 960 
+        WAV_SAMPLE_RATE = wf.getframerate()
+        # ⚡ FIX: Strict 20ms chunks (required by Opus encoder)
+        samples_per_chunk = int(WAV_SAMPLE_RATE * 0.02) 
         while True:
             data = wf.readframes(samples_per_chunk)
             if not data: break
             
-            samples = np.frombuffer(data, dtype=np.int16)
-            samples = np.clip(samples * 3.5, -32768, 32767).astype(np.int16)
+            # ⚡ FIX: Safe Volume Gain. 
+            # 1.5x keeps the audio above Pipecat's VAD min_volume threshold 
+            # without digitally clipping/distorting the first word.
+            samples = np.frombuffer(data, dtype=np.int16).astype(np.float32)
+            samples = np.clip(samples * 1.5, -32768, 32767).astype(np.int16)
             AUDIO_CHUNKS.append(samples.tobytes())
             
-        silence_padding = np.zeros(960 * 50, dtype=np.int16)
-        for i in range(50):
-            AUDIO_CHUNKS.append(silence_padding[i*960:(i+1)*960].tobytes())
+        # ⚡ FIX: Add leading and trailing silence
+        silence_chunk = np.zeros(samples_per_chunk, dtype=np.int16).tobytes()
+        
+        # ⚡ FIX: Prepend 1.5 seconds (75 chunks) to fully allow WebRTC initialization
+        leading_silence = [silence_chunk] * 75 
+        # Append 1000ms (50 chunks) to ensure graceful VAD termination
+        trailing_silence = [silence_chunk] * 50
+        
+        AUDIO_CHUNKS = leading_silence + AUDIO_CHUNKS + trailing_silence
 except Exception as e:
     print(f"❌ [Locust Worker] FATAL: Failed to load {TRIGGER_WAV}: {e}")
     sys.exit(1)
@@ -82,7 +99,8 @@ async def main(output_file):
         await room.connect(LIVEKIT_URL, token)
         print(f"🔌 [Locust Worker] WebRTC Connected.")
         
-        audio_source = rtc.AudioSource(48000, 1)
+        # ⚡ FIX: Use the dynamic sample rate extracted from the WAV file
+        audio_source = rtc.AudioSource(WAV_SAMPLE_RATE, 1)
         track = rtc.LocalAudioTrack.create_audio_track("mimic-audio", audio_source)
         # ⚡ CLIENT FIX 1: Capture the publication object
         publication = await room.local_participant.publish_track(track)
@@ -93,27 +111,26 @@ async def main(output_file):
         if track.muted:
             print("🔊 [Locust Worker] Ensuring mic is UNMUTED before speaking...")
             track.unmute()
+            # Give the SFU 500ms to register the unmute signal before blasting UDP packets
+            await asyncio.sleep(0.5)
             
-        # ⚡ FIX: Restored Mathematical Pacing to prevent VAD from chopping audio
+        # ⚡ FIX: Pure 20ms Pacing.
+        # We explicitly WANT the drift. If we try to mathematically catch up to 0.000s drift,
+        # we flood the UDP socket and LiveKit drops the packets (causing VAD chopping).
+        # The WebRTC Jitter Buffer natively handles the slight asyncio drift flawlessly.
         start_time = time.perf_counter()
-        for i, chunk_data in enumerate(AUDIO_CHUNKS):
-            frame = rtc.AudioFrame(data=chunk_data, sample_rate=48000, num_channels=1, samples_per_channel=len(chunk_data)//2)
+        for chunk_data in AUDIO_CHUNKS:
+            frame = rtc.AudioFrame(data=chunk_data, sample_rate=WAV_SAMPLE_RATE, num_channels=1, samples_per_channel=len(chunk_data)//2)
             await audio_source.capture_frame(frame)
             
-            target_time = start_time + ((i + 1) * 0.02)
-            sleep_duration = target_time - time.perf_counter()
-            if sleep_duration > 0.001:
-                await asyncio.sleep(sleep_duration)
-            else:
-                await asyncio.sleep(0)
+            await asyncio.sleep(0.02)
 
         audio_finish_time = time.perf_counter()
+        expected_duration = len(AUDIO_CHUNKS) * 0.02
+        actual_duration = audio_finish_time - start_time
+        print(f"⏱️ [Locust Worker] Transmission complete. Expected: {expected_duration:.2f}s | Actual: {actual_duration:.2f}s | Drift: {actual_duration - expected_duration:.3f}s")
 
         # ⚡ CLIENT FIX 3: Drain the Network Buffer!
-        # capture_frame() only pushes to a local C++ queue. We MUST wait a 
-        # moment for the LiveKit SDK to encode and transmit the final words over UDP.
-        # If we mute instantly, we destroy the socket while the final words 
-        # are still in the local queue, causing the text to get truncated!
         print(f"⏳ [Locust Worker] Draining network buffer...")
         await asyncio.sleep(0.8) 
 
@@ -166,7 +183,6 @@ async def listen_for_audio(track: rtc.Track, first_audio: asyncio.Event, gen_com
                 if silence_start is None:
                     silence_start = time.perf_counter()
                 elif time.perf_counter() - silence_start > 1.5:
-                    # ⚡ FIX: Only hang up if BOTH generation is done AND we hit 1.5s of playback silence
                     if gen_complete.is_set():
                         turn_finished.set()
                         break

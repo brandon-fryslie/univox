@@ -313,7 +313,9 @@ class SenseVoiceSTTService(STTService):
         
         Sets state to not speaking and triggers transcription.
         """
-        logger.info(f"🔴 [SenseVoice] VAD → Speech ended (Type: {type(frame).__name__}). Buffer: {len(self.audio_buffer)} bytes")
+        # 16000Hz * 2 bytes (16-bit) = 32 bytes per millisecond
+        buffer_ms = len(self.audio_buffer) / 32
+        logger.info(f"🔴 [SenseVoice] VAD → Speech ended (Type: {type(frame).__name__}). Buffer: {len(self.audio_buffer)} bytes ({buffer_ms:.0f}ms)")
         self.is_speaking = False
         
         # 🟢 CRITICAL OPTIMIZATION:
