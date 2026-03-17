@@ -17,7 +17,9 @@ WORKDIR /app
 
 # Enable bytecode compilation for faster runtime execution
 ENV UV_COMPILE_BYTECODE=1
-ENV UV_PROJECT_ENVIRONMENT=/app/.venv
+
+# ⚡ FIX: Move the venv out of /app to prevent docker-compose volume mounts from deleting it
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv
 
 # ⚡ FIX: Explicitly target the tester's manifests to prevent root context bleed
 # The brackets [k] act as a wildcard so Docker won't crash if uv.lock doesn't exist yet
@@ -44,15 +46,18 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
 WORKDIR /app
 
-# Copy the pre-compiled virtual environment from the builder
-COPY --from=builder /app/.venv /app/.venv
+# ⚡ FIX: Copy the safe virtual environment from the builder
+COPY --from=builder /opt/venv /opt/venv
+
+# ⚡ FIX: Ensure src exists and is populated
 COPY src /app/src
+WORKDIR /app
 
-# ⚡ FIX: Place the virtual environment directly on the system PATH
-ENV PATH="/app/.venv/bin:$PATH"
+# ⚡ FIX: Place the safe virtual environment directly on the system PATH
+ENV PATH="/opt/venv/bin:$PATH"
 
-# ⚡ FIX: Install Chromium and its required OS dependencies for Playwright
-RUN playwright install --with-deps chromium
+# ⚡ FIX: Install Firefox and its required OS dependencies for Playwright
+RUN python -m playwright install --with-deps firefox
 
 # Default fallback (Overridden by docker-compose)
 CMD ["tail", "-f", "/dev/null"]
