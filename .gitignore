@@ -484,3 +484,6 @@ gcloud/
 
 # Abstra
 .abstra/
+
+# Locust debug png
+src/**/*.png
