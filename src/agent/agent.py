@@ -140,6 +140,7 @@ from src.custom_services.hallucination_detector import HallucinationDetector
 from src.custom_services.loopback_dumper import LoopbackState, LoopbackTextCatcher, LoopbackAudioDumper
 from src.custom_services.volume_attenuator import VolumeAttenuator
 from src.custom_services.tts_elevenlabs import create_elevenlabs_tts
+from src.custom_services.moshi_service import MoshiWebSocketService
 # =============================================================================
 # CONSTANTS
 # =============================================================================
@@ -846,7 +847,15 @@ def initialize_services() -> Tuple[str, str, str]:
     return stt_url, llm_url, tts_url
 
 
-def create_transport(url: str, token: str, room_name: str, vad_params: VADParams) -> LiveKitTransport:
+def create_transport(
+    url: str, 
+    token: str, 
+    room_name: str, 
+    vad_params: VADParams, 
+    audio_in_sample_rate: int = 16000, 
+    audio_out_sample_rate: int = 48000,
+    vad_enabled: bool = True
+) -> LiveKitTransport:
     """Create and configure the LiveKit transport."""
     return LiveKitTransport(
         url=url,
@@ -855,22 +864,21 @@ def create_transport(url: str, token: str, room_name: str, vad_params: VADParams
         params=LiveKitParams(
             # Audio Input (from user)
             audio_in_enabled=True,
-            audio_in_sample_rate=16000,
+            audio_in_sample_rate=audio_in_sample_rate,
             audio_in_channels=1,
             audio_in_passthrough=True,
             
             # Audio Output (to user)
             audio_out_enabled=True,
-            audio_out_sample_rate=48000,
+            audio_out_sample_rate=audio_out_sample_rate,
             audio_out_channels=1,
             
-            # Voice Activity Detection (Disabled in transport, handled by STT/InputManager)
-            # 🟢 UPDATED: Enable Silero VAD here, so it emits UserStartedSpeaking/UserStoppedSpeaking frames
-            vad_enabled=True,
-            vad_analyzer=SileroVADAnalyzer(params=vad_params),
+            # Voice Activity Detection
+            vad_enabled=vad_enabled,
+            # ⚡ FIX: Only attach the Silero analyzer if VAD is enabled
+            vad_analyzer=SileroVADAnalyzer(params=vad_params) if vad_enabled else None,
         )
     )
-
 
 # =============================================================================
 # COMPUTE DIAGNOSTICS (Asyncio Lag Monitor)
@@ -971,7 +979,13 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     # -------------------------------------------------------------------------
     # Create Transport
     # -------------------------------------------------------------------------
-    transport = create_transport(url, token, room_name, vad_params)
+    # ⚡ Dynamically adjust sample rate based on architecture
+    voice_mode = os.getenv("AGENT_VOICE_MODE", "cascading")
+    if voice_mode == "multimodal":
+        # ⚡ FIX: Disable VAD. Moshi is native duplex and Silero crashes at 24kHz.
+        transport = create_transport(url, token, room_name, vad_params, audio_in_sample_rate=24000, audio_out_sample_rate=24000, vad_enabled=False)
+    else:
+        transport = create_transport(url, token, room_name, vad_params, audio_in_sample_rate=16000, audio_out_sample_rate=48000, vad_enabled=True)
 
     # -------------------------------------------------------------------------
     # Configure Audio Diagnostics
@@ -1096,36 +1110,49 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     tel_llm = TelemetryLLMObserver()
     tel_tts = TelemetryTTSObserver()
 
-    pipeline_processors: list[FrameProcessor] = [
-        transport.input(),
-        tel_stt_pre,            # 🔭 0. Measures incoming User Audio Duration
-    ]
+    if voice_mode == "multimodal":
+        logger.info("🚀 [Architecture] Wiring Multimodal Mode (Moshi)")
+        moshi_url = os.getenv("MOSHI_LOCAL_SERVER_URL", "ws://univox-moshi:8998/api/chat")
+        router_url = os.getenv("ROUTER_LOCAL_SERVER_URL", "http://univox-router:8001")
+        moshi_engine = MoshiWebSocketService(ws_url=moshi_url, router_url=router_url)
+        
+        pipeline_processors: list[FrameProcessor] = [
+            transport.input(),
+            moshi_engine,
+            transport.output(),
+        ]
+    else:
+        logger.info("🚀 [Architecture] Wiring Cascading Mode (STT -> LLM -> TTS)")
+        pipeline_processors: list[FrameProcessor] = [
+            transport.input(),
+            tel_stt_pre,            # 🔭 0. Measures incoming User Audio Duration
+        ]
 
-    pipeline_processors.extend([
-        stt,
-        otel_start,             # 🔭 PROBE MOVED: Intercepts TranscriptionFrame BEFORE InputManager swallows it
-        input_manager,        
-        tel_in,                 # 🔭 1. Starts stopwatch (After input_manager emits UserStoppedSpeaking)
-        user_aggregator,
-        llm,
-        tel_llm,                # 🔭 2. Stops TTFT stopwatch & counts Tokens (After LLM)
-        filler_word_processor,  
-        chat_publisher,         
-        sentence_aggregator,
-        loopback_text_catcher,  
-        tts,
-        tel_tts,                # 🔭 3. Stops TTFB stopwatch (After TTS)
-        RedisTelemetryPublisher(),               
-        volume_attenuator,      
-        audio_diagnostics,      
-        audio_resampler,        
-        vad_truncator,          
-        loopback_audio_dumper,  
-        otel_end,               # 🔭 BOTTOM: Catches TTSAudioRawFrame after generation
-        transport.output(),
-        assistant_aggregator,
-    ])
-    
+        pipeline_processors.extend([
+            stt,
+            otel_start,             # 🔭 PROBE MOVED: Intercepts TranscriptionFrame BEFORE InputManager swallows it
+            input_manager,        
+            tel_in,                 # 🔭 1. Starts stopwatch (After input_manager emits UserStoppedSpeaking)
+            user_aggregator,
+            llm,
+            tel_llm,                # 🔭 2. Stops TTFT stopwatch & counts Tokens (After LLM)
+            filler_word_processor,  
+            chat_publisher,         
+            sentence_aggregator,
+            loopback_text_catcher,  
+            tts,
+            tel_tts,                # 🔭 3. Stops TTFB stopwatch (After TTS)
+            RedisTelemetryPublisher(),               
+            volume_attenuator,      
+            audio_diagnostics,      
+            audio_resampler,        
+            vad_truncator,          
+            loopback_audio_dumper,  
+            otel_end,               # 🔭 BOTTOM: Catches TTSAudioRawFrame after generation
+            transport.output(),
+            assistant_aggregator,
+        ])
+        
     pipeline = Pipeline(pipeline_processors)
     logger.debug(f"🔗 [Pipeline] Processors: {[type(p).__name__ for p in pipeline.processors]}")
     
