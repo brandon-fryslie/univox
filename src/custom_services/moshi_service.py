@@ -16,7 +16,8 @@ from pipecat.frames.frames import (
     Frame,
     StartFrame,
     TextFrame,
-    TTSAudioRawFrame,  # ⚡ Added to properly format bot output
+    TranscriptionFrame,  # ⚡ Added to intercept User STT
+    TTSAudioRawFrame,
 )
 
 import sphn
@@ -41,6 +42,9 @@ class MoshiWebSocketService(FrameProcessor):
         self._target_samples = 960  # 40ms at 24000Hz (Opus allowed frame size)
         self._bytes_per_sample = 2  # 16-bit PCM
         self._target_bytes = self._target_samples * self._bytes_per_sample
+        
+        # Buffer for Moshi STT text streaming
+        self._moshi_stt_buffer = ""
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         """Handle incoming frames from LiveKit (The User's Microphone)."""
@@ -106,6 +110,20 @@ class MoshiWebSocketService(FrameProcessor):
                     del self._audio_buffer[:-self._target_bytes * 50]
             # ⚡ FIX: Swallow the frame! Do NOT push user microphone audio downstream
             # await self.push_frame(frame, direction)
+
+        elif isinstance(frame, TranscriptionFrame):
+            # ⚡ User STT Intercept: Read the user's transcript from the pipeline
+            text = frame.text.strip()
+            if text:
+                logger.success(f"🗣️ [User STT]: {text}")
+                
+                # ⚡ Safe RAG Trigger: Fires ONLY once per user utterance, preventing Moshi DDoS crash
+                text_lower = text.lower()
+                if "time is it" in text_lower or "day is today" in text_lower or "date is" in text_lower or "today" in text_lower:
+                    logger.warning(f"🛑 [Router] Intent detected: '{text}'. Querying RAG...")
+                    asyncio.create_task(self._execute_rag_tool("get_time", text))
+                    
+            await self.push_frame(frame, direction)
 
         elif isinstance(frame, TextFrame):
             # 1. Catch the pipeline's greeting (or any other text injection)
@@ -195,10 +213,18 @@ class MoshiWebSocketService(FrameProcessor):
                                 self._opus_reader.append_bytes(payload)
                                 while True:
                                     pcm_float = self._opus_reader.read_pcm()
-                                    if pcm_float is None or len(pcm_float) == 0:
+                                    # ⚡ FIX: Numpy arrays can be 2D (e.g. 1x0). len() returns 1. 
+                                    # We MUST use .size to prevent a fatal infinite loop.
+                                    if pcm_float is None or getattr(pcm_float, 'size', len(pcm_float)) == 0:
                                         break
                                         
-                                    # Audio successfully decoded, muting log to prevent terminal spam
+                                    # ⚡ TELEMETRY: Print a heartbeat every 50 frames (approx 2 seconds) of audio
+                                    if not hasattr(self, '_rx_audio_frames'):
+                                        self._rx_audio_frames = 0
+                                    self._rx_audio_frames += 1
+                                    if self._rx_audio_frames % 50 == 0:
+                                        logger.info(f"🔊 [Moshi RX] Audio is actively streaming to your speaker...")
+
                                     pcm_int16 = (pcm_float * 32768.0).astype(np.int16).tobytes()
                                     out_frame = TTSAudioRawFrame(
                                         audio=pcm_int16, 
@@ -211,16 +237,16 @@ class MoshiWebSocketService(FrameProcessor):
                                 
                     elif kind == 2:  # Tag 2 = Text
                         try:
-                            text_data = payload.decode('utf-8')
-                            if "{" in text_data:
-                                data = json.loads(text_data)
-                                text = data.get("text", "")
-                                if text:
-                                    logger.info(f"💬 [Moshi Text]: {text}")
+                            text_data = payload.decode('utf-8', errors='ignore')
+                            if text_data:
+                                self._moshi_stt_buffer += text_data
                                 
-                                if "what time is it" in text.lower() or "what day is it" in text.lower():
-                                    logger.warning("🛑 [Router] Intent detected! Halting Moshi audio...")
-                                    asyncio.create_task(self._execute_rag_tool("get_time", "What day is it?"))
+                                # Print complete sentence when Moshi uses punctuation or a newline
+                                if any(p in text_data for p in [".", "?", "!", "\n"]):
+                                    clean_text = self._moshi_stt_buffer.strip()
+                                    if clean_text:
+                                        logger.success(f"🤖 [Moshi STT]: {clean_text}")
+                                    self._moshi_stt_buffer = ""
                         except Exception:
                             pass
         except asyncio.CancelledError:
