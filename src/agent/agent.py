@@ -87,6 +87,7 @@ from pipecat.frames.frames import (
     TTSAudioRawFrame,
     LLMFullResponseStartFrame,
     LLMFullResponseEndFrame,
+    InterimTranscriptionFrame
 )
 
 # OpenTelemetry Tracing
@@ -332,6 +333,42 @@ class FillerWordProcessor(FrameProcessor):
             return
             
         await self.push_frame(frame, direction)
+
+class MultimodalSTTPassthrough(FrameProcessor):
+    """
+    Architectural Fix: Wraps the STT service so it transcribes the user
+    WITHOUT acting as a tollbooth. It feeds a copy of the audio to STT,
+    but instantly pushes the original audio downstream to Moshi.
+    """
+    def __init__(self, stt_service):
+        super().__init__()
+        self._stt = stt_service
+        self._stt_started = False
+        # Hijack the STT's output so ONLY transcriptions flow through us
+        self._stt.push_frame = self._stt_push_frame
+
+    async def _stt_push_frame(self, frame: Frame, direction: FrameDirection):
+        # ⚡ We ONLY let the STT emit Text. We silently drop its control/audio frames 
+        # so they don't duplicate and crash the downstream processors.
+        if isinstance(frame, (TranscriptionFrame, InterimTranscriptionFrame)):
+            await self.push_frame(frame, direction)
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+
+        # 1. FAST LANE: Push EVERYTHING (including the critical StartFrame) downstream immediately
+        await self.push_frame(frame, direction)
+
+        # 2. OBSERVATION LANE: Feed a safe copy to the STT service
+        if isinstance(frame, StartFrame):
+            self._stt_started = True
+            await self._stt.process_frame(frame, direction)
+        elif self._stt_started:
+            try:
+                await self._stt.process_frame(frame, direction)
+            except Exception:
+                # Ignore STT errors on non-audio internal transport frames
+                pass
 
 # =============================================================================
 # TRANSPORT MONITOR (Debug Tool)
@@ -982,8 +1019,8 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     # ⚡ Dynamically adjust sample rate based on architecture
     voice_mode = os.getenv("AGENT_VOICE_MODE", "cascading")
     if voice_mode == "multimodal":
-        # ⚡ FIX: Disable VAD. Moshi is native duplex and Silero crashes at 24kHz.
-        transport = create_transport(url, token, room_name, vad_params, audio_in_sample_rate=24000, audio_out_sample_rate=24000, vad_enabled=False)
+        # ⚡ FIX: Silero VAD strictly requires 16000Hz. Set LiveKit to 16kHz.
+        transport = create_transport(url, token, room_name, vad_params, audio_in_sample_rate=16000, audio_out_sample_rate=24000, vad_enabled=True)
     else:
         transport = create_transport(url, token, room_name, vad_params, audio_in_sample_rate=16000, audio_out_sample_rate=48000, vad_enabled=True)
 
@@ -1111,14 +1148,23 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     tel_tts = TelemetryTTSObserver()
 
     if voice_mode == "multimodal":
-        logger.info("🚀 [Architecture] Wiring Multimodal Mode (Moshi)")
+        logger.info("🚀 [Architecture] Wiring Multimodal Mode with Non-Blocking STT")
         moshi_url = os.getenv("MOSHI_LOCAL_SERVER_URL", "ws://univox-moshi:8998/api/chat")
         router_url = os.getenv("ROUTER_LOCAL_SERVER_URL", "http://univox-router:8001")
         moshi_engine = MoshiWebSocketService(ws_url=moshi_url, router_url=router_url)
         
+        # ⚡ Initialize the Non-Blocking STT Wrapper
+        passive_stt = MultimodalSTTPassthrough(stt_service=stt)
+        
+        # ⚡ Audio Gearbox: Upsamples the 16kHz Silero audio to 24kHz for Moshi
+        moshi_resampler = AudioResamplerProcessor(target_sample_rate=24000)
+        
         pipeline_processors: list[FrameProcessor] = [
             transport.input(),
-            moshi_engine,
+            passive_stt,          # ⚡ STT transcribes your voice (16000Hz)
+            moshi_resampler,      # ⚡ Upscales to 24000Hz 
+            moshi_engine,         # ⚡ Moshi handles the conversation natively
+            chat_publisher,       # ⚡ Publishes text to the Web UI Data Channel!
             transport.output(),
         ]
     else:

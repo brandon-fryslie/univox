@@ -17,6 +17,7 @@ from pipecat.frames.frames import (
     StartFrame,
     TextFrame,
     TranscriptionFrame,  # ⚡ Added to intercept User STT
+    InterimTranscriptionFrame,  # ⚡ Added for Real-Time User STT
     TTSAudioRawFrame,
 )
 
@@ -108,8 +109,16 @@ class MoshiWebSocketService(FrameProcessor):
                 
                 if len(self._audio_buffer) > self._target_bytes * 50:
                     del self._audio_buffer[:-self._target_bytes * 50]
-            # ⚡ FIX: Swallow the frame! Do NOT push user microphone audio downstream
-            # await self.push_frame(frame, direction)
+            
+            # ⚡ FIX: Restore audio flow! Push microphone audio downstream so Pipecat's STT service can transcribe it.
+            await self.push_frame(frame, direction)
+
+        elif isinstance(frame, TranscriptionFrame):
+            # ⚡ Real-Time User STT: Prints your words as you speak them
+            text = frame.text.strip()
+            if text:
+                logger.info(f"🗣️ [User STT (Real-Time)]: {text}")
+            await self.push_frame(frame, direction)
 
         elif isinstance(frame, TranscriptionFrame):
             # ⚡ User STT Intercept: Read the user's transcript from the pipeline
@@ -239,16 +248,58 @@ class MoshiWebSocketService(FrameProcessor):
                         try:
                             text_data = payload.decode('utf-8', errors='ignore')
                             if text_data:
-                                self._moshi_stt_buffer += text_data
-                                
-                                # Print complete sentence when Moshi uses punctuation or a newline
-                                if any(p in text_data for p in [".", "?", "!", "\n"]):
-                                    clean_text = self._moshi_stt_buffer.strip()
-                                    if clean_text:
-                                        logger.success(f"🤖 [Moshi STT]: {clean_text}")
-                                    self._moshi_stt_buffer = ""
+                                # Strip JSON wrapping if Moshi backend uses it
+                                if "{" in text_data and "}" in text_data:
+                                    try:
+                                        parsed = json.loads(text_data)
+                                        text_data = parsed.get("text", "")
+                                    except ValueError:
+                                        pass
+                                        
+                                if text_data:
+                                    self._moshi_stt_buffer += text_data
+                                    
+                                    # Print complete sentence when Moshi uses punctuation or a newline
+                                    if any(p in text_data for p in [".", "?", "!", "\n"]):
+                                        clean_text = self._moshi_stt_buffer.strip()
+                                        if clean_text:
+                                            logger.success(f"🤖 [Moshi STT]: {clean_text}")
+                                            await self.push_frame(TextFrame(clean_text), FrameDirection.DOWNSTREAM)
+                                        self._moshi_stt_buffer = ""
                         except Exception:
                             pass
+
+                    elif kind == 3:  # ⚡ FIX: Tag 3 = Moshi's Native User STT (Your Voice!)
+                        try:
+                            text_data = payload.decode('utf-8', errors='ignore')
+                            if text_data:
+                                if "{" in text_data and "}" in text_data:
+                                    try:
+                                        parsed = json.loads(text_data)
+                                        text_data = parsed.get("text", "")
+                                    except ValueError:
+                                        pass
+                                        
+                                if text_data:
+                                    if not hasattr(self, '_user_stt_buffer'):
+                                        self._user_stt_buffer = ""
+                                    self._user_stt_buffer += text_data
+                                    
+                                    if any(p in text_data for p in [".", "?", "!", "\n"]):
+                                        clean_text = self._user_stt_buffer.replace('\n', ' ').strip()
+                                        if clean_text:
+                                            logger.success(f"🗣️ [User STT]: {clean_text}")
+                                            
+                                            # ⚡ Safe RAG Trigger: Fires only when you finish a sentence
+                                            text_lower = clean_text.lower()
+                                            if "time is it" in text_lower or "day is today" in text_lower or "date is" in text_lower or "today" in text_lower:
+                                                logger.warning(f"🛑 [Router] Intent detected: '{clean_text}'. Querying RAG...")
+                                                asyncio.create_task(self._execute_rag_tool("get_time", clean_text))
+                                                
+                                        self._user_stt_buffer = ""
+                        except Exception:
+                            pass
+
         except asyncio.CancelledError:
             pass
         except Exception as e:
