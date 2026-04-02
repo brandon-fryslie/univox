@@ -1,14 +1,17 @@
 import os
 import json
-import datetime  # <--- NEW IMPORT
+import datetime
 from fastapi import FastAPI
+from src.api.routers import jambonz
 from fastapi.middleware.cors import CORSMiddleware
 import livekit.api
 from dotenv import load_dotenv
 
 load_dotenv()
 
-app = FastAPI()
+app = FastAPI(title="Univox API")
+# Mount the Jambonz webhook router
+app.include_router(jambonz.router)
 
 app.add_middleware(
     CORSMiddleware,
