@@ -1,8 +1,0 @@
-# .dockerignore
-**/node_modules
-**/.next
-**/.env*.local
-**/*.log
-# Keep package-lock.json! ↓
-!**/package-lock.json
-.git

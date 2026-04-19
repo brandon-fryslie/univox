@@ -1,8 +1,0 @@
-# Ignore everything...
-**
-
-# ...except the files we actually need
-!Dockerfile
-!server.py
-!requirements.txt
-!life_is_around_us.wav

@@ -1,0 +1,13 @@
+global:
+  scrape_interval: 2s
+  evaluation_interval: 2s
+
+scrape_configs:
+  - job_name: 'univox-telemetry-worker'
+    static_configs:
+      - targets: ['univox-telemetry-worker:9090']
+
+  # ⚡ NEW: The OpenTelemetry Collector Message Bus
+  - job_name: 'univox-otel-collector'
+    static_configs:
+      - targets: ['univox-otel-collector:8889']

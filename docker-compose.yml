@@ -1,0 +1,892 @@
+# =============================================================================
+# UNIVOX DOCKER COMPOSE — Production & Development Orchestration
+# =============================================================================
+# Multi-profile: dev | prod | test
+# Network: 5-tier segmented architecture
+# Health: All services with depends_on conditions
+# =============================================================================
+
+version: "3.9"
+
+# ==============================================================================
+# 1. CUSTOM BRIDGE NETWORKS — 5-Tier Segmented Topology
+# ==============================================================================
+# Principle: Minimum privilege, maximum isolation
+# ==============================================================================
+
+networks:
+  # Tier 1: Infrastructure — Core data layer
+  univox-infra:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.90.0.0/24
+
+  # Tier 2: ML Inference — GPU-heavy services
+  univox-ml:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.91.0.0/24
+
+  # Tier 3: Telephony — SIP/RTP media plane
+  univox-telephony:
+    driver: bridge
+    internal: false
+    ipam:
+      config:
+        - subnet: 10.92.0.0/24
+
+  # Tier 4: Backend — API orchestration & AI agent
+  univox-backend:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.93.0.0/24
+
+  # Tier 5: Frontend — DMZ for internet-facing web app
+  univox-frontend:
+    driver: bridge
+    internal: false
+    ipam:
+      config:
+        - subnet: 10.94.0.0/24
+
+  # Optional: Observability tier (separate for security)
+  univox-observability:
+    driver: bridge
+    internal: false
+    ipam:
+      config:
+        - subnet: 10.95.0.0/24
+
+# ==============================================================================
+# 2. NAMED VOLUMES — Persistent Data Storage
+# ==============================================================================
+
+volumes:
+  # ML Model Caches (persist across restarts)
+  sensevoice-models:
+  cosyvoice-models:
+  f5tts-models:
+  chattts-models:
+  moshi-models:
+  huggingface-cache:
+
+  # Telephony state
+  freeswitch-conf:
+  freeswitch-log:
+
+  # Redis persistence
+   redis-data:
+
+   # PostgreSQL data (currently unused but reserved for future features)
+   postgres-data:
+
+   # Voice cloning storage
+   voice-clones:
+
+   # LiveKit server data (rooms, recordings)
+   livekit-data:
+
+   # Observability traces
+   jaeger-data:
+
+# ==============================================================================
+# 3. SERVICES
+# ==============================================================================
+
+services:
+
+  # ==========================================================================
+  # TIER 1: INFRASTRUCTURE
+  # ==========================================================================
+
+  redis:
+    image: redis:7-alpine
+    container_name: univox-redis
+    hostname: redis
+    command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
+    networks:
+      - univox-infra
+      - univox-backend
+      - univox-observability
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+     deploy:
+       resources:
+         limits:
+           cpus: '1.0'
+           memory: 1G
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: univox-postgres
+    environment:
+      POSTGRES_DB: ${DB_NAME:-univox_db}
+      POSTGRES_USER: ${DB_USER:-univox_user}
+      POSTGRES_PASSWORD: ${DB_PASS:-univox_pass}
+    networks:
+      - univox-infra
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "pg_isready"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    # Postgres is not currently used by any service; kept for future features
+    # Disabled by default to save resources — uncomment to enable
+    profiles: ["infra"]
+
+   livekit:
+    image: livekit/livekit-server:latest
+    container_name: univox-livekit
+    hostname: univox-livekit
+    command: >
+      livekit-server
+      --dev
+      --bind-address 0.0.0.0
+      --bind-port 7880
+      --http-port 7881
+      --key ${LIVEKIT_API_KEY}
+      --secret ${LIVEKIT_API_SECRET}
+    networks:
+      - univox-infra
+      - univox-backend
+      - univox-telephony
+    ports:
+      - "7880:7880"
+      - "7881:7881"
+      - "50000-50100:50000-50100/udp"
+    volumes:
+      - livekit-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:7881/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+        limits:
+          cpus: '2.0'
+          memory: 4G
+
+  # ==========================================================================
+  # TIER 2: MACHINE LEARNING INFERENCE (GPU)
+  # ==========================================================================
+
+  stt-sensevoice:
+    build:
+      context: ./ml-inference/stt_sensevoice
+      dockerfile: Dockerfile
+    container_name: univox-stt-sensevoice
+    hostname: univox-stt-sensevoice
+    networks:
+      - univox-ml
+      - univox-backend
+    ports:
+      - "9000:9090"
+    environment:
+      - DEVICE=${STT_DEVICE:-cuda}
+      - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all}
+      - HOST_SENSE_MODELS=/models
+      - MODEL_DIR=/models
+      - SERVER_HOST=0.0.0.0
+      - SERVER_PORT=9090
+      - AUDIO_INPUT_SAMPLE_RATE=${AUDIO_INPUT_SAMPLE_RATE:-16000}
+      - STT_LANGUAGE=${STT_LANGUAGE:-auto}
+      - STT_FAILURE_THRESHOLD=${STT_FAILURE_THRESHOLD:-5}
+      - STT_RECOVERY_TIMEOUT=${STT_RECOVERY_TIMEOUT:-30}
+    volumes:
+      - sensevoice-models:/models:ro
+      - huggingface-cache:/root/.cache/huggingface:ro
+      - ./ml-inference/stt_sensevoice:/app:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9090/ready"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+    deploy:
+      resources:
+        limits:
+          cpus: '4.0'
+          memory: 8G
+        reservations:
+          cpus: '2.0'
+          memory: 4G
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    logging:
+      driver: json-file
+      options:
+        max-size: "${STT_LOG_MAX_SIZE:-50m}"
+        max-file: "${STT_LOG_MAX_FILES:-5}"
+
+  tts-cosyvoice:
+    build:
+      context: ./ml-inference/tts_cosyvoice
+      dockerfile: Dockerfile
+    container_name: univox-tts-cosyvoice
+    hostname: univox-tts-cosyvoice
+    networks:
+      - univox-ml
+      - univox-backend
+    ports:
+      - "9001:9090"
+    environment:
+      - DEVICE=${TTS_COSY_DEVICE:-cuda}
+      - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all}
+      - HOST_COSY_MODELS=/models
+      - MODEL_DIR=/models
+      - TTS_SAMPLE_RATE=${TTS_SAMPLE_RATE:-24000}
+      - TTS_STREAMING=${TTS_STREAMING:-true}
+      - TTS_DEFAULT_CODEC=${TTS_DEFAULT_CODEC:-opus}
+      - COSYVOICE_PROFILE=${COSYVOICE_PROFILE:-balanced}
+      - COSYVOICE_INFERENCE_MODE=${COSYVOICE_INFERENCE_MODE:-cross_lingual}
+      - COSYVOICE_MAX_CONCURRENT_REQUESTS=${COSYVOICE_MAX_CONCURRENT_REQUESTS:-2}
+      - TTS_LOG_LEVEL=${TTS_LOG_LEVEL:-INFO}
+    volumes:
+      - cosyvoice-models:/models:ro
+      - huggingface-cache:/home/appuser/.cache/huggingface:ro
+      - ./ml-inference/tts_cosyvoice:/app:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9090/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 4G
+        reservations:
+          cpus: '1.0'
+          memory: 2G
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    logging:
+      driver: json-file
+      options:
+        max-size: "${TTS_LOG_MAX_SIZE:-50m}"
+        max-file: "${TTS_LOG_MAX_FILES:-5}"
+
+  tts-f5:
+    build:
+      context: ./ml-inference/tts_f5
+      dockerfile: Dockerfile
+    container_name: univox-tts-f5
+    hostname: univox-tts-f5
+    networks:
+      - univox-ml
+      - univox-backend
+    ports:
+      - "9002:9002"
+    environment:
+      - DEVICE=${TTS_F5_DEVICE:-cuda}
+      - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all}
+      - HOST_F5_MODELS=/models
+      - MODEL_DIR=/models
+      - PORT=9002
+      - TTS_F5_LOG_LEVEL=${TTS_F5_LOG_LEVEL:-DEBUG}
+      - OMP_NUM_THREADS=${OMP_NUM_THREADS:-1}
+    volumes:
+      - f5tts-models:/models:ro
+      - huggingface-cache:/root/.cache/huggingface:ro
+      - ./ml-inference/tts_f5:/app/F5-TTS:ro
+      - ./ml-inference/tts_f5/life_is_around_us.wav:/app/assets/default_ref.wav:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9002/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 4G
+        reservations:
+          cpus: '1.0'
+          memory: 2G
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    logging:
+      driver: json-file
+      options:
+        max-size: "${TTS_F5_LOG_MAX_SIZE:-20m}"
+        max-file: "${TTS_F5_LOG_MAX_FILES:-3}"
+
+  tts-chat:
+    build:
+      context: ./ml-inference/tts_chat
+      dockerfile: Dockerfile
+    container_name: univox-tts-chat
+    hostname: univox-tts-chat
+    networks:
+      - univox-ml
+      - univox-backend
+    ports:
+      - "9003:9090"
+    environment:
+      - DEVICE=${TTS_CHAT_DEVICE:-cuda}
+      - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all}
+      - HOST_CHAT_MODELS=/models
+      - MODEL_DIR=/models
+      - TTS_CHAT_LOG_LEVEL=${TTS_CHAT_LOG_LEVEL:-DEBUG}
+    volumes:
+      - chattts-models:/models:ro
+      - huggingface-cache:/root/.cache/huggingface:ro
+      - ./ml-inference/tts_chat:/app:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9090/health/ready"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 4G
+        reservations:
+          cpus: '1.0'
+          memory: 2G
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    logging:
+      driver: json-file
+      options:
+        max-size: "${TTS_CHAT_LOG_MAX_SIZE:-20m}"
+        max-file: "${TTS_CHAT_LOG_MAX_FILES:-3}"
+
+  multimodal-moshi:
+    build:
+      context: ./ml-inference/multimodal_moshi
+      dockerfile: Dockerfile
+    container_name: univox-moshi
+    hostname: univox-moshi
+    networks:
+      - univox-ml
+      - univox-backend
+    ports:
+      - "8998:8998"
+    environment:
+      - HF_HOME=/data
+      - RUST_LOG=${MOSHI_LOG_LEVEL:-info}
+    volumes:
+      - moshi-models:/data:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "pgrep", "-f", "moshi-backend"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 4G
+        reservations:
+          cpus: '1.0'
+          memory: 2G
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+  # ==========================================================================
+  # TIER 3: TELEPHONY
+  # ==========================================================================
+
+  freeswitch:
+    build:
+      context: ./telephony-edge/freeswitch
+      dockerfile: Dockerfile
+    container_name: univox-freeswitch
+    hostname: univox-freeswitch
+    networks:
+      - univox-telephony
+      - univox-backend
+    ports:
+      - "5060:5060/tcp"       # SIP signaling
+      - "5060:5060/udp"       # SIP signaling UDP
+      - "8021:8021/tcp"       # Event socket (CLI)
+      - "10000-20000:10000-20000/udp"  # RTP media range
+    volumes:
+      - freeswitch-conf:/usr/local/freeswitch/etc/freeswitch:ro
+      - freeswitch-log:/var/log/freeswitch
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "fs_cli", "-x", "show uptime"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 4G
+        reservations:
+          cpus: '1.0'
+          memory: 2G
+
+  jambonz_router:
+    build:
+      context: ./telephony-edge/jambonz_router
+      dockerfile: Dockerfile
+    container_name: univox-jambonz-router
+    hostname: univox-jambonz-router
+    networks:
+      - univox-telephony
+      - univox-backend
+    ports:
+      - "8001:8001"
+    environment:
+      - REDIS_URL=redis://univox-redis:6379/0
+      - REDIS_EVAL_QUEUE=${REDIS_EVAL_QUEUE:-audio_eval_queue}
+      - PYTHONPATH=/app
+    volumes:
+      - ./telephony-edge/jambonz_router:/app:ro
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+
+  # ==========================================================================
+  # TIER 4: BACKEND SERVICES
+  # ==========================================================================
+
+  univox-api:
+    build:
+      context: ./control-plane/api
+      dockerfile: Dockerfile
+    container_name: univox-api
+    hostname: univox-api
+    networks:
+      - univox-backend
+      - univox-frontend
+    ports:
+      - "8080:8000"
+    environment:
+      - LIVEKIT_API_KEY=${LIVEKIT_API_KEY}
+      - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET}
+      - DAILY_API_KEY=${DAILY_API_KEY}
+      - DAILY_API_URL=${DAILY_API_URL:-https://api.daily.co/v1}
+      - GNI_GATEWAY_HOST=${GNI_GATEWAY_HOST:-localhost}
+      - GNI_GATEWAY_PORT=${GNI_GATEWAY_PORT:-7860}
+      - LOG_LEVEL=${API_LOG_LEVEL:-info}
+    volumes:
+      - ./control-plane/api:/app:ro
+    restart: unless-stopped
+    depends_on:
+      livekit:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "${API_LOG_MAX_SIZE:-20m}"
+        max-file: "${API_LOG_MAX_FILES:-3}"
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+
+  univox-agent:
+    build:
+      context: ./ai-agent
+      dockerfile: Dockerfile
+    container_name: univox-agent
+    hostname: univox-agent
+    networks:
+      - univox-backend
+    environment:
+      # Backend selection
+      - BACKEND_FRAMEWORK=${BACKEND_FRAMEWORK:-pipecat}
+      - PIPECAT_URL=${PIPECAT_URL:-ws://localhost:8080}
+       - PIPECAT_API_KEY=${PIPECAT_API_KEY:-}
+      
+      # LiveKit connection (REQUIRED)
+      - LIVEKIT_URL=${LIVEKIT_URL:-ws://univox-livekit:7880}
+      - LIVEKIT_API_KEY=${LIVEKIT_API_KEY}
+      - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET}
+      - LIVEKIT_ROOM=${LIVEKIT_ROOM:-univox-room}
+      
+      # Redis
+      - REDIS_HOST=${REDIS_HOST:-univox-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_EVAL_QUEUE=${REDIS_EVAL_QUEUE:-audio_eval_queue}
+      - REDIS_EVENT_CHANNEL=${REDIS_EVENT_CHANNEL:-univox:events}
+      
+      # STT (SenseVoice)
+      - STT_SERVER_URL=${STT_SERVER_URL:-ws://univox-stt-sensevoice:9090/v1/audio/transcriptions/ws}
+      - STT_DEVICE=${STT_DEVICE:-cpu}
+      - STT_SPEECH_THRESHOLD=${STT_SPEECH_THRESHOLD:-2000.0}
+      - STT_SILENCE_LIMIT=${STT_SILENCE_LIMIT:-20}
+      - STT_FAILURE_THRESHOLD=${STT_FAILURE_THRESHOLD:-5}
+      - STT_RECOVERY_TIMEOUT=${STT_RECOVERY_TIMEOUT:-30}
+      
+      # TTS (CosyVoice primary)
+      - TTS_ENGINE=${TTS_ENGINE:-cosyvoice}
+      - TTS_SERVER_URL=${TTS_LOCAL_SERVER_URL:-http://univox-tts-cosyvoice:9090/v1/audio/speech}
+      - TTS_SAMPLE_RATE=${TTS_SAMPLE_RATE:-24000}
+      - TTS_STREAMING=${TTS_STREAMING:-true}
+      - TTS_DEFAULT_CODEC=${TTS_DEFAULT_CODEC:-opus}
+      - TTS_USE_WEBSOCKET=${TTS_USE_WEBSOCKET:-true}
+      - TTS_ENABLE_BARGE_IN=${TTS_ENABLE_BARGE_IN:-true}
+      - TTS_FAILURE_THRESHOLD=${TTS_FAILURE_THRESHOLD:-3}
+      - TTS_RECOVERY_TIMEOUT=${TTS_RECOVERY_TIMEOUT:-30}
+      - COSYVOICE_PROFILE=${COSYVOICE_PROFILE:-balanced}
+      - COSYVOICE_INFERENCE_MODE=${COSYVOICE_INFERENCE_MODE:-cross_lingual}
+      - COSYVOICE_MAX_CONCURRENT_REQUESTS=${COSYVOICE_MAX_CONCURRENT_REQUESTS:-2}
+      
+      # TTS F5 (alternative engine)
+      - TTS_F5_LOCAL_SERVER_URL=${TTS_F5_LOCAL_SERVER_URL:-http://univox-tts-f5:9002}
+      - F5_VOICE_ID=${F5_VOICE_ID:-default}
+      - TTS_F5_LOG_LEVEL=${TTS_F5_LOG_LEVEL:-DEBUG}
+      
+      # TTS Chat (alternative engine)
+      - TTS_CHAT_LOCAL_SERVER_URL=${TTS_CHAT_LOCAL_SERVER_URL:-http://univox-tts-chat:9090/v1/audio/speech}
+      - TTS_CHAT_LOG_LEVEL=${TTS_CHAT_LOG_LEVEL:-DEBUG}
+      
+      # LLM
+      - LLM_SERVER_URL=${LLM_SERVER_URL:-http://host.docker.internal:8888/v1}
+      - LLM_MODEL_NAME=${LLM_MODEL_NAME:-qwen2.5-coder-14b-instruct}
+      - LLM_API_KEY=${LLM_API_KEY:-mock-key}
+      - LLM_TIMEOUT=${LLM_TIMEOUT:-30}
+      - LLM_MAX_TOKENS=${LLM_MAX_TOKENS:-1024}
+      
+      # Audio
+      - AUDIO_INPUT_SAMPLE_RATE=${AUDIO_INPUT_SAMPLE_RATE:-16000}
+      - AUDIO_OUTPUT_SAMPLE_RATE=${AUDIO_OUTPUT_SAMPLE_RATE:-24000}
+      - PUSH_TO_TALK=${PUSH_TO_TALK:-false}
+      
+      # Keyword barge-in
+      - KEYWORD_BARGE_IN_ENABLED=${KEYWORD_BARGE_IN_ENABLED:-true}
+      - KEYWORD_DETECTION_THRESHOLD=${KEYWORD_DETECTION_THRESHOLD:-0.8}
+      - KEYWORD_MODELS=${KEYWORD_MODELS:-hey_jarvis}
+      - KEYWORD_COOLDOWN_SECS=${KEYWORD_COOLDOWN_SECS:-1.0}
+      - HOST_WAKEWORD_MODELS_BUILTIN=${HOST_WAKEWORD_MODELS_BUILTIN:-/app/wakeword_models/built-in}
+      - HOST_WAKEWORD_MODELS_CUSTOM=${HOST_WAKEWORD_MODELS_CUSTOM:-}
+      - KEYWORD_DEBUG_LOGGING=${KEYWORD_DEBUG_LOGGING:-false}
+      
+      # Resilience
+      - AGENT_USER_RECONNECTION_GRACE_PERIOD_SECS=${AGENT_USER_RECONNECTION_GRACE_PERIOD_SECS:-300}
+      - CONVERSATION_MAX_TURNS=${CONVERSATION_MAX_TURNS:-10}
+      - CONVERSATION_MAX_TOKENS=${CONVERSATION_MAX_TOKENS:-1024}
+      - CONVERSATION_IDLE_TIMEOUT=${CONVERSATION_IDLE_TIMEOUT:-300}
+      
+      # Observability
+      - LOG_LEVEL=${AGENT_LOG_LEVEL:-INFO}
+      - OTEL_ENABLED=${OTEL_ENABLED:-true}
+      - OTEL_COLLECTOR_ENDPOINT=${OTEL_COLLECTOR_ENDPOINT:-http://univox-otel-collector:4317}
+      - METRICS_ENABLED=${METRICS_ENABLED:-true}
+      - METRICS_PORT=${METRICS_PORT:-9090}
+      
+      # Voice mode
+      - AGENT_VOICE_MODE=${AGENT_VOICE_MODE:-multimodal}
+      - MOSHI_LOCAL_SERVER_URL=${MOSHI_LOCAL_SERVER_URL:-wss://univox-moshi:8998/api/chat}
+      - ROUTER_LOCAL_SERVER_URL=${ROUTER_LOCAL_SERVER_URL:-http://univox-router:8001}
+    volumes:
+      - ./ai-agent:/app:ro
+      - voice-clones:/voice-clones
+      - huggingface-cache:/root/.cache/huggingface:ro
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      livekit:
+        condition: service_healthy
+      stt-sensevoice:
+        condition: service_healthy
+      tts-cosyvoice:
+        condition: service_healthy
+      tts-f5:
+        condition: service_healthy
+      multimodal-moshi:
+        condition: service_healthy
+      otel-collector:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "pgrep", "-f", "python.*main.py"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 4G
+        reservations:
+          cpus: '1.0'
+          memory: 2G
+    logging:
+      driver: json-file
+      options:
+        max-size: "${AGENT_LOG_MAX_SIZE:-50m}"
+        max-file: "${AGENT_LOG_MAX_FILES:-5}"
+
+  # ==========================================================================
+  # TIER 5: FRONTEND
+  # ==========================================================================
+
+  univox-web-dev:
+    build:
+      context: ./control-plane/web
+      dockerfile: Dockerfile
+      target: dev
+    container_name: univox-web-dev
+    hostname: univox-web-dev
+    networks:
+      - univox-frontend
+      - univox-backend
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=development
+      - NEXT_TELEMETRY_DISABLED=1
+      - NEXTAUTH_URL=http://localhost:3000
+      - NEXTAUTH_SECRET=${NEXTAUTH_SECRET:-dev-secret-change-me}
+      - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:8080}
+      - NEXT_PUBLIC_LIVEKIT_TOKEN_URL=${NEXT_PUBLIC_LIVEKIT_TOKEN_URL:-http://localhost:8080/token}
+      - NEXT_PUBLIC_LIVEKIT_URL=${NEXT_PUBLIC_LIVEKIT_URL:-ws://univox-livekit:7880}
+      - NEXT_PUBLIC_APP_NAME=${NEXT_PUBLIC_APP_NAME:-Univox}
+      - NEXT_PUBLIC_APP_VERSION=${NEXT_PUBLIC_APP_VERSION:-1.0.0}
+      - NEXT_PUBLIC_ENABLE_WAKE_WORDS=${NEXT_PUBLIC_ENABLE_WAKE_WORDS:-false}
+      - NEXT_PUBLIC_ENABLE_BARGE_IN=${NEXT_PUBLIC_ENABLE_BARGE_IN:-true}
+    volumes:
+      - ./control-plane/web:/app
+      - /app/node_modules
+      - /app/.next
+    restart: unless-stopped
+    profiles: ["dev"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "${WEB_LOG_MAX_SIZE:-10m}"
+        max-file: "${WEB_LOG_MAX_FILES:-3}"
+
+  univox-web:
+    build:
+      context: ./control-plane/web
+      dockerfile: Dockerfile
+      target: runner
+    container_name: univox-web
+    hostname: univox-web
+    networks:
+      - univox-frontend
+      - univox-backend
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - NEXT_TELEMETRY_DISABLED=1
+      - NEXTAUTH_URL=${NEXTAUTH_URL:-https://univox.example.com}
+      - NEXTAUTH_SECRET=${NEXTAUTH_SECRET}
+      - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:8080}
+      - NEXT_PUBLIC_LIVEKIT_TOKEN_URL=${NEXT_PUBLIC_LIVEKIT_TOKEN_URL:-http://localhost:8080/token}
+      - NEXT_PUBLIC_LIVEKIT_URL=${NEXT_PUBLIC_LIVEKIT_URL:-wss://univox-livekit:7880}
+      - NEXT_PUBLIC_APP_NAME=${NEXT_PUBLIC_APP_NAME:-Univox}
+      - NEXT_PUBLIC_APP_VERSION=${NEXT_PUBLIC_APP_VERSION:-1.0.0}
+      - NEXT_PUBLIC_ENABLE_WAKE_WORDS=${NEXT_PUBLIC_ENABLE_WAKE_WORDS:-false}
+      - NEXT_PUBLIC_ENABLE_BARGE_IN=${NEXT_PUBLIC_ENABLE_BARGE_IN:-true}
+    restart: unless-stopped
+    depends_on:
+      univox-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/", "||", "exit", "1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    profiles: ["prod"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "${WEB_LOG_MAX_SIZE:-10m}"
+        max-file: "${WEB_LOG_MAX_FILES:-3}"
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 2G
+        reservations:
+          cpus: '0.5'
+          memory: 1G
+
+  univox-web-test:
+    build:
+      context: ./control-plane/web
+      dockerfile: Dockerfile
+      target: test
+    container_name: univox-web-test
+    networks:
+      - univox-frontend
+    environment:
+      - NODE_ENV=test
+      - NEXT_TELEMETRY_DISABLED=1
+    profiles: ["test"]
+    restart: "no"
+
+  # ==========================================================================
+  # TIER 6: OBSERVABILITY & MONITORING
+  # ==========================================================================
+
+  otel-collector:
+    build:
+      context: ./observability/otel
+      dockerfile: Dockerfile
+    container_name: univox-otel-collector
+    hostname: univox-otel-collector
+    networks:
+      - univox-backend
+      - univox-observability
+    ports:
+      - "4317:4317"   # OTLP gRPC
+      - "4318:4318"   # OTLP HTTP
+      - "8889:8889"   # zPages (debug)
+    volumes:
+      - ./observability/otel/otel-collector-config.yaml:/etc/otelcol/config.yaml:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8889/"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.57
+    container_name: univox-jaeger
+    hostname: univox-jaeger
+    networks:
+      - univox-observability
+    ports:
+      - "16686:16686"   # Jaeger UI
+      - "4317:4317"     # OTLP gRPC (collector → Jaeger)
+      - "4318:4318"     # OTLP HTTP
+    volumes:
+      - jaeger-data:/tmp
+    restart: unless-stopped
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+      - LOG_LEVEL=info
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+    profiles: ["monitoring"]
+
+  telemetry-worker:
+    build:
+      context: ./observability/telemetry-worker
+      dockerfile: Dockerfile
+    container_name: univox-telemetry-worker
+    hostname: univox-telemetry-worker
+    networks:
+      - univox-backend
+      - univox-observability
+    environment:
+      - REDIS_HOST=${REDIS_HOST:-univox-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_EVAL_QUEUE=${REDIS_EVAL_QUEUE:-audio_eval_queue}
+      - OTEL_COLLECTOR_ENDPOINT=${OTEL_COLLECTOR_ENDPOINT:-http://univox-otel-collector:4317}
+      - LOG_LEVEL=${TELEMETRY_WORKER_LOG_LEVEL:-INFO}
+    volumes:
+      - ./observability/telemetry-worker:/app:ro
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      otel-collector:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
