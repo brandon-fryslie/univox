@@ -51,7 +51,7 @@ from pipecat.processors.aggregators.llm_context import LLMContext, LLMContextMes
 from pipecat.processors.aggregators.sentence import SentenceAggregator
 
 # Custom TTS Services
-from src.custom_services.tts_elevenlabs import create_elevenlabs_tts
+from processors.tts_elevenlabs import create_elevenlabs_tts
 
 # Handle Pipecat version compatibility (0.0.100 vs 0.0.101+)
 try:
@@ -126,22 +126,25 @@ otel_metric_provider = MeterProvider(resource=otel_resource, metric_readers=[met
 metrics.set_meter_provider(otel_metric_provider)
 
 # Custom Services
-from src.custom_services.otel_processor import OTelStartProcessor, OTelEndProcessor
-from src.custom_services.stt_sensevoice import SenseVoiceSTTService
-from src.custom_services.redis_publisher import RedisTelemetryPublisher
-from src.custom_services.tts_cosyvoice import CosyVoiceTTSService
-from src.custom_services.keyword_interrupter import KeywordInterrupter
-from src.custom_services.text_output_service import TextOutputService
-from src.custom_services.input_manager import InputManager
-from src.custom_services.audio_resampler import AudioResamplerProcessor
+from processors.otel_processor import OTelStartProcessor, OTelEndProcessor
+from processors.stt_sensevoice import SenseVoiceSTTService
+from processors.redis_publisher import RedisTelemetryPublisher
+from processors.tts_cosyvoice import CosyVoiceTTSService
+from processors.keyword_interrupter import KeywordInterrupter
+from processors.text_output_service import TextOutputService
+from processors.input_manager import InputManager
+from processors.audio_resampler import AudioResamplerProcessor
 
-from src.custom_services.audio_diagnostics import AudioDiagnosticsProcessor
-from src.custom_services.vad_truncator import OutputVADTruncator
-from src.custom_services.hallucination_detector import HallucinationDetector
-from src.custom_services.loopback_dumper import LoopbackState, LoopbackTextCatcher, LoopbackAudioDumper
-from src.custom_services.volume_attenuator import VolumeAttenuator
-from src.custom_services.tts_elevenlabs import create_elevenlabs_tts
-from src.custom_services.moshi_service import MoshiWebSocketService
+from processors.audio_diagnostics import AudioDiagnosticsProcessor
+from processors.vad_truncator import OutputVADTruncator
+from processors.hallucination_detector import HallucinationDetector
+from processors.loopback_dumper import LoopbackState, LoopbackTextCatcher, LoopbackAudioDumper
+from processors.volume_attenuator import VolumeAttenuator
+from processors.tts_elevenlabs import create_elevenlabs_tts
+# MoshiWebSocketService is imported lazily inside the multimodal branch below.
+# It pulls in `sphn`, a Rust/pyo3 extension with no linux/arm64 wheel, so a
+# module-level import makes the whole agent unbuildable on Apple Silicon even in
+# cascading mode, where Moshi is never constructed.
 # =============================================================================
 # CONSTANTS
 # =============================================================================
@@ -981,7 +984,7 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         temperature=0.7
     )
     
-    from src.custom_services.tts_f5 import F5TTSService  # ⚡ NEW: Import F5 Service
+    from processors.tts_f5 import F5TTSService  # ⚡ NEW: Import F5 Service
 
     # -------------------------------------------------------------------------
     # TTS Service Selection (Routed via Custom Services)
@@ -994,7 +997,7 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         
     elif tts_provider == "f5":
         logger.info(f"🔊 [TTS] Routing to F5-TTS Provider ({tts_url})")
-        from src.custom_services.tts_f5 import F5TTSService
+        from processors.tts_f5 import F5TTSService
         tts = F5TTSService(api_url=tts_url, speaking_state=speaking_state)
         
     else:
@@ -1141,7 +1144,7 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     otel_start = OTelStartProcessor()
     otel_end = OTelEndProcessor()
     
-    from src.custom_services.telemetry import TelemetrySTTPreObserver, TelemetryInputObserver, TelemetryLLMObserver, TelemetryTTSObserver
+    from processors.telemetry import TelemetrySTTPreObserver, TelemetryInputObserver, TelemetryLLMObserver, TelemetryTTSObserver
     tel_stt_pre = TelemetrySTTPreObserver()
     tel_in = TelemetryInputObserver()
     tel_llm = TelemetryLLMObserver()
@@ -1149,6 +1152,9 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
 
     if voice_mode == "multimodal":
         logger.info("🚀 [Architecture] Wiring Multimodal Mode with Non-Blocking STT")
+        # Imported here, not at module scope: this is the only code path that needs
+        # Moshi, and its `sphn` dependency has no arm64 wheel.
+        from processors.moshi_service import MoshiWebSocketService
         moshi_url = os.getenv("MOSHI_LOCAL_SERVER_URL", "ws://univox-moshi:8998/api/chat")
         router_url = os.getenv("ROUTER_LOCAL_SERVER_URL", "http://univox-router:8001")
         moshi_engine = MoshiWebSocketService(ws_url=moshi_url, router_url=router_url)
