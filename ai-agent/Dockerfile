@@ -25,12 +25,16 @@ RUN apt-get update && apt-get install -y \
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
 # Setup Virtual Environment
-# Setting PATH ensures all subsequent commands use the venv automatically
-ENV VIRTUAL_ENV=/app/.venv
+# Setting PATH ensures all subsequent commands use the venv automatically.
+# The venv lives outside /app on purpose: docker-compose.yml bind-mounts
+# ./ai-agent over /app for live editing, and a venv at /app/.venv is masked by
+# that mount — every dependency vanishes at runtime while remaining present in
+# the image, which reads as a baffling ModuleNotFoundError for installed packages.
+ENV VIRTUAL_ENV=/opt/venv
 ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 
 # Create the virtual environment
-RUN uv venv
+RUN uv venv "$VIRTUAL_ENV"
 
 # Copy dependency files
 COPY pyproject.toml uv.lock* ./
@@ -54,5 +58,16 @@ RUN mkdir -p /app/wakeword_models/built-in /app/wakeword_models/custom
 # Copy source code
 COPY . /app/
 
-# Run from docker-compose
-CMD ["python", "main.py"]
+# main.py is "Univox Local Terminal Mode" — it opens the local microphone via
+# sounddevice for push-to-talk, and imports src.pipeline_factory, a module the
+# folder restructure deleted. Neither is right for a container. agent/worker.py is
+# the LiveKit worker this service is meant to be. It does `from agent import
+# run_agent`, and agent/ has no __init__.py, so it must run with that directory as
+# the working directory for `agent` to resolve to agent.py.
+# Two roots are needed at once, and they resolve in this order:
+#   sys.path[0] = /app/agent (the script's own dir) -> `from agent import run_agent`
+#                 finds agent.py rather than the /app/agent package directory
+#   PYTHONPATH  = /app                              -> `from processors...` resolves
+ENV PYTHONPATH=/app
+WORKDIR /app/agent
+CMD ["python", "worker.py"]

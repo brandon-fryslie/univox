@@ -25,7 +25,12 @@ dependencies = [
     "python-dotenv>=1.0.0",
     "loguru>=0.7.0",
     "redis>=5.0.0",
-    "sphn==0.1.12",
+    # agent/worker.py (the LiveKit worker entrypoint) decodes the room token with
+    # PyJWT. It was never declared because the image previously started main.py.
+    "pyjwt>=2.8.0",
+    # sphn (Moshi's Rust audio codec) has no linux/arm64 wheel and needs a Rust
+    # toolchain to build from source, which breaks the image on Apple Silicon.
+    # It is only reachable via multimodal mode; re-add it on an x86/CUDA host.
     # --- Observability ---
     "opentelemetry-api>=1.22.0",
     "opentelemetry-sdk>=1.22.0",
