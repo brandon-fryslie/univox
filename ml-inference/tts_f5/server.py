@@ -298,17 +298,23 @@ async def generate_speech_stream(
             torch.cuda.empty_cache()
 
 def get_default_reference_audio() -> str:
-    """Get default reference audio path"""
+    """Get default reference audio path.
+
+    DEFAULT_REF_AUDIO is consulted first so this server can run outside a
+    container: the fallbacks below are absolute container paths, and on a macOS
+    host (where the MPS build runs) none of them are creatable.
+    """
     default_paths = [
+        os.getenv("DEFAULT_REF_AUDIO", ""),
         "/app/ref_fallback.wav",
         "/app/assets/default_ref.wav",
         "/models/default_ref.wav"
     ]
-    
+
     for path in default_paths:
-        if os.path.exists(path):
+        if path and os.path.exists(path):
             return path
-    
+
     raise HTTPException(status_code=500, detail="No reference audio available")
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -399,10 +405,22 @@ async def health():
     if tts_engine is None:
         raise HTTPException(status_code=503, detail="Model initializing")
     
+    # Report the accelerator actually in use. Asking torch.cuda alone made this
+    # endpoint answer "CPU" on any non-CUDA accelerator — on Apple Silicon it
+    # reported CPU while the model was resident on the Metal (MPS) device, which
+    # is the kind of wrong answer you would tune performance against.
+    active_device = str(getattr(tts_engine, "device", os.getenv("DEVICE", "cpu")))
+    if active_device.startswith("cuda") and torch.cuda.is_available():
+        device_name = torch.cuda.get_device_name(0)
+    elif active_device.startswith("mps"):
+        device_name = "Apple Metal (MPS)"
+    else:
+        device_name = "CPU"
+
     return HealthResponse(
         status="healthy",
-        gpu=torch.cuda.is_available(),
-        device=torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU",
+        gpu=not active_device.startswith("cpu"),
+        device=device_name,
         speakers=["default", "female_1", "male_1"],  # F5-TTS has built-in speakers
         cached_voices=len(voice_embeddings_cache)
     )

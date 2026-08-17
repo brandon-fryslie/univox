@@ -1,7 +1,9 @@
-# syntax=docker/dockerfile:1
+# NOTE: no `# syntax=` frontend directive — Apple's container-builder-shim cannot
+# fetch an external Dockerfile frontend. `RUN --mount` below is supported by the
+# built-in BuildKit frontend, so nothing here needs one.
 
 # ==============================================================================
-# STAGE 1: BUILDER 
+# STAGE 1: BUILDER
 # Purpose: Compiles heavy dependencies. We use Python 3.12 for massive 
 # asyncio performance improvements and interpreter speedups.
 # ==============================================================================
@@ -27,11 +29,17 @@ WORKDIR /build
 # 4. Clone F5-TTS
 RUN git clone https://github.com/SWivid/F5-TTS.git .
 
-# 5. Install PyTorch with explicit CUDA 12.1 Wheels for Python 3.12
-# This guarantees we don't accidentally pull the CPU-only version 
-# or trigger a 40-minute source compilation.
+# 5. Install PyTorch from a prebuilt wheel index (never from source).
+# The CUDA 12.1 index publishes amd64 wheels only, so on arm64 it resolves to
+# nothing and the build dies. The architecture selects the index *value*; the
+# install command itself is identical either way.
+ARG TARGETARCH
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install --no-cache-dir torch torchaudio --index-url https://download.pytorch.org/whl/cu121
+    case "$TARGETARCH" in \
+      arm64) TORCH_INDEX=https://pypi.org/simple ;; \
+      *)     TORCH_INDEX=https://download.pytorch.org/whl/cu121 ;; \
+    esac && \
+    uv pip install --no-cache-dir torch torchaudio --index-url "$TORCH_INDEX"
 
 # 6. Install F5-TTS and Server Dependencies into the virtual environment
 RUN --mount=type=cache,target=/root/.cache/uv \
