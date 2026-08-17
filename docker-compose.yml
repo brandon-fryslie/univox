@@ -577,20 +577,13 @@ services:
     networks:
       - univox-backend
     environment:
-      # Backend selection
-      - BACKEND_FRAMEWORK=${BACKEND_FRAMEWORK:-pipecat}
-      - PIPECAT_URL=${PIPECAT_URL:-ws://localhost:8080}
-      - PIPECAT_API_KEY=${PIPECAT_API_KEY:-}
-      
       # LiveKit connection (REQUIRED)
       - LIVEKIT_URL=${LIVEKIT_URL:-ws://univox-livekit:7880}
       - LIVEKIT_API_KEY=${LIVEKIT_API_KEY}
       - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET}
-      - LIVEKIT_ROOM=${LIVEKIT_ROOM:-univox-room}
-      # pipecat.runner.livekit's configure() reads LIVEKIT_ROOM_NAME, not
-      # LIVEKIT_ROOM, and aborts startup without it. Derived from the same value
-      # rather than declared separately, so the two names cannot drift apart.
-      - LIVEKIT_ROOM_NAME=${LIVEKIT_ROOM:-univox-room}
+      # LIVEKIT_ROOM_NAME is the name the LiveKit runner requires; it is the only
+      # spelling, so there is nothing to keep in sync. [LAW:one-source-of-truth]
+      - LIVEKIT_ROOM_NAME=${LIVEKIT_ROOM_NAME:-univox-room}
       
       # Redis
       - REDIS_HOST=${REDIS_HOST:-univox-redis}
@@ -598,58 +591,41 @@ services:
       - REDIS_EVAL_QUEUE=${REDIS_EVAL_QUEUE:-audio_eval_queue}
       - REDIS_EVENT_CHANNEL=${REDIS_EVENT_CHANNEL:-univox:events}
       
-      # STT (SenseVoice)
-      - STT_SERVER_URL=${STT_SERVER_URL:-ws://univox-stt-sensevoice:9090/v1/audio/transcriptions/ws}
-      # agent.py resolves endpoints from *_LOCAL_SERVER_URL / *_REMOTE_SERVER_URL;
-      # the *_SERVER_URL names above never reach it, so it fell back to defaults.
-      # Derived from the same values so the two spellings cannot disagree.
-      - STT_LOCAL_SERVER_URL=${STT_SERVER_URL:-ws://univox-stt-sensevoice:9090/v1/audio/transcriptions/ws}
-      - STT_DEVICE=${STT_DEVICE:-cpu}
+      # STT — the agent resolves endpoints from the *_LOCAL_SERVER_URL family, with
+      # *_REMOTE_SERVER_URL as the fallback. Those are the only spellings.
+      - STT_LOCAL_SERVER_URL=${STT_LOCAL_SERVER_URL:-ws://univox-stt-sensevoice:9090/v1/audio/transcriptions/ws}
       - STT_SPEECH_THRESHOLD=${STT_SPEECH_THRESHOLD:-2000.0}
       - STT_SILENCE_LIMIT=${STT_SILENCE_LIMIT:-20}
-      - STT_FAILURE_THRESHOLD=${STT_FAILURE_THRESHOLD:-5}
-      - STT_RECOVERY_TIMEOUT=${STT_RECOVERY_TIMEOUT:-30}
       
-      # TTS (CosyVoice primary)
-      - TTS_ENGINE=${TTS_ENGINE:-cosyvoice}
-      - TTS_SERVER_URL=${TTS_LOCAL_SERVER_URL:-http://univox-tts-cosyvoice:9090/v1/audio/speech}
+      # TTS — TTS_PROVIDER selects the implementation and is the only spelling for
+      # that choice. It defaults to the local F5 engine because that is what runs on
+      # this host; ElevenLabs needs a key set in no file here and fails at startup.
+      - TTS_PROVIDER=${TTS_PROVIDER:-f5}
       - TTS_LOCAL_SERVER_URL=${TTS_LOCAL_SERVER_URL:-http://univox-tts-cosyvoice:9090/v1/audio/speech}
-      # Selects the TTS implementation in agent.py. TTS_ENGINE (set elsewhere) is
-      # read by config/settings.py and does *not* drive this branch.
-      - TTS_PROVIDER=${TTS_PROVIDER:-elevenlabs}
       - TTS_SAMPLE_RATE=${TTS_SAMPLE_RATE:-24000}
       - TTS_STREAMING=${TTS_STREAMING:-true}
       - TTS_DEFAULT_CODEC=${TTS_DEFAULT_CODEC:-opus}
       - TTS_USE_WEBSOCKET=${TTS_USE_WEBSOCKET:-true}
       - TTS_ENABLE_BARGE_IN=${TTS_ENABLE_BARGE_IN:-true}
-      - TTS_FAILURE_THRESHOLD=${TTS_FAILURE_THRESHOLD:-3}
-      - TTS_RECOVERY_TIMEOUT=${TTS_RECOVERY_TIMEOUT:-30}
       - COSYVOICE_PROFILE=${COSYVOICE_PROFILE:-balanced}
       - COSYVOICE_INFERENCE_MODE=${COSYVOICE_INFERENCE_MODE:-cross_lingual}
       - COSYVOICE_MAX_CONCURRENT_REQUESTS=${COSYVOICE_MAX_CONCURRENT_REQUESTS:-2}
       
-      # TTS F5 (alternative engine)
-      - TTS_F5_LOCAL_SERVER_URL=${TTS_F5_LOCAL_SERVER_URL:-http://univox-tts-f5:9002}
+      # F5 reads its endpoint from TTS_LOCAL_SERVER_URL like every other engine, so
+      # point that at the F5 service when TTS_PROVIDER=f5.
       - F5_VOICE_ID=${F5_VOICE_ID:-default}
-      - TTS_F5_LOG_LEVEL=${TTS_F5_LOG_LEVEL:-DEBUG}
       
-      # TTS Chat (alternative engine)
-      - TTS_CHAT_LOCAL_SERVER_URL=${TTS_CHAT_LOCAL_SERVER_URL:-http://univox-tts-chat:9090/v1/audio/speech}
-      - TTS_CHAT_LOG_LEVEL=${TTS_CHAT_LOG_LEVEL:-DEBUG}
-      
-      # LLM
-      - LLM_SERVER_URL=${LLM_SERVER_URL:-http://host.docker.internal:8888/v1}
-      # agent.py resolves the endpoint from LLM_LOCAL_SERVER_URL, not
-      # LLM_SERVER_URL; derived from the same value so they cannot diverge.
-      - LLM_LOCAL_SERVER_URL=${LLM_SERVER_URL:-http://host.docker.internal:8888/v1}
-      - LLM_MODEL_NAME=${LLM_MODEL_NAME:-qwen2.5-coder-14b-instruct}
+      # LLM — the model name and key here are what the agent actually sends. It
+      # refuses to start when the model is unset rather than asking a server for a
+      # model nobody configured.
+      - LLM_LOCAL_SERVER_URL=${LLM_LOCAL_SERVER_URL:-http://host.docker.internal:8888/v1}
+      - LLM_MODEL_NAME=${LLM_MODEL_NAME:?set this to a model your LLM server serves}
       - LLM_API_KEY=${LLM_API_KEY:-mock-key}
       - LLM_TIMEOUT=${LLM_TIMEOUT:-30}
       - LLM_MAX_TOKENS=${LLM_MAX_TOKENS:-1024}
       
-      # Audio
-      - AUDIO_INPUT_SAMPLE_RATE=${AUDIO_INPUT_SAMPLE_RATE:-16000}
-      - AUDIO_OUTPUT_SAMPLE_RATE=${AUDIO_OUTPUT_SAMPLE_RATE:-24000}
+      # Audio — sample rates are fixed by the LiveKit transport this container runs,
+      # so they are not settings here.
       - PUSH_TO_TALK=${PUSH_TO_TALK:-false}
       
       # Keyword barge-in
@@ -663,19 +639,15 @@ services:
       
       # Resilience
       - AGENT_USER_RECONNECTION_GRACE_PERIOD_SECS=${AGENT_USER_RECONNECTION_GRACE_PERIOD_SECS:-300}
-      - CONVERSATION_MAX_TURNS=${CONVERSATION_MAX_TURNS:-10}
-      - CONVERSATION_MAX_TOKENS=${CONVERSATION_MAX_TOKENS:-1024}
-      - CONVERSATION_IDLE_TIMEOUT=${CONVERSATION_IDLE_TIMEOUT:-300}
       
-      # Observability
-      - LOG_LEVEL=${AGENT_LOG_LEVEL:-INFO}
-      - OTEL_ENABLED=${OTEL_ENABLED:-true}
+      # Observability — the agent reads its level from AGENT_LOG_LEVEL, so that is the
+      # name passed in. It previously arrived as LOG_LEVEL and was silently ignored.
+      - AGENT_LOG_LEVEL=${AGENT_LOG_LEVEL:-INFO}
       - OTEL_COLLECTOR_ENDPOINT=${OTEL_COLLECTOR_ENDPOINT:-http://univox-otel-collector:4317}
-      - METRICS_ENABLED=${METRICS_ENABLED:-true}
-      - METRICS_PORT=${METRICS_PORT:-9090}
-      
-      # Voice mode
-      - AGENT_VOICE_MODE=${AGENT_VOICE_MODE:-multimodal}
+
+      # Voice mode — cascading (STT into LLM into TTS) is the default because the
+      # multimodal path requires Moshi, which cannot run on this host.
+      - AGENT_VOICE_MODE=${AGENT_VOICE_MODE:-cascading}
       - MOSHI_LOCAL_SERVER_URL=${MOSHI_LOCAL_SERVER_URL:-wss://univox-moshi:8998/api/chat}
       - ROUTER_LOCAL_SERVER_URL=${ROUTER_LOCAL_SERVER_URL:-http://univox-router:8001}
     volumes:

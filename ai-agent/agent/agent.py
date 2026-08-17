@@ -21,6 +21,7 @@ import time
 import re
 import gc
 import webrtcvad
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 from typing import Optional, Tuple
@@ -225,6 +226,39 @@ def is_host_available(url: str, timeout: int = 3) -> bool:
         return True
     except (socket.timeout, socket.error):
         return False
+
+
+@dataclass(frozen=True)
+class LLMConfig:
+    """What the agent asks the language model server for, as actually configured."""
+    model: str
+    api_key: str
+    max_tokens: int
+    timeout: float
+
+
+def resolve_llm_config() -> LLMConfig:
+    """Parse the LLM settings from the environment into a value proving they were set.
+
+    The model name and key used to be literals at the construction site while compose
+    passed them as settings, so an operator could configure one model and the agent
+    would silently ask for another. The environment is now the only source for these.
+    [LAW:one-source-of-truth] [LAW:parse-dont-validate]
+    """
+    model = os.getenv("LLM_MODEL_NAME", "").strip()
+    api_key = os.getenv("LLM_API_KEY", "").strip()
+    # No default is the honest choice: these name a model and a credential on a server
+    # this agent does not own, so inventing values here would reintroduce exactly the
+    # mismatch this parser exists to remove. [LAW:no-silent-failure]
+    missing = [n for n, v in (("LLM_MODEL_NAME", model), ("LLM_API_KEY", api_key)) if not v]
+    if missing:
+        raise RuntimeError(f"LLM is unconfigured: {', '.join(missing)} not set")
+    return LLMConfig(
+        model=model,
+        api_key=api_key,
+        max_tokens=int(os.getenv("LLM_MAX_TOKENS", "1024")),
+        timeout=float(os.getenv("LLM_TIMEOUT", "30")),
+    )
 
 
 def resolve_service_url(local_url: str, remote_url: str, service_name: str) -> str:
@@ -971,16 +1005,17 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         speaking_state=speaking_state
     )
 
-    llm_max_tokens = os.getenv("LLM_MAX_TOKENS", "1024")
+    llm_config = resolve_llm_config()
+    logger.info(f"🧠 [LLM] model={llm_config.model}")
     # LLM Service
     llm = OpenAILLMService(
         base_url=llm_url,
-        api_key="sk-placeholder",
-        model="Qwen/qwen2.5-coder-14b-instruct",
-        timeout=30.0,
+        api_key=llm_config.api_key,
+        model=llm_config.model,
+        timeout=llm_config.timeout,
         max_retries=3,
         # Force brevity at the API level
-        max_tokens=llm_max_tokens, 
+        max_tokens=llm_config.max_tokens,
         temperature=0.7
     )
     
