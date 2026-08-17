@@ -498,3 +498,8 @@ src/**/*.png
 .env
 .env.local
 .env.*.local
+
+# Native MPS inference venvs (Apple Silicon host-side services)
+.venv-*/
+
+.cache/

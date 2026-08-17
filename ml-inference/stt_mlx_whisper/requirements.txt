@@ -1,0 +1,6 @@
+# Apple Silicon STT: MLX runs on Metal directly, weights from the HuggingFace CDN.
+mlx-whisper>=0.4.0
+fastapi>=0.110.0
+uvicorn[standard]>=0.29.0
+numpy>=1.26.0
+soundfile>=0.12.1
