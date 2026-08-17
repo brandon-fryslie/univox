@@ -80,19 +80,19 @@ volumes:
   freeswitch-log:
 
   # Redis persistence
-   redis-data:
+  redis-data:
 
-   # PostgreSQL data (currently unused but reserved for future features)
-   postgres-data:
+  # PostgreSQL data (currently unused but reserved for future features)
+  postgres-data:
 
-   # Voice cloning storage
-   voice-clones:
+  # Voice cloning storage
+  voice-clones:
 
-   # LiveKit server data (rooms, recordings)
-   livekit-data:
+  # LiveKit server data (rooms, recordings)
+  livekit-data:
 
-   # Observability traces
-   jaeger-data:
+  # Observability traces
+  jaeger-data:
 
 # ==============================================================================
 # 3. SERVICES
@@ -129,11 +129,11 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-     deploy:
-       resources:
-         limits:
-           cpus: '1.0'
-           memory: 1G
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
 
   postgres:
     image: postgres:16-alpine
@@ -156,18 +156,13 @@ services:
     # Disabled by default to save resources — uncomment to enable
     profiles: ["infra"]
 
-   livekit:
+  livekit:
     image: livekit/livekit-server:latest
     container_name: univox-livekit
     hostname: univox-livekit
-    command: >
-      livekit-server
-      --dev
-      --bind-address 0.0.0.0
-      --bind-port 7880
-      --http-port 7881
-      --key ${LIVEKIT_API_KEY}
-      --secret ${LIVEKIT_API_SECRET}
+    # Exec-form: argument boundaries are explicit rather than left to shell
+    # splitting, which matters because --keys takes one "key: secret" argument.
+    command: ["--dev", "--bind", "0.0.0.0", "--keys", "${LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET}"]
     networks:
       - univox-infra
       - univox-backend
@@ -180,7 +175,9 @@ services:
       - livekit-data:/data
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:7881/health"]
+      # The image ships wget, not curl; 7880 is the HTTP/signaling port (7881 is
+      # the raw ICE/TCP fallback and never answers HTTP).
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:7880/"]
       interval: 15s
       timeout: 5s
       retries: 3
@@ -192,11 +189,9 @@ services:
         max-file: "5"
     deploy:
       resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
+        # No GPU reservation: livekit-server is a Go SFU with no GPU workload,
+        # and reserving one blocks every non-GPU host — which in turn blocks
+        # univox-api and univox-agent, since both gate on livekit being healthy.
         limits:
           cpus: '2.0'
           memory: 4G
@@ -508,7 +503,10 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      # Probe with the interpreter this image is built around: it ships neither curl
+      # nor wget, so a curl-based check could never execute regardless of app health.
+      test: ["CMD", "python3", "-c",
+             "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8001/health', timeout=5).status == 200 else 1)"]
       interval: 15s
       timeout: 5s
       retries: 3
@@ -582,13 +580,17 @@ services:
       # Backend selection
       - BACKEND_FRAMEWORK=${BACKEND_FRAMEWORK:-pipecat}
       - PIPECAT_URL=${PIPECAT_URL:-ws://localhost:8080}
-       - PIPECAT_API_KEY=${PIPECAT_API_KEY:-}
+      - PIPECAT_API_KEY=${PIPECAT_API_KEY:-}
       
       # LiveKit connection (REQUIRED)
       - LIVEKIT_URL=${LIVEKIT_URL:-ws://univox-livekit:7880}
       - LIVEKIT_API_KEY=${LIVEKIT_API_KEY}
       - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET}
       - LIVEKIT_ROOM=${LIVEKIT_ROOM:-univox-room}
+      # pipecat.runner.livekit's configure() reads LIVEKIT_ROOM_NAME, not
+      # LIVEKIT_ROOM, and aborts startup without it. Derived from the same value
+      # rather than declared separately, so the two names cannot drift apart.
+      - LIVEKIT_ROOM_NAME=${LIVEKIT_ROOM:-univox-room}
       
       # Redis
       - REDIS_HOST=${REDIS_HOST:-univox-redis}
@@ -598,6 +600,10 @@ services:
       
       # STT (SenseVoice)
       - STT_SERVER_URL=${STT_SERVER_URL:-ws://univox-stt-sensevoice:9090/v1/audio/transcriptions/ws}
+      # agent.py resolves endpoints from *_LOCAL_SERVER_URL / *_REMOTE_SERVER_URL;
+      # the *_SERVER_URL names above never reach it, so it fell back to defaults.
+      # Derived from the same values so the two spellings cannot disagree.
+      - STT_LOCAL_SERVER_URL=${STT_SERVER_URL:-ws://univox-stt-sensevoice:9090/v1/audio/transcriptions/ws}
       - STT_DEVICE=${STT_DEVICE:-cpu}
       - STT_SPEECH_THRESHOLD=${STT_SPEECH_THRESHOLD:-2000.0}
       - STT_SILENCE_LIMIT=${STT_SILENCE_LIMIT:-20}
@@ -607,6 +613,10 @@ services:
       # TTS (CosyVoice primary)
       - TTS_ENGINE=${TTS_ENGINE:-cosyvoice}
       - TTS_SERVER_URL=${TTS_LOCAL_SERVER_URL:-http://univox-tts-cosyvoice:9090/v1/audio/speech}
+      - TTS_LOCAL_SERVER_URL=${TTS_LOCAL_SERVER_URL:-http://univox-tts-cosyvoice:9090/v1/audio/speech}
+      # Selects the TTS implementation in agent.py. TTS_ENGINE (set elsewhere) is
+      # read by config/settings.py and does *not* drive this branch.
+      - TTS_PROVIDER=${TTS_PROVIDER:-elevenlabs}
       - TTS_SAMPLE_RATE=${TTS_SAMPLE_RATE:-24000}
       - TTS_STREAMING=${TTS_STREAMING:-true}
       - TTS_DEFAULT_CODEC=${TTS_DEFAULT_CODEC:-opus}
@@ -629,6 +639,9 @@ services:
       
       # LLM
       - LLM_SERVER_URL=${LLM_SERVER_URL:-http://host.docker.internal:8888/v1}
+      # agent.py resolves the endpoint from LLM_LOCAL_SERVER_URL, not
+      # LLM_SERVER_URL; derived from the same value so they cannot diverge.
+      - LLM_LOCAL_SERVER_URL=${LLM_SERVER_URL:-http://host.docker.internal:8888/v1}
       - LLM_MODEL_NAME=${LLM_MODEL_NAME:-qwen2.5-coder-14b-instruct}
       - LLM_API_KEY=${LLM_API_KEY:-mock-key}
       - LLM_TIMEOUT=${LLM_TIMEOUT:-30}
@@ -670,23 +683,25 @@ services:
       - voice-clones:/voice-clones
       - huggingface-cache:/root/.cache/huggingface:ro
     restart: unless-stopped
+    # Inference dependencies are intentionally absent. On Apple Silicon the STT/TTS
+    # workers run natively on the host for Metal (MPS) access — Metal has no
+    # passthrough into the Linux VMs this runtime uses — and compose cannot
+    # health-gate a host process. The agent reaches them via STT_SERVER_URL /
+    # TTS_F5_LOCAL_SERVER_URL over host.docker.internal, and both clients already
+    # retry, so readiness is negotiated at the socket rather than at startup.
+    # On an NVIDIA host, restore the stt-sensevoice / tts-* / multimodal-moshi
+    # conditions alongside these.
     depends_on:
       redis:
         condition: service_healthy
       livekit:
         condition: service_healthy
-      stt-sensevoice:
-        condition: service_healthy
-      tts-cosyvoice:
-        condition: service_healthy
-      tts-f5:
-        condition: service_healthy
-      multimodal-moshi:
-        condition: service_healthy
       otel-collector:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "pgrep", "-f", "python.*main.py"]
+      # Matches the actual entrypoint (agent/worker.py). main.py is the local
+      # terminal-mode script and is never what this container runs.
+      test: ["CMD", "pgrep", "-f", "python.*worker.py"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -733,10 +748,28 @@ services:
       - NEXT_PUBLIC_APP_VERSION=${NEXT_PUBLIC_APP_VERSION:-1.0.0}
       - NEXT_PUBLIC_ENABLE_WAKE_WORDS=${NEXT_PUBLIC_ENABLE_WAKE_WORDS:-false}
       - NEXT_PUBLIC_ENABLE_BARGE_IN=${NEXT_PUBLIC_ENABLE_BARGE_IN:-true}
+    # Source is mounted per-directory rather than mounting the whole tree at /app.
+    # The dev stage installs node_modules into the image and deliberately has no
+    # `COPY . .`, so a whole-tree mount erases node_modules (the host has none).
+    # The usual guard for that is an anonymous volume at /app/node_modules, which
+    # Apple's runtime rejects outright ("Invalid JSON request body"). Mounting the
+    # source directories individually keeps hot reload and leaves node_modules and
+    # .next untouched inside the container.
     volumes:
-      - ./control-plane/web:/app
-      - /app/node_modules
-      - /app/.next
+      # This list must cover every top-level source entry; a missing one surfaces
+      # as a "Module not found" for an alias that resolves fine on the host
+      # (types/ was missed first time round).
+      - ./control-plane/web/app:/app/app
+      - ./control-plane/web/components:/app/components
+      - ./control-plane/web/hooks:/app/hooks
+      - ./control-plane/web/src:/app/src
+      - ./control-plane/web/types:/app/types
+      - ./control-plane/web/public:/app/public
+      - ./control-plane/web/next.config.js:/app/next.config.js
+      - ./control-plane/web/tsconfig.json:/app/tsconfig.json
+      - ./control-plane/web/tailwind.config.ts:/app/tailwind.config.ts
+      - ./control-plane/web/postcss.config.mjs:/app/postcss.config.mjs
+      - ./control-plane/web/next-env.d.ts:/app/next-env.d.ts
     restart: unless-stopped
     profiles: ["dev"]
     logging:
@@ -827,12 +860,17 @@ services:
       - "8889:8889"   # zPages (debug)
     volumes:
       - ./observability/otel/otel-collector-config.yaml:/etc/otelcol/config.yaml:ro
+      # Writable target for the `file` metrics exporter (see config comment).
+      - ./observability/otel/dump:/dump
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8889/"]
+      # 8889 is the prometheus exporter, which serves /metrics; "/" is a 404, so the
+      # original probe could never pass and nothing gating on this ever started.
+      test: ["CMD", "curl", "-f", "http://localhost:8889/metrics"]
       interval: 15s
       timeout: 5s
       retries: 3
+      start_period: 20s
     logging:
       driver: json-file
       options:
