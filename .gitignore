@@ -503,3 +503,4 @@ src/**/*.png
 .venv-*/
 
 .cache/
+.run/
