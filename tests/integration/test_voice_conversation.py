@@ -116,6 +116,25 @@ async def _transcribe(pcm: np.ndarray) -> str:
         return json.loads(await asyncio.wait_for(socket.recv(), timeout=300))["text"]
 
 
+async def _await_quiet(captured: list, settle: float, deadline: float) -> bool:
+    """Wait until the agent has spoken and then stayed quiet for `settle` seconds.
+
+    Returns whether it spoke at all. Used both to let the greeting play out and to
+    catch the end of the answer, which is the same question asked twice.
+    """
+    end = time.time() + deadline
+    last_voice, spoke = None, False
+    while time.time() < end:
+        await asyncio.sleep(0.25)
+        if not captured:
+            continue
+        if np.max(np.abs(np.concatenate(captured[-12:]))) > 250:
+            last_voice, spoke = time.time(), True
+        if spoke and time.time() - last_voice > settle:
+            return True
+    return spoke
+
+
 async def _ask(question: str) -> str:
     """Join the room, say the question aloud, return what the agent said back."""
     from livekit import rtc, api
@@ -134,6 +153,8 @@ async def _ask(question: str) -> str:
 
         asyncio.create_task(drain())
 
+    audio = _speak(question)
+
     token = (api.AccessToken(_env("LIVEKIT_API_KEY"), _env("LIVEKIT_API_SECRET"))
              .with_identity("pytest-probe").with_name("pytest probe")
              .with_grants(api.VideoGrants(room_join=True, room=ROOM)).to_jwt())
@@ -148,25 +169,22 @@ async def _ask(question: str) -> str:
             track, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE))
         await asyncio.sleep(2.0)          # let the agent see the track before audio
 
-        audio = _speak(question)
+        # The agent greets whoever joins. Asking over the top of that greeting and
+        # then treating the pause after it as end-of-turn returns "How can I help
+        # you today?" as though it were the answer, so let the greeting finish
+        # first and record exactly one turn.
+        await _await_quiet(captured, settle=4.0, deadline=90.0)
         captured.clear()
+
         step = RATE // 50                 # 20 ms frames, what the Opus encoder wants
         for start in range(0, len(audio) - step, step):
             chunk = audio[start:start + step]
             await source.capture_frame(rtc.AudioFrame(chunk.tobytes(), RATE, 1, len(chunk)))
             await asyncio.sleep(0.02)
+        # Drop whatever leaked in while the question was still being spoken.
+        captured.clear()
 
-        deadline = time.time() + REPLY_DEADLINE
-        last_voice, spoke = None, False
-        while time.time() < deadline:
-            await asyncio.sleep(0.25)
-            if not captured:
-                continue
-            if np.max(np.abs(np.concatenate(captured[-12:]))) > 250:
-                last_voice, spoke = time.time(), True
-            if spoke and time.time() - last_voice > SILENCE_ENDS_TURN:
-                break
-
+        spoke = await _await_quiet(captured, SILENCE_ENDS_TURN, REPLY_DEADLINE)
         assert spoke, "the agent never produced audible audio"
         return await _transcribe(_voiced_only(np.concatenate(captured)))
     finally:

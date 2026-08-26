@@ -95,6 +95,22 @@ python3 scripts/apple-container/sync-hosts.py || die "sync-hosts failed after ag
 say "Pointing the browser at LiveKit"
 scripts/apple-container/sync-browser-urls.sh || die "sync-browser-urls failed"
 
+say "Starting the browser UI"
+# Next.js bakes NEXT_PUBLIC_* into the client bundle at startup, so this has to
+# follow sync-browser-urls - and a container started against an older LiveKit
+# address keeps serving that address to browsers no matter what .env now says.
+# Compare what the running container holds against what was just written, and
+# replace it only when they disagree.
+want="$(sed -n 's/^NEXT_PUBLIC_LIVEKIT_URL=//p' "$REPO/.env" | tail -1)"
+have="$(docker exec univox-web-dev sh -c 'printf %s "$NEXT_PUBLIC_LIVEKIT_URL"' 2>/dev/null || true)"
+if [ "$have" != "$want" ]; then
+  note "browser LiveKit address changed (was '${have:-none}', now '$want') - recreating"
+  # A plain recreate trips over the runtime keeping the old hostname registered.
+  docker rm -f univox-web-dev >/dev/null 2>&1 || true
+fi
+docker compose --profile dev up -d univox-web-dev || die "compose up failed for univox-web-dev"
+python3 scripts/apple-container/sync-hosts.py || die "sync-hosts failed after web start"
+
 say "Verifying"
 for svc in llm:8888:/v1/models stt-mlx:9000:/health f5:9002:/health; do
   name="${svc%%:*}"; rest="${svc#*:}"; port="${rest%%:*}"; path="${rest#*:}"
@@ -107,8 +123,20 @@ done
 # "is it running" is a meaningful question. Joining the room takes a while after
 # that - models and processors initialise first - so wait for the event itself
 # rather than guessing a sleep long enough to cover it.
+# "Has it ever joined" is the wrong question: the agent replaces its own process
+# to rejoin after a conversation ends, which leaves the earlier join in the log and
+# does not move the container's start time. Ask instead whether the most recent
+# thing that happened was a join rather than a departure.
+in_room() {
+  case "$(docker logs univox-agent 2>&1 \
+          | grep -E 'Connected to univox-room|Left the room' | tail -1)" in
+    *"Connected to univox-room"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 waited=0
-until docker logs univox-agent 2>&1 | grep -q 'Connected to'; do
+until in_room; do
   state="$(docker inspect -f '{{.State.Status}}' univox-agent 2>/dev/null || echo missing)"
   [ "$state" = "running" ] \
     || die "univox-agent is '$state' - check: docker logs univox-agent"
@@ -117,6 +145,7 @@ until docker logs univox-agent 2>&1 | grep -q 'Connected to'; do
   sleep 3; waited=$((waited + 3))
 done
 note "agent joined the room (${waited}s)"
+wait_for_http "http://localhost:3000/" "browser UI" 120
 
 say "Up. Room: ${LIVEKIT_ROOM_NAME:-univox-room}"
 docker compose ps --format 'table {{.Name}}\t{{.Status}}' 2>/dev/null || docker ps
