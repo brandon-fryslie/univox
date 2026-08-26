@@ -5,10 +5,10 @@ Unit tests for the multi-turn conversation system.
 import pytest
 from datetime import datetime, timedelta
 
-from src.conversation.context import ConversationContext, ConversationTurn
-from src.conversation.token_counter import TokenCounter
-from src.conversation.topic_detector import TopicDetector, TopicChangeResult
-from src.conversation.manager import ConversationManager, ConversationState
+from conversation.context import ConversationContext, ConversationTurn
+from conversation.token_counter import TokenCounter
+from conversation.topic_detector import TopicDetector, TopicChangeResult
+from conversation.manager import ConversationManager, ConversationState
 
 
 class TestConversationTurn:
