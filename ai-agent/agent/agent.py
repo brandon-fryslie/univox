@@ -262,17 +262,32 @@ def resolve_llm_config() -> LLMConfig:
 
 
 def resolve_service_url(local_url: str, remote_url: str, service_name: str) -> str:
+    """Return a URL for service_name that answered a TCP connection just now.
+
+    Local is preferred, remote is the fallback, and nothing reachable is an error
+    rather than a return value. This used to log "neither available" and then hand
+    back the local URL regardless, so a genuinely missing dependency produced one
+    red line at startup and an inexplicable failure at first speech - far enough
+    apart that the second never pointed at the first. Raising lets the restart
+    policy retry until the dependency is actually up. [LAW:no-silent-failure]
     """
-    Resolve service URL by checking local availability first, then remote.
-    Returns the available URL or local URL as fallback with error logging.
-    """
-    if is_host_available(local_url):
-        return local_url
-    elif is_host_available(remote_url):
-        return remote_url
-    else:
-        logger.error(f"❌ [{service_name}] Neither local ({local_url}) nor remote ({remote_url}) available")
-        return local_url
+    # An unset URL is not a candidate. urlparse("") yields no hostname, and probing
+    # that connects to localhost, which can succeed by accident and select a URL the
+    # operator never configured. [LAW:parse-dont-validate]
+    candidates = [(kind, url) for kind, url in
+                  (("local", local_url), ("remote", remote_url)) if url.strip()]
+    if not candidates:
+        raise RuntimeError(
+            f"{service_name} is unconfigured: neither a local nor a remote URL is set"
+        )
+    for kind, url in candidates:
+        if is_host_available(url):
+            logger.info(f"📡 [{service_name}] using {kind} endpoint {url}")
+            return url
+    raise RuntimeError(
+        f"{service_name} is unreachable: nothing answered at "
+        + ", ".join(url for _, url in candidates)
+    )
 
 
 def get_participant_id(participant) -> str:
