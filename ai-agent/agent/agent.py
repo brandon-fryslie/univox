@@ -98,13 +98,26 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor, ConsoleSpanExpor
 from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.resources import Resource
 
-# Initialize Jaeger Exporter
+# Traces go to the collector, which is what forwards them to Jaeger.
+#
+# This used to read a second variable, OTEL_EXPORTER_OTLP_ENDPOINT, defaulting to
+# univox-jaeger - a service that only exists under the monitoring profile, and one
+# compose never passed that variable for. So every export failed whenever monitoring
+# was not selected, which is the normal case. Reading the one endpoint compose
+# actually supplies leaves a single name for a single fact.
+# [LAW:one-source-of-truth]
 otel_resource = Resource(attributes={"service.name": "univox-agent"})
 otel_provider = TracerProvider(resource=otel_resource)
-jaeger_endpoint = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://univox-jaeger:4317")
+otel_endpoint = os.getenv("OTEL_COLLECTOR_ENDPOINT", "").strip()
 
 # ⚡ FIX: Use SimpleSpanProcessor to instantly fire traces over the network, bypassing RAM buffers
-otel_provider.add_span_processor(SimpleSpanProcessor(OTLPSpanExporter(endpoint=jaeger_endpoint, insecure=True)))
+# Exporting to nowhere is worse than not exporting: it retries, fails, and buries the
+# log in errors about a collector nobody asked for. Say so once and carry on.
+if otel_endpoint:
+    otel_provider.add_span_processor(
+        SimpleSpanProcessor(OTLPSpanExporter(endpoint=otel_endpoint, insecure=True)))
+else:
+    logger.warning("🔭 [OTEL] OTEL_COLLECTOR_ENDPOINT unset - traces stay on the console")
 # 🔭 NEW: Standard Out Exporter (Console)
 otel_provider.add_span_processor(SimpleSpanProcessor(ConsoleSpanExporter()))
 trace.set_tracer_provider(otel_provider)
@@ -280,14 +293,27 @@ def resolve_service_url(local_url: str, remote_url: str, service_name: str) -> s
         raise RuntimeError(
             f"{service_name} is unconfigured: neither a local nor a remote URL is set"
         )
-    for kind, url in candidates:
-        if is_host_available(url):
-            logger.info(f"📡 [{service_name}] using {kind} endpoint {url}")
-            return url
-    raise RuntimeError(
-        f"{service_name} is unreachable: nothing answered at "
-        + ", ".join(url for _, url in candidates)
-    )
+    # Readiness is a condition to wait for, not an instant to sample. Restarting a
+    # container resets its /etc/hosts, and the shim that publishes
+    # host.docker.internal is applied moments afterwards, so a probe at t=0 can fail
+    # for a dependency that is perfectly healthy. Sampling once turned that into a
+    # crash loop: exit, restart, reset the hosts file, probe too early, exit again.
+    # Waiting for a condition with a deadline is not the same as pretending the
+    # check passed - when the deadline expires this still refuses to start.
+    # [LAW:no-ambient-temporal-coupling]
+    deadline = time.time() + float(os.getenv("SERVICE_RESOLVE_TIMEOUT_SECS", "90"))
+    while True:
+        for kind, url in candidates:
+            if is_host_available(url):
+                logger.info(f"📡 [{service_name}] using {kind} endpoint {url}")
+                return url
+        if time.time() >= deadline:
+            raise RuntimeError(
+                f"{service_name} is unreachable: nothing answered at "
+                + ", ".join(url for _, url in candidates)
+            )
+        logger.info(f"⏳ [{service_name}] not answering yet - waiting")
+        time.sleep(3)
 
 
 def get_participant_id(participant) -> str:
