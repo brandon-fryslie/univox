@@ -6,8 +6,6 @@
 # Health: All services with depends_on conditions
 # =============================================================================
 
-version: "3.9"
-
 # ==============================================================================
 # 1. CUSTOM BRIDGE NETWORKS — 5-Tier Segmented Topology
 # ==============================================================================
@@ -199,12 +197,24 @@ services:
   # ==========================================================================
   # TIER 2: MACHINE LEARNING INFERENCE (GPU)
   # ==========================================================================
+  # Every service below reserves an NVIDIA device, so all of them are behind the
+  # "cuda" profile and none start by default. This is not a preference: a host
+  # without an NVIDIA runtime cannot start them at all, and leaving them in the
+  # default set makes `docker compose up` fail on such a host before reaching the
+  # services that would have worked. Selecting the profile is how a CUDA host asks
+  # for them.
+  #
+  # On Apple Silicon these roles are filled by the same services running natively
+  # on the host, because Metal does not pass through into a Linux guest — see
+  # scripts/apple-container/run-mps-service.sh. The agent reaches either flavour
+  # the same way, over a URL, which is why swapping them needs no agent change.
 
   stt-sensevoice:
     build:
       context: ./ml-inference/stt_sensevoice
       dockerfile: Dockerfile
     container_name: univox-stt-sensevoice
+    profiles: ["cuda"]
     hostname: univox-stt-sensevoice
     networks:
       - univox-ml
@@ -256,6 +266,7 @@ services:
       context: ./ml-inference/tts_cosyvoice
       dockerfile: Dockerfile
     container_name: univox-tts-cosyvoice
+    profiles: ["cuda"]
     hostname: univox-tts-cosyvoice
     networks:
       - univox-ml
@@ -308,6 +319,7 @@ services:
       context: ./ml-inference/tts_f5
       dockerfile: Dockerfile
     container_name: univox-tts-f5
+    profiles: ["cuda"]
     hostname: univox-tts-f5
     networks:
       - univox-ml
@@ -357,6 +369,7 @@ services:
       context: ./ml-inference/tts_chat
       dockerfile: Dockerfile
     container_name: univox-tts-chat
+    profiles: ["cuda"]
     hostname: univox-tts-chat
     networks:
       - univox-ml
@@ -403,6 +416,7 @@ services:
       context: ./ml-inference/multimodal_moshi
       dockerfile: Dockerfile
     container_name: univox-moshi
+    profiles: ["cuda"]
     hostname: univox-moshi
     networks:
       - univox-ml
@@ -442,12 +456,22 @@ services:
   # ==========================================================================
   # TIER 3: TELEPHONY
   # ==========================================================================
+  # SIP ingress, behind the "telephony" profile so it is opt-in. Two reasons, and
+  # the first one alone is decisive: a phone call cannot reach this stack without
+  # carrier trunk credentials, so the default set would be starting a door that
+  # opens onto nothing. Second, freeswitch publishes its whole RTP range — ~10,000
+  # ports — which is a long, failure-prone startup to impose on everyone who only
+  # wants the browser conversation path.
+  #
+  # Nothing else in this file depends on either service; the browser path reaches
+  # the agent through LiveKit instead. Select the profile to run SIP.
 
   freeswitch:
     build:
       context: ./telephony-edge/freeswitch
       dockerfile: Dockerfile
     container_name: univox-freeswitch
+    profiles: ["telephony"]
     hostname: univox-freeswitch
     networks:
       - univox-telephony
@@ -486,6 +510,7 @@ services:
       context: ./telephony-edge/jambonz_router
       dockerfile: Dockerfile
     container_name: univox-jambonz-router
+    profiles: ["telephony"]
     hostname: univox-jambonz-router
     networks:
       - univox-telephony
