@@ -4,6 +4,16 @@
 # Multi-profile: dev | prod | test
 # Network: 5-tier segmented architecture
 # Health: All services with depends_on conditions
+#
+# Peer hostnames carry a ".univox" suffix. socktainer - the Docker-API shim this
+# stack runs on - rewrites any environment value shaped like a URL whose host
+# matches a container name, replacing it with one of that container's addresses
+# picked arbitrarily. LiveKit and the collector each sit on three networks while
+# the agent sits on one, so that substitution regularly yields an address the
+# agent cannot route to, and the consumer fails as a connection timeout with
+# nothing pointing back at the cause. A suffixed name matches no container, so it
+# reaches the container unrewritten; sync-hosts.py publishes the suffixed twin of
+# every peer name, resolved against the network the two actually share.
 # =============================================================================
 
 # ==============================================================================
@@ -603,7 +613,7 @@ services:
       - univox-backend
     environment:
       # LiveKit connection (REQUIRED)
-      - LIVEKIT_URL=${LIVEKIT_URL:-ws://univox-livekit:7880}
+      - LIVEKIT_URL=${LIVEKIT_URL:-ws://univox-livekit.univox:7880}
       - LIVEKIT_API_KEY=${LIVEKIT_API_KEY}
       - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET}
       # LIVEKIT_ROOM_NAME is the name the LiveKit runner requires; it is the only
@@ -668,7 +678,7 @@ services:
       # Observability — the agent reads its level from AGENT_LOG_LEVEL, so that is the
       # name passed in. It previously arrived as LOG_LEVEL and was silently ignored.
       - AGENT_LOG_LEVEL=${AGENT_LOG_LEVEL:-INFO}
-      - OTEL_COLLECTOR_ENDPOINT=${OTEL_COLLECTOR_ENDPOINT:-http://univox-otel-collector:4317}
+      - OTEL_COLLECTOR_ENDPOINT=${OTEL_COLLECTOR_ENDPOINT:-http://univox-otel-collector.univox:4317}
 
       # Voice mode — cascading (STT into LLM into TTS) is the default because the
       # multimodal path requires Moshi, which cannot run on this host.
@@ -910,7 +920,7 @@ services:
       - REDIS_HOST=${REDIS_HOST:-univox-redis}
       - REDIS_PORT=${REDIS_PORT:-6379}
       - REDIS_EVAL_QUEUE=${REDIS_EVAL_QUEUE:-audio_eval_queue}
-      - OTEL_COLLECTOR_ENDPOINT=${OTEL_COLLECTOR_ENDPOINT:-http://univox-otel-collector:4317}
+      - OTEL_COLLECTOR_ENDPOINT=${OTEL_COLLECTOR_ENDPOINT:-http://univox-otel-collector.univox:4317}
       - LOG_LEVEL=${TELEMETRY_WORKER_LOG_LEVEL:-INFO}
     volumes:
       - ./observability/telemetry-worker:/app:ro

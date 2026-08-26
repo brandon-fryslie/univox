@@ -97,6 +97,9 @@ def host_gateway_for(viewer, host_ips):
     return None
 
 
+SHIM_SUFFIX = ".univox"
+
+
 def block_for(viewer, peers, host_ips):
     """Hosts lines letting `viewer` reach every peer it shares a network with."""
     lines = [BEGIN]
@@ -115,6 +118,14 @@ def block_for(viewer, peers, host_ips):
         ip = peer["nets"][shared[0]]
         # service name, compose hostname, and container name all point at one address
         names = [n for n in dict.fromkeys([peer["service"], peer["hostname"], peer["name"]]) if n]
+        # Each of those also gets a suffixed twin. socktainer rewrites any environment
+        # value shaped like a URL whose host matches a container name, substituting one
+        # of that container's addresses picked arbitrarily - and for a multi-homed peer
+        # that is regularly a network the viewer is not on. The consumer then fails as
+        # a connection timeout with nothing pointing back at the substitution. A
+        # suffixed name matches no container, so it reaches the container unrewritten
+        # and resolves here, against the network the two actually share.
+        names += [n + SHIM_SUFFIX for n in names]
         lines.append(f"{ip}\t{' '.join(names)}")
     lines.append(END)
     return "\n".join(lines) + "\n"
