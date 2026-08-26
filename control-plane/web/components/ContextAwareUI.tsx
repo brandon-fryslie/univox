@@ -28,6 +28,7 @@ import {
 } from "@livekit/components-react";
 // 🟢 CHANGE 1: Imported RoomEvent
 import { Room, RoomEvent } from "livekit-client";
+import { fetchLiveKitToken, generateUserIdentity } from "@/lib/livekit-token";
 import { useGenieCommunication, useMobileResponsive, useVideoGridLayout } from "@/hooks";
 
 // --- Types ---
@@ -86,8 +87,6 @@ const INTERRUPT_WORDS = ["stop", "wait", "hold on", "quiet", "shut up"];
 
 const LIVEKIT_CONFIG = {
   wsUrl: process.env.NEXT_PUBLIC_LIVEKIT_URL || "ws://localhost:7880",
-  // Uses the Env Variable set in docker-compose (e.g., http://192.168.1.245:8080)
-  tokenUrl: process.env.NEXT_PUBLIC_LIVEKIT_TOKEN_URL || "http://localhost:8080",
 };
 
 // ============================================================================
@@ -199,20 +198,6 @@ const AudioVisualizer = ({ active }: { active: boolean }) => {
 };
 
 // --- Helpers ---
-
-const generateUserIdentity = () => `user-${Math.floor(Math.random() * 10000)}`;
-
-const fetchLiveKitToken = async (roomName: string, username: string, codec: string = "opus"): Promise<string> => {
-  const response = await fetch(
-    `${LIVEKIT_CONFIG.tokenUrl}/token?room=${roomName}&username=${username}&codec=${codec}`
-  );
-  if (!response.ok) {
-    const errorText = await response.text().catch(() => "Unknown error");
-    throw new Error(`Failed to fetch token (${response.status}): ${errorText}`);
-  }
-  const data = await response.json();
-  return data.token;
-};
 
 const Portal = ({ children }: { children: React.ReactNode }) => {
   const [mounted, setMounted] = useState(false);
@@ -890,7 +875,6 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
       const username = generateUserIdentity();
       const roomName = "univox-room";
       const newToken = await fetchLiveKitToken(roomName, username);
-      if (!newToken) throw new Error("Received empty token");
 
       setToken(newToken);
       if (!roomRef.current) roomRef.current = new Room();
@@ -909,7 +893,7 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
       setConnectionError(error.message);
       // Only alert on manual clicks, silent fail on auto-reconnect
       if (!isAutoReconnect) {
-        alert(`Connection Failed: ${error.message}\n\nPlease check your server at ${LIVEKIT_CONFIG.tokenUrl}.`);
+        alert(`Connection Failed: ${error.message}`);
       }
     } finally {
       setIsConnecting(false);
@@ -1183,9 +1167,24 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
       </AnimatePresence>
 
       <motion.div
+        // This is the entry point to the whole voice assistant, and it was a bare
+        // div: no role, no name, no tab stop. That left it unreachable by keyboard
+        // and screen reader, and absent from the accessibility tree entirely - the
+        // most important control on the page was the only one assistive tech could
+        // not see. It behaves as a button, so it now says so.
+        role="button"
+        tabIndex={0}
+        aria-label="Genie voice assistant"
+        aria-expanded={isOpen}
         className={`flex-shrink-0 rounded-full bg-gradient-to-br from-blueberry-600 to-blueberry-500 shadow-pop border-4 border-white flex items-center justify-center hover:shadow-lg pointer-events-auto ${!isFullScreen ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'}`}
         style={{ width: isMobile ? GENIE_BUTTON_SIZE_MOBILE : GENIE_BUTTON_SIZE_DESKTOP, height: isMobile ? GENIE_BUTTON_SIZE_MOBILE : GENIE_BUTTON_SIZE_DESKTOP }}
         onPointerDown={(e) => !isFullScreen && dragControls.start(e)}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter" && e.key !== " ") return;
+          e.preventDefault();
+          if (!hasConnected) initializeConnection();
+          setIsOpen(!isOpen);
+        }}
         onClick={() => {
           if (!hasConnected) initializeConnection();
           setIsOpen(!isOpen);
@@ -1238,8 +1237,21 @@ export const ContextAwareUI: React.FC<ContextAwareUIProps> = ({
           // --- IDLE STATE (BUTTON ONLY) ---
           <motion.div
             id="genie-connect-btn"
+            // Same reasoning as the connected-state button below: this is the entry
+            // point to the entire voice assistant and it was a bare div, so it had
+            // no name, no role and no tab stop - the one control on the page that
+            // assistive tech could not reach.
+            role="button"
+            tabIndex={0}
+            aria-label="Start the Genie voice assistant"
             className={`flex-shrink-0 rounded-full bg-gradient-to-br from-blueberry-600 to-blueberry-500 shadow-pop border-4 border-white flex items-center justify-center hover:shadow-lg cursor-grab active:cursor-grabbing`}
             style={{ width: isMobile ? GENIE_BUTTON_SIZE_MOBILE : GENIE_BUTTON_SIZE_DESKTOP, height: isMobile ? GENIE_BUTTON_SIZE_MOBILE : GENIE_BUTTON_SIZE_DESKTOP }}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" && e.key !== " ") return;
+              e.preventDefault();
+              initializeConnection();
+              setIsOpen(true);
+            }}
             onClick={() => { initializeConnection(); setIsOpen(true); }}
             animate={shouldWiggle ? { rotate: [0, -15, 15, 0] } : { y: [0, -6, 0] }}
             transition={shouldWiggle ? { duration: 0.5 } : { duration: 2, repeat: Infinity }}
