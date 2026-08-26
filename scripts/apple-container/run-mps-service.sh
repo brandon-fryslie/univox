@@ -8,7 +8,7 @@
 # already treats inference as a decoupled network service, so the containerised
 # agent reaches them over host.docker.internal (published by sync-hosts.py).
 #
-# Usage:  scripts/apple-container/run-mps-service.sh <stt|f5> [--setup-only]
+# Usage:  scripts/apple-container/run-mps-service.sh <stt-mlx|stt|f5|llm> [--setup-only]
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -26,9 +26,9 @@ case "$SERVICE" in
     VENV="$REPO/.venv-stt-mlx"
     REQS="$SRC_DIR/requirements.txt"
     EXTRA=()
-    MODULE="server:app"
     PORT=9000
     ACCEL="mlx"
+    LAUNCH=("$VENV/bin/python" -m uvicorn server:app --host 0.0.0.0 --port "$PORT")
     ;;
   stt)
     # SenseVoice via PyTorch/MPS. Kept for parity with the CUDA deployment; the
@@ -37,9 +37,9 @@ case "$SERVICE" in
     VENV="$REPO/.venv-stt-mps"
     REQS="$SRC_DIR/requirements.txt"
     EXTRA=()
-    MODULE="server_optimized:app"
     PORT=9000
     export MODEL_PATH="${MODEL_PATH:-iic/SenseVoiceSmall}"
+    LAUNCH=("$VENV/bin/python" -m uvicorn server_optimized:app --host 0.0.0.0 --port "$PORT")
     ;;
   f5)
     SRC_DIR="$REPO/ml-inference/tts_f5"
@@ -48,11 +48,39 @@ case "$SERVICE" in
     # The container image obtains f5_tts by git-cloning F5-TTS and installing the
     # checkout; natively the published wheel provides the same package.
     EXTRA=(f5-tts)
-    MODULE="server:app"
     PORT=9002
+    LAUNCH=("$VENV/bin/python" -m uvicorn server:app --host 0.0.0.0 --port "$PORT")
+    ;;
+  llm)
+    # mlx-lm ships its own OpenAI-compatible server, so there is no server module
+    # to point uvicorn at - the launch command is simply a different one, which is
+    # why the command is per-service data rather than a branch further down.
+    SRC_DIR="$REPO/ml-inference/llm_mlx"
+    VENV="$REPO/.venv-llm"
+    REQS="$SRC_DIR/requirements.txt"
+    EXTRA=()
+    PORT=8888
+    ACCEL="mlx"
+    # The model is one fact with two consumers: this server loads it and the agent
+    # asks for it by name. Both read LLM_MODEL_NAME so they cannot disagree, and
+    # there is deliberately no default - inventing one here would recreate exactly
+    # the mismatch that single source removes. [LAW:one-source-of-truth]
+    LLM_MODEL="${LLM_MODEL_NAME:-$(sed -n 's/^LLM_MODEL_NAME=//p' "$REPO/.env" 2>/dev/null | tail -1)}"
+    [ -n "$LLM_MODEL" ] || {
+      echo "ERROR: LLM_MODEL_NAME is not set (checked the environment and $REPO/.env)" >&2
+      exit 1
+    }
+    # Qwen3.x defaults to thinking mode, which for a voice agent is a silent
+    # conversation-killer: the reply arrives in a "reasoning" field the OpenAI
+    # client never reads, so the pipeline receives empty content after a long
+    # pause. Disabled here, at the one place that serves every client; a caller
+    # that genuinely wants reasoning can still override per request.
+    LAUNCH=("$VENV/bin/mlx_lm.server" --model "$LLM_MODEL"
+            --host 0.0.0.0 --port "$PORT"
+            --chat-template-args '{"enable_thinking": false}')
     ;;
   *)
-    echo "usage: $(basename "$0") <stt-mlx|stt|f5> [--setup-only]" >&2
+    echo "usage: $(basename "$0") <stt-mlx|stt|f5|llm> [--setup-only]" >&2
     exit 2
     ;;
 esac
@@ -118,6 +146,6 @@ export DYLD_FALLBACK_LIBRARY_PATH="$BREW_LIB${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD
 # it is the reason to verify real placement rather than trust this flag.
 export PYTORCH_ENABLE_MPS_FALLBACK="${PYTORCH_ENABLE_MPS_FALLBACK:-1}"
 
-echo "==> starting $SERVICE on 0.0.0.0:$PORT with DEVICE=$DEVICE"
+echo "==> starting $SERVICE on 0.0.0.0:$PORT"
 cd "$SRC_DIR"
-exec "$VENV/bin/python" -m uvicorn "$MODULE" --host 0.0.0.0 --port "$PORT"
+exec "${LAUNCH[@]}"
