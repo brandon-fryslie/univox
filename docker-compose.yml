@@ -175,10 +175,15 @@ services:
       - univox-infra
       - univox-backend
       - univox-telephony
-    ports:
-      - "7880:7880"
-      - "7881:7881"
-      - "50000-50100:50000-50100/udp"
+    # No published ports. socktainer completes the TCP handshake on a published
+    # port and then never proxies the payload, so a WebSocket through localhost:7880
+    # hangs while the port looks open - which is why both the browser and the agent
+    # reach LiveKit at its container address instead (sync-browser-urls.sh writes
+    # that address into NEXT_PUBLIC_LIVEKIT_URL, and the bridge is routable from
+    # macOS). Publishing the 103 ports anyway bought nothing and cost real
+    # reliability: the RTP range takes a long time to bind, and a container
+    # recreated before the previous one released it fails outright with "address
+    # already in use".
     volumes:
       - livekit-data:/data
     restart: unless-stopped
