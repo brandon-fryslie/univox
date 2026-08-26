@@ -491,6 +491,9 @@ def register_event_handlers(
     # Track shutdown task to cancel if participant reconnects
     import asyncio
     shutdown_task_ref: dict = {"task": None}
+    # Guards the restart below against firing twice: the intentional teardown
+    # disconnects the room itself, which raises on_disconnected on the way out.
+    rejoining: dict = {"started": False}
     
     @transport.event_handler("on_connected")
     async def on_connected(transport):
@@ -506,9 +509,24 @@ def register_event_handlers(
 
     @transport.event_handler("on_disconnected")
     async def on_disconnected(transport):
-        """Called when the agent disconnects from the LiveKit room."""
+        """The agent has left the room, so restart and rejoin it.
+
+        The reconnection grace period assumes the agent is still in the room to
+        notice someone coming back. Once the transport is out, that premise is
+        false: a user who rejoins finds an empty room, and the agent sits out the
+        rest of the grace serving nobody while its container still reports healthy.
+        Replacing the process now costs one boot and has it waiting again in
+        seconds. This is the same process replacement the intentional teardown
+        performs, reached sooner and for the same reason.
+        """
         p_id = getattr(transport, "participant", "Agent")
         logger.info(f"🔌 [Agent] Disconnected: {p_id}")
+        if rejoining["started"]:
+            return
+        rejoining["started"] = True
+        logger.warning("♻️ [Agent] Left the room - restarting to rejoin")
+        await input_manager.shutdown()
+        os.execl(sys.executable, sys.executable, *sys.argv)
 
     @transport.event_handler("on_participant_connected")
     async def on_participant_connected(transport, participant):
