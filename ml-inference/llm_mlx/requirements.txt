@@ -1,0 +1,10 @@
+# Host-native LLM server for Apple Silicon.
+#
+# There is no server source file here: mlx-lm ships an OpenAI-compatible server
+# as a console entry point (mlx_lm.server), so the package IS the service. This
+# file exists to make the dependency an explicit, reproducible fact rather than
+# "whatever happened to be installed in .venv-llm one afternoon".
+#
+# MLX targets Metal directly, which is the whole reason this runs on the host
+# rather than in a Linux guest that cannot see the GPU.
+mlx-lm==0.31.3

@@ -21,6 +21,7 @@ import time
 import re
 import gc
 import webrtcvad
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 from typing import Optional, Tuple
@@ -51,7 +52,7 @@ from pipecat.processors.aggregators.llm_context import LLMContext, LLMContextMes
 from pipecat.processors.aggregators.sentence import SentenceAggregator
 
 # Custom TTS Services
-from src.custom_services.tts_elevenlabs import create_elevenlabs_tts
+from processors.tts_elevenlabs import create_elevenlabs_tts
 
 # Handle Pipecat version compatibility (0.0.100 vs 0.0.101+)
 try:
@@ -97,13 +98,26 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor, ConsoleSpanExpor
 from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.resources import Resource
 
-# Initialize Jaeger Exporter
+# Traces go to the collector, which is what forwards them to Jaeger.
+#
+# This used to read a second variable, OTEL_EXPORTER_OTLP_ENDPOINT, defaulting to
+# univox-jaeger - a service that only exists under the monitoring profile, and one
+# compose never passed that variable for. So every export failed whenever monitoring
+# was not selected, which is the normal case. Reading the one endpoint compose
+# actually supplies leaves a single name for a single fact.
+# [LAW:one-source-of-truth]
 otel_resource = Resource(attributes={"service.name": "univox-agent"})
 otel_provider = TracerProvider(resource=otel_resource)
-jaeger_endpoint = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://univox-jaeger:4317")
+otel_endpoint = os.getenv("OTEL_COLLECTOR_ENDPOINT", "").strip()
 
 # ⚡ FIX: Use SimpleSpanProcessor to instantly fire traces over the network, bypassing RAM buffers
-otel_provider.add_span_processor(SimpleSpanProcessor(OTLPSpanExporter(endpoint=jaeger_endpoint, insecure=True)))
+# Exporting to nowhere is worse than not exporting: it retries, fails, and buries the
+# log in errors about a collector nobody asked for. Say so once and carry on.
+if otel_endpoint:
+    otel_provider.add_span_processor(
+        SimpleSpanProcessor(OTLPSpanExporter(endpoint=otel_endpoint, insecure=True)))
+else:
+    logger.warning("🔭 [OTEL] OTEL_COLLECTOR_ENDPOINT unset - traces stay on the console")
 # 🔭 NEW: Standard Out Exporter (Console)
 otel_provider.add_span_processor(SimpleSpanProcessor(ConsoleSpanExporter()))
 trace.set_tracer_provider(otel_provider)
@@ -126,22 +140,25 @@ otel_metric_provider = MeterProvider(resource=otel_resource, metric_readers=[met
 metrics.set_meter_provider(otel_metric_provider)
 
 # Custom Services
-from src.custom_services.otel_processor import OTelStartProcessor, OTelEndProcessor
-from src.custom_services.stt_sensevoice import SenseVoiceSTTService
-from src.custom_services.redis_publisher import RedisTelemetryPublisher
-from src.custom_services.tts_cosyvoice import CosyVoiceTTSService
-from src.custom_services.keyword_interrupter import KeywordInterrupter
-from src.custom_services.text_output_service import TextOutputService
-from src.custom_services.input_manager import InputManager
-from src.custom_services.audio_resampler import AudioResamplerProcessor
+from processors.otel_processor import OTelStartProcessor, OTelEndProcessor
+from processors.stt_sensevoice import SenseVoiceSTTService
+from processors.redis_publisher import RedisTelemetryPublisher
+from processors.tts_cosyvoice import CosyVoiceTTSService
+from processors.keyword_interrupter import KeywordInterrupter
+from processors.text_output_service import TextOutputService
+from processors.input_manager import InputManager
+from processors.audio_resampler import AudioResamplerProcessor
 
-from src.custom_services.audio_diagnostics import AudioDiagnosticsProcessor
-from src.custom_services.vad_truncator import OutputVADTruncator
-from src.custom_services.hallucination_detector import HallucinationDetector
-from src.custom_services.loopback_dumper import LoopbackState, LoopbackTextCatcher, LoopbackAudioDumper
-from src.custom_services.volume_attenuator import VolumeAttenuator
-from src.custom_services.tts_elevenlabs import create_elevenlabs_tts
-from src.custom_services.moshi_service import MoshiWebSocketService
+from processors.audio_diagnostics import AudioDiagnosticsProcessor
+from processors.vad_truncator import OutputVADTruncator
+from processors.hallucination_detector import HallucinationDetector
+from processors.loopback_dumper import LoopbackState, LoopbackTextCatcher, LoopbackAudioDumper
+from processors.volume_attenuator import VolumeAttenuator
+from processors.tts_elevenlabs import create_elevenlabs_tts
+# MoshiWebSocketService is imported lazily inside the multimodal branch below.
+# It pulls in `sphn`, a Rust/pyo3 extension with no linux/arm64 wheel, so a
+# module-level import makes the whole agent unbuildable on Apple Silicon even in
+# cascading mode, where Moshi is never constructed.
 # =============================================================================
 # CONSTANTS
 # =============================================================================
@@ -224,18 +241,79 @@ def is_host_available(url: str, timeout: int = 3) -> bool:
         return False
 
 
+@dataclass(frozen=True)
+class LLMConfig:
+    """What the agent asks the language model server for, as actually configured."""
+    model: str
+    api_key: str
+    max_tokens: int
+    timeout: float
+
+
+def resolve_llm_config() -> LLMConfig:
+    """Parse the LLM settings from the environment into a value proving they were set.
+
+    The model name and key used to be literals at the construction site while compose
+    passed them as settings, so an operator could configure one model and the agent
+    would silently ask for another. The environment is now the only source for these.
+    [LAW:one-source-of-truth] [LAW:parse-dont-validate]
+    """
+    model = os.getenv("LLM_MODEL_NAME", "").strip()
+    api_key = os.getenv("LLM_API_KEY", "").strip()
+    # No default is the honest choice: these name a model and a credential on a server
+    # this agent does not own, so inventing values here would reintroduce exactly the
+    # mismatch this parser exists to remove. [LAW:no-silent-failure]
+    missing = [n for n, v in (("LLM_MODEL_NAME", model), ("LLM_API_KEY", api_key)) if not v]
+    if missing:
+        raise RuntimeError(f"LLM is unconfigured: {', '.join(missing)} not set")
+    return LLMConfig(
+        model=model,
+        api_key=api_key,
+        max_tokens=int(os.getenv("LLM_MAX_TOKENS", "1024")),
+        timeout=float(os.getenv("LLM_TIMEOUT", "30")),
+    )
+
+
 def resolve_service_url(local_url: str, remote_url: str, service_name: str) -> str:
+    """Return a URL for service_name that answered a TCP connection just now.
+
+    Local is preferred, remote is the fallback, and nothing reachable is an error
+    rather than a return value. This used to log "neither available" and then hand
+    back the local URL regardless, so a genuinely missing dependency produced one
+    red line at startup and an inexplicable failure at first speech - far enough
+    apart that the second never pointed at the first. Raising lets the restart
+    policy retry until the dependency is actually up. [LAW:no-silent-failure]
     """
-    Resolve service URL by checking local availability first, then remote.
-    Returns the available URL or local URL as fallback with error logging.
-    """
-    if is_host_available(local_url):
-        return local_url
-    elif is_host_available(remote_url):
-        return remote_url
-    else:
-        logger.error(f"❌ [{service_name}] Neither local ({local_url}) nor remote ({remote_url}) available")
-        return local_url
+    # An unset URL is not a candidate. urlparse("") yields no hostname, and probing
+    # that connects to localhost, which can succeed by accident and select a URL the
+    # operator never configured. [LAW:parse-dont-validate]
+    candidates = [(kind, url) for kind, url in
+                  (("local", local_url), ("remote", remote_url)) if url.strip()]
+    if not candidates:
+        raise RuntimeError(
+            f"{service_name} is unconfigured: neither a local nor a remote URL is set"
+        )
+    # Readiness is a condition to wait for, not an instant to sample. Restarting a
+    # container resets its /etc/hosts, and the shim that publishes
+    # host.docker.internal is applied moments afterwards, so a probe at t=0 can fail
+    # for a dependency that is perfectly healthy. Sampling once turned that into a
+    # crash loop: exit, restart, reset the hosts file, probe too early, exit again.
+    # Waiting for a condition with a deadline is not the same as pretending the
+    # check passed - when the deadline expires this still refuses to start.
+    # [LAW:no-ambient-temporal-coupling]
+    deadline = time.time() + float(os.getenv("SERVICE_RESOLVE_TIMEOUT_SECS", "90"))
+    while True:
+        for kind, url in candidates:
+            if is_host_available(url):
+                logger.info(f"📡 [{service_name}] using {kind} endpoint {url}")
+                return url
+        if time.time() >= deadline:
+            raise RuntimeError(
+                f"{service_name} is unreachable: nothing answered at "
+                + ", ".join(url for _, url in candidates)
+            )
+        logger.info(f"⏳ [{service_name}] not answering yet - waiting")
+        time.sleep(3)
 
 
 def get_participant_id(participant) -> str:
@@ -439,6 +517,9 @@ def register_event_handlers(
     # Track shutdown task to cancel if participant reconnects
     import asyncio
     shutdown_task_ref: dict = {"task": None}
+    # Guards the restart below against firing twice: the intentional teardown
+    # disconnects the room itself, which raises on_disconnected on the way out.
+    rejoining: dict = {"started": False}
     
     @transport.event_handler("on_connected")
     async def on_connected(transport):
@@ -454,9 +535,24 @@ def register_event_handlers(
 
     @transport.event_handler("on_disconnected")
     async def on_disconnected(transport):
-        """Called when the agent disconnects from the LiveKit room."""
+        """The agent has left the room, so restart and rejoin it.
+
+        The reconnection grace period assumes the agent is still in the room to
+        notice someone coming back. Once the transport is out, that premise is
+        false: a user who rejoins finds an empty room, and the agent sits out the
+        rest of the grace serving nobody while its container still reports healthy.
+        Replacing the process now costs one boot and has it waiting again in
+        seconds. This is the same process replacement the intentional teardown
+        performs, reached sooner and for the same reason.
+        """
         p_id = getattr(transport, "participant", "Agent")
         logger.info(f"🔌 [Agent] Disconnected: {p_id}")
+        if rejoining["started"]:
+            return
+        rejoining["started"] = True
+        logger.warning("♻️ [Agent] Left the room - restarting to rejoin")
+        await input_manager.shutdown()
+        os.execl(sys.executable, sys.executable, *sys.argv)
 
     @transport.event_handler("on_participant_connected")
     async def on_participant_connected(transport, participant):
@@ -968,20 +1064,21 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         speaking_state=speaking_state
     )
 
-    llm_max_tokens = os.getenv("LLM_MAX_TOKENS", "1024")
+    llm_config = resolve_llm_config()
+    logger.info(f"🧠 [LLM] model={llm_config.model}")
     # LLM Service
     llm = OpenAILLMService(
         base_url=llm_url,
-        api_key="sk-placeholder",
-        model="Qwen/qwen2.5-coder-14b-instruct",
-        timeout=30.0,
+        api_key=llm_config.api_key,
+        model=llm_config.model,
+        timeout=llm_config.timeout,
         max_retries=3,
         # Force brevity at the API level
-        max_tokens=llm_max_tokens, 
+        max_tokens=llm_config.max_tokens,
         temperature=0.7
     )
     
-    from src.custom_services.tts_f5 import F5TTSService  # ⚡ NEW: Import F5 Service
+    from processors.tts_f5 import F5TTSService  # ⚡ NEW: Import F5 Service
 
     # -------------------------------------------------------------------------
     # TTS Service Selection (Routed via Custom Services)
@@ -994,7 +1091,7 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
         
     elif tts_provider == "f5":
         logger.info(f"🔊 [TTS] Routing to F5-TTS Provider ({tts_url})")
-        from src.custom_services.tts_f5 import F5TTSService
+        from processors.tts_f5 import F5TTSService
         tts = F5TTSService(api_url=tts_url, speaking_state=speaking_state)
         
     else:
@@ -1141,7 +1238,7 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
     otel_start = OTelStartProcessor()
     otel_end = OTelEndProcessor()
     
-    from src.custom_services.telemetry import TelemetrySTTPreObserver, TelemetryInputObserver, TelemetryLLMObserver, TelemetryTTSObserver
+    from processors.telemetry import TelemetrySTTPreObserver, TelemetryInputObserver, TelemetryLLMObserver, TelemetryTTSObserver
     tel_stt_pre = TelemetrySTTPreObserver()
     tel_in = TelemetryInputObserver()
     tel_llm = TelemetryLLMObserver()
@@ -1149,6 +1246,9 @@ async def run_agent(runner: PipelineRunner, url: str, token: str, room_name: str
 
     if voice_mode == "multimodal":
         logger.info("🚀 [Architecture] Wiring Multimodal Mode with Non-Blocking STT")
+        # Imported here, not at module scope: this is the only code path that needs
+        # Moshi, and its `sphn` dependency has no arm64 wheel.
+        from processors.moshi_service import MoshiWebSocketService
         moshi_url = os.getenv("MOSHI_LOCAL_SERVER_URL", "ws://univox-moshi:8998/api/chat")
         router_url = os.getenv("ROUTER_LOCAL_SERVER_URL", "http://univox-router:8001")
         moshi_engine = MoshiWebSocketService(ws_url=moshi_url, router_url=router_url)

@@ -18,7 +18,10 @@ exporters:
   prometheus:
     endpoint: "0.0.0.0:8889"
   file:
-    path: /var/log/otel-metrics-dump.json
+    # The collector image is distroless: it has neither /var/log nor /tmp, and a named
+    # volume would mount root-owned while the collector runs as uid 10001. /dump is a
+    # world-writable host bind-mount, which satisfies both constraints.
+    path: /dump/otel-metrics-dump.json
 
 service:
   pipelines:

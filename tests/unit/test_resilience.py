@@ -6,11 +6,11 @@ import pytest
 import asyncio
 from unittest.mock import AsyncMock, patch
 
-from src.resilience.circuit_breaker import (
+from resilience.circuit_breaker import (
     CircuitBreaker, CircuitBreakerConfig, CircuitBreakerOpenError, CircuitState
 )
-from src.resilience.bulkhead import Bulkhead, BulkheadConfig, BulkheadFullError
-from src.resilience.retry import retry_with_backoff, RetryConfig, RetryExhaustedError
+from resilience.bulkhead import Bulkhead, BulkheadConfig, BulkheadFullError
+from resilience.retry import retry_with_backoff, RetryConfig, RetryExhaustedError
 
 
 class TestCircuitBreaker:
@@ -68,23 +68,33 @@ class TestCircuitBreaker:
         mock_func.assert_not_called()
     
     @pytest.mark.asyncio
-    async def test_circuit_half_open_after_timeout(self, cb):
-        cb = CircuitBreaker("test", failure_threshold=1, recovery_timeout=0.1)
-        
-        # Open the circuit
-        mock_func = AsyncMock(side_effect=Exception("error"))
+    async def test_circuit_recovers_through_half_open(self):
+        # success_threshold is stated rather than left to the default, because every
+        # assertion below is about how many good calls it takes to close again.
+        cb = CircuitBreaker("test", failure_threshold=1, recovery_timeout=0.1,
+                            success_threshold=2)
+
+        failing = AsyncMock(side_effect=Exception("error"))
         with pytest.raises(Exception):
-            await cb.call(mock_func)
-        
+            await cb.call(failing)
         assert cb.state == CircuitState.OPEN
-        
-        # Wait for recovery timeout
+
+        # Inside the recovery window the circuit refuses without calling through.
+        blocked = AsyncMock(return_value="success")
+        with pytest.raises(CircuitBreakerOpenError):
+            await cb.call(blocked)
+        blocked.assert_not_called()
+
         await asyncio.sleep(0.2)
-        
-        # Next call should transition to half-open
-        mock_func = AsyncMock(return_value="success")
-        await cb.call(mock_func)
-        
+
+        # Past the window the circuit probes the service: the call is allowed, but
+        # one good result is not proof of recovery, so it stays half-open.
+        ok = AsyncMock(return_value="success")
+        assert await cb.call(ok) == "success"
+        assert cb.state == CircuitState.HALF_OPEN
+
+        # Reaching success_threshold is what closes it.
+        assert await cb.call(ok) == "success"
         assert cb.state == CircuitState.CLOSED
     
     @pytest.mark.asyncio
@@ -148,13 +158,17 @@ class TestBulkhead:
         tasks = [asyncio.create_task(bulkhead.execute(slow_coro())) for _ in range(4)]
         await asyncio.sleep(0.05)  # Let tasks start
         
-        # Next call should be rejected
+        # Next call should be rejected. execute() takes an already-created coroutine,
+        # so a rejected one is never awaited and must be closed by whoever made it.
+        rejected = slow_coro()
         with pytest.raises(BulkheadFullError):
-            await bulkhead.execute(slow_coro())
-        
+            await bulkhead.execute(rejected)
+        rejected.close()
+
         # Cleanup
         for task in tasks:
             task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
     
     @pytest.mark.asyncio
     async def test_metrics(self, bulkhead):
@@ -184,7 +198,10 @@ class TestRetry:
     
     @pytest.mark.asyncio
     async def test_retry_on_failure(self):
-        mock_func = AsyncMock(side_effect=[Exception("error"), "success"])
+        # ConnectionError is in RetryConfig.retryable_exceptions; a bare Exception
+        # is not, and asking for one here would be asserting a policy the module
+        # deliberately does not have.
+        mock_func = AsyncMock(side_effect=[ConnectionError("error"), "success"])
         config = RetryConfig(max_attempts=3, base_delay=0.01)
         
         result = await retry_with_backoff(mock_func, config)
@@ -194,7 +211,7 @@ class TestRetry:
     
     @pytest.mark.asyncio
     async def test_retry_exhausted(self):
-        mock_func = AsyncMock(side_effect=Exception("persistent error"))
+        mock_func = AsyncMock(side_effect=ConnectionError("persistent error"))
         config = RetryConfig(max_attempts=3, base_delay=0.01)
         
         with pytest.raises(RetryExhaustedError) as exc_info:
@@ -220,7 +237,7 @@ class TestRetry:
         async def mock_sleep(delay):
             delays.append(delay)
         
-        mock_func = AsyncMock(side_effect=[Exception("error"), Exception("error"), "success"])
+        mock_func = AsyncMock(side_effect=[ConnectionError("error"), ConnectionError("error"), "success"])
         config = RetryConfig(max_attempts=3, base_delay=1.0, jitter=False)
         
         with patch('asyncio.sleep', mock_sleep):

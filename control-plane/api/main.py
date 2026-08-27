@@ -2,7 +2,7 @@ import os
 import json
 import datetime
 from fastapi import FastAPI
-from src.api.routers import jambonz
+from routers import jambonz
 from fastapi.middleware.cors import CORSMiddleware
 import livekit.api
 from dotenv import load_dotenv

@@ -4,6 +4,7 @@ import { useState, useCallback, useEffect, useRef } from "react";
 import { LiveKitRoom, VideoConference, RoomAudioRenderer } from "@livekit/components-react";
 import "@livekit/components-styles";
 import { Phone, PhoneOff, Mic, MicOff } from "lucide-react";
+import { fetchLiveKitToken, generateUserIdentity } from "@/lib/livekit-token";
 
 // Wake words that trigger the microphone
 const WAKE_WORDS = ["hey univox", "univox", "hey jarvis", "jarvis", "hello", "hi"];
@@ -12,7 +13,16 @@ const MIC_OPEN_DURATION = 5000; // 5 seconds
 export default function CallPage() {
   const [token, setToken] = useState<string | null>(null);
   const [roomName, setRoomName] = useState<string>("univox-room");
-  const [serverUrl, setServerUrl] = useState<string>("wss://univox-livekit:7880");
+  // One source for where LiveKit is. This field used to default to
+  // wss://univox-livekit:7880 - a compose-internal name the browser cannot resolve,
+  // over TLS the dev server does not serve - while LiveKitRoom quietly connected
+  // using NEXT_PUBLIC_LIVEKIT_URL instead. So the address on screen was both wrong
+  // and inert: editing it did nothing, and anyone debugging a failed call would
+  // chase it. Now the field shows the address that is actually dialled, and
+  // changing it changes the connection. [LAW:one-source-of-truth]
+  const [serverUrl, setServerUrl] = useState<string>(
+    process.env.NEXT_PUBLIC_LIVEKIT_URL || "ws://localhost:7880"
+  );
   const [isConnecting, setIsConnecting] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [micEnabled, setMicEnabled] = useState(true);
@@ -121,26 +131,7 @@ export default function CallPage() {
     setErrorMessage("");
 
     try {
-      // Fetch token from backend API using the legacy endpoint pattern
-      // This matches the backup implementation: GET /token?room=&username=&codec=
-      const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080';
-      const identity = `user-${Date.now()}`;
-      const codec = 'opus';
-      
-      const response = await fetch(
-        `${apiUrl}/token?room=${encodeURIComponent(roomName)}&username=${encodeURIComponent(identity)}&codec=${encodeURIComponent(codec)}`,
-        {
-          method: "GET",
-          headers: { "Accept": "application/json" },
-        }
-      );
-
-      if (!response.ok) {
-        throw new Error(`Token API error: ${response.status} ${response.statusText}`);
-      }
-
-      const data = await response.json();
-      setToken(data.token);
+      setToken(await fetchLiveKitToken(roomName, generateUserIdentity()));
       setStatus("connected");
 
       // Start listening for wake words after connection
@@ -148,7 +139,8 @@ export default function CallPage() {
     } catch (error) {
       console.error("Connection error:", error);
       setStatus("error");
-      setErrorMessage("Failed to connect. Please check your LiveKit server configuration and ensure the API is running.");
+      // [LAW:no-silent-failure] show the actual cause, not a guess about it
+      setErrorMessage(error instanceof Error ? error.message : String(error));
     } finally {
       setIsConnecting(false);
     }
@@ -213,7 +205,7 @@ export default function CallPage() {
             {/* LiveKit Room */}
             <div className="flex-1 bg-softgray-900 rounded-lg m-4 overflow-hidden">
               <LiveKitRoom
-                serverUrl={process.env.NEXT_PUBLIC_LIVEKIT_URL || "ws://localhost:7880"}
+                serverUrl={serverUrl}
                 token={token}
                 connect={true}
                 audio={micEnabled}
@@ -314,7 +306,9 @@ export default function CallPage() {
                   placeholder="wss://your-livekit-server.com"
                 />
                 <p className="mt-2 text-xs text-softgray-500">
-                  Default: wss://univox-livekit:7880 (Docker internal)
+                  Set from NEXT_PUBLIC_LIVEKIT_URL. The browser runs on the host, not
+                  inside the compose network, so this has to be an address the host can
+                  route to - scripts/apple-container/sync-browser-urls.sh writes it.
                 </p>
               </div>
 
